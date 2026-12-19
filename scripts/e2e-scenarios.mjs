@@ -133,6 +133,7 @@ async function cleanupTestDevices() {
   const listed = await api("/api/panel/devices");
   for (const device of listed.devices || []) {
     if (device.kind === "target") continue;
+    if (process.env.PULT_DEVICE_ID && device.id === process.env.PULT_DEVICE_ID) continue;
     if (/^(E2E |Termux API |SDK )/.test(device.name) || device.name === "E2E bridge" || device.name === "Auth E2E" || device.name === "E2E Phone" || device.name === "E2E Renamed") {
       await api("/api/panel/devices/" + device.id, { method: "DELETE" });
     }

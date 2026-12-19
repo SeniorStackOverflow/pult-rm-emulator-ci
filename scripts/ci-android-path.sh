@@ -60,29 +60,79 @@ if [[ "$PATH_NAME" == "termux" ]]; then
   # GitHub debug APKs are debuggable, so adb run-as can start the same agent.
   curl -fsSL -o /tmp/termux.apk https://github.com/termux/termux-app/releases/download/v0.118.3/termux-app_v0.118.3+github-debug_x86_64.apk
   curl -fsSL -o /tmp/termux-api.apk https://github.com/termux/termux-api/releases/download/v0.54.1/termux-api-app_v0.54.1+github.debug.apk
-  adb install -r /tmp/termux.apk
-  adb install -r /tmp/termux-api.apk
-  adb shell am start -n com.termux/.app.TermuxActivity
-  deadline=$((SECONDS + 180))
-  until adb shell run-as com.termux test -x /data/data/com.termux/files/usr/bin/bash; do
+  adb install -r -g /tmp/termux.apk || adb install -r /tmp/termux.apk
+  adb install -r -g /tmp/termux-api.apk || adb install -r /tmp/termux-api.apk
+  adb shell pm grant com.termux android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+  adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null || true
+  adb shell wm dismiss-keyguard 2>/dev/null || true
+  adb shell am start -W -n com.termux/.app.TermuxActivity || adb shell am start -n com.termux/.app.TermuxActivity
+  deadline=$((SECONDS + 240))
+  attempt=0
+  until adb shell "run-as com.termux /system/bin/sh -c 'test -x /data/data/com.termux/files/usr/bin/bash && test -x /data/data/com.termux/files/usr/bin/apt-get'"; do
     if (( SECONDS > deadline )); then
       echo "Termux bootstrap did not finish" >&2
+      adb shell "run-as com.termux /system/bin/sh -c 'ls -la /data/data/com.termux/files /data/data/com.termux/files/usr/bin 2>&1'" || true
+      adb logcat -d -t 80 | grep -iE 'termux|bootstrap|fatal|exception' || true
       exit 1
+    fi
+    attempt=$((attempt + 1))
+    if (( attempt % 8 == 0 )); then
+      adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null || true
+      adb shell wm dismiss-keyguard 2>/dev/null || true
+      adb shell am start -n com.termux/.app.TermuxActivity 2>/dev/null || true
     fi
     sleep 3
   done
-  adb push "$ROOT/companion/pult_agent.py" /data/local/tmp/pult_agent.py
-  adb shell run-as com.termux cp /data/local/tmp/pult_agent.py /data/data/com.termux/files/home/pult_agent.py
-  adb shell run-as com.termux /data/data/com.termux/files/usr/bin/bash -lc "pkg update -y && pkg install -y python"
   TERMUX_URL="$PULT_URL"
   if [[ "$TERMUX_URL" == http://127.0.0.1:* || "$TERMUX_URL" == http://localhost:* ]]; then
     TERMUX_URL="${TERMUX_URL/127.0.0.1/10.0.2.2}"
     TERMUX_URL="${TERMUX_URL/localhost/10.0.2.2}"
   fi
-  adb shell run-as com.termux /data/data/com.termux/files/usr/bin/bash -lc "python /data/data/com.termux/files/home/pult_agent.py --url '$TERMUX_URL' --token '$TOKEN'" &
+  cat <<'TERMUX_SETUP' > /tmp/pult_termux_setup.sh
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+export PREFIX=/data/data/com.termux/files/usr
+export HOME=/data/data/com.termux/files/home
+export TMPDIR="$PREFIX/tmp"
+export PATH="$PREFIX/bin:$PATH"
+export LANG=en_US.UTF-8
+export DEBIAN_FRONTEND=noninteractive
+if [ -f "$PREFIX/lib/libtermux-exec.so" ]; then
+  export LD_PRELOAD="$PREFIX/lib/libtermux-exec.so"
+fi
+mkdir -p "$TMPDIR" "$HOME"
+apt-get update -y
+apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" python
+python --version
+TERMUX_SETUP
+  cat <<TERMUX_RUN > /tmp/pult_termux_run.sh
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+export PREFIX=/data/data/com.termux/files/usr
+export HOME=/data/data/com.termux/files/home
+export TMPDIR="\$PREFIX/tmp"
+export PATH="\$PREFIX/bin:\$PATH"
+export LANG=en_US.UTF-8
+if [ -f "\$PREFIX/lib/libtermux-exec.so" ]; then
+  export LD_PRELOAD="\$PREFIX/lib/libtermux-exec.so"
+fi
+mkdir -p "\$TMPDIR" "\$HOME"
+exec python "\$HOME/pult_agent.py" --url '${TERMUX_URL}' --token '${TOKEN}'
+TERMUX_RUN
+  adb push "$ROOT/companion/pult_agent.py" /data/local/tmp/pult_agent.py
+  adb push /tmp/pult_termux_setup.sh /data/local/tmp/pult_termux_setup.sh
+  adb push /tmp/pult_termux_run.sh /data/local/tmp/pult_termux_run.sh
+  adb shell "run-as com.termux /system/bin/sh -c 'mkdir -p /data/data/com.termux/files/home && cp /data/local/tmp/pult_agent.py /data/data/com.termux/files/home/pult_agent.py && cp /data/local/tmp/pult_termux_setup.sh /data/data/com.termux/files/home/pult_termux_setup.sh && cp /data/local/tmp/pult_termux_run.sh /data/data/com.termux/files/home/pult_termux_run.sh && chmod 700 /data/data/com.termux/files/home/pult_termux_setup.sh /data/data/com.termux/files/home/pult_termux_run.sh'"
+  adb shell "run-as com.termux /data/data/com.termux/files/usr/bin/bash /data/data/com.termux/files/home/pult_termux_setup.sh"
+  adb shell "run-as com.termux /data/data/com.termux/files/usr/bin/bash /data/data/com.termux/files/home/pult_termux_run.sh" > /tmp/termux-agent.log 2>&1 &
+  sleep 2
   export PULT_E2E_SUITE=termux
-  node "$ROOT/scripts/e2e-scenarios.mjs"
-  exit $?
+  if ! node "$ROOT/scripts/e2e-scenarios.mjs"; then
+    echo "=== /tmp/termux-agent.log ===" >&2
+    cat /tmp/termux-agent.log >&2 || true
+    exit 1
+  fi
+  exit 0
 fi
 
 if [[ "$PATH_NAME" == "sdk" ]]; then

@@ -14,13 +14,13 @@ export async function POST(request: Request) {
     await applyHeartbeat(device.id, parseHeartbeat(body));
     if (device.kind === "bridge") {
       const rawTargets = Array.isArray(asRecord(body).targets) ? (asRecord(body).targets as unknown[]) : [];
-      const targets: BridgeTarget[] = [];
-      for (const item of rawTargets.slice(0, 20)) {
+      const parsedTargets: BridgeTarget[] = [];
+      for (const item of rawTargets.slice(0, 120)) {
         const row = asRecord(item);
         const platform = asString(row.platform, 12);
         const targetId = asString(row.targetId ?? row.id ?? row.udid ?? row.serial, 120);
         if (!targetId || (platform !== "ios" && platform !== "adb")) continue;
-        targets.push({
+        parsedTargets.push({
           targetId,
           name: asString(row.name, 80) || targetId,
           platform,
@@ -32,6 +32,8 @@ export async function POST(request: Request) {
           online: asBool(row.online) ?? true,
         });
       }
+      parsedTargets.sort((a, b) => Number(b.online) - Number(a.online));
+      const targets = parsedTargets.slice(0, 32);
       await syncBridgeTargets(device, targets);
     }
     const root = asRecord(body);

@@ -165,13 +165,26 @@ class Bridge:
         code, out, _ = run(["idb", "list-targets", "--json"], timeout=12)
         targets = []
         text = out.strip()
-        parsed = None
-        if code == 0 and text[:1] in "[{":
+        rows = []
+        if code == 0 and text:
             try:
                 parsed = json.loads(text)
+                if isinstance(parsed, list):
+                    rows = parsed
+                elif isinstance(parsed, dict):
+                    rows = [parsed]
             except json.JSONDecodeError:
-                parsed = None
-        rows = parsed if isinstance(parsed, list) else ([parsed] if isinstance(parsed, dict) else [])
+                # Real fb-idb outputs NDJSON (one JSON object per line).
+                for line in text.splitlines():
+                    line = line.strip()
+                    if not line.startswith("{"):
+                        continue
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(item, dict):
+                        rows.append(item)
         if rows:
             for row in rows:
                 if not isinstance(row, dict):
@@ -193,28 +206,45 @@ class Bridge:
                         "online": state.lower() in {"booted", "connected", ""} or "booted" in state.lower(),
                     }
                 )
-            return targets
-        code, out, _ = run(["idb", "list-targets"], timeout=12)
-        if code != 0:
-            return targets
-        for line in out.splitlines():
-            parts = [part.strip() for part in line.split("|")]
-            if len(parts) < 2 or parts[0].lower() == "udid":
-                continue
-            state = parts[4] if len(parts) > 4 else ""
-            targets.append(
-                {
-                    "targetId": parts[0],
-                    "name": parts[1] or parts[0],
-                    "platform": "ios",
-                    "model": parts[1] or parts[0],
-                    "osName": "iOS",
-                    "osVersion": parts[3] if len(parts) > 3 else "",
-                    "state": state,
-                    "companion": parts[5] if len(parts) > 5 else "",
-                    "online": "boot" in state.lower() or "connect" in state.lower(),
-                }
-            )
+        else:
+            code, out, _ = run(["idb", "list-targets"], timeout=12)
+            if code == 0:
+                for line in out.splitlines():
+                    parts = [part.strip() for part in line.split("|")]
+                    if len(parts) < 2 or parts[0].lower() in {"udid", "name"}:
+                        continue
+                    # Real fb-idb: Name | UDID | State | Type | OS Version | Arch | Companion
+                    # Legacy/harness: UDID | Name | Type | OS Version | State | Companion
+                    if len(parts) >= 3 and parts[2].lower() in {"booted", "shutdown", "creating", "booting", "shutting down", "connected"}:
+                        name, udid, state = parts[0], parts[1], parts[2]
+                        os_ver = parts[4] if len(parts) > 4 else ""
+                        companion = parts[6] if len(parts) > 6 else (parts[5] if len(parts) > 5 else "")
+                    else:
+                        udid, name = parts[0], parts[1] or parts[0]
+                        os_ver = parts[3] if len(parts) > 3 else ""
+                        state = parts[4] if len(parts) > 4 else ""
+                        companion = parts[5] if len(parts) > 5 else ""
+                    if not udid:
+                        continue
+                    targets.append(
+                        {
+                            "targetId": udid,
+                            "name": name or udid,
+                            "platform": "ios",
+                            "model": name or udid,
+                            "osName": "iOS",
+                            "osVersion": os_ver,
+                            "state": state,
+                            "companion": companion,
+                            "online": "boot" in state.lower() or "connect" in state.lower(),
+                        }
+                    )
+        targets.sort(key=lambda item: (not item["online"], item["name"]))
+        online_targets = [item for item in targets if item["online"]]
+        if len(targets) > 20:
+            offline_slots = max(0, 20 - len(online_targets))
+            offline_targets = [item for item in targets if not item["online"]][:offline_slots]
+            targets = online_targets + offline_targets
         return targets
 
     def heartbeat(self):
