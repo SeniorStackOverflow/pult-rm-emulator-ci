@@ -18,7 +18,7 @@ adb_stabilize() {
     if timeout 120 adb -s "$serial" wait-for-device 2>/dev/null; then
       local i
       for i in $(seq 1 90); do
-        if [[ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '')" == "1" ]]           && adb devices | grep -qE "^$serial[[:space:]]+device$"; then
+        if [[ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '')" == "1" ]]           && adb devices | grep -qE "^${serial}[[:space:]]+device$"; then
           echo "adb ready: $serial (attempt $attempt)"
           return 0
         fi
