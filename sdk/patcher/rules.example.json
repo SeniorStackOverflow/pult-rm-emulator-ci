@@ -1,0 +1,26 @@
+{
+  "comment": "Пример правил-замен для patcher.py (передаётся через -r)",
+  "smali_replace": [
+    {
+      "find": "https://api.example.com",
+      "replace": "https://api.test.local",
+      "expect": ">=1"
+    }
+  ],
+  "text_replace": [
+    {
+      "file_glob": "res/values/strings.xml",
+      "find": "Original Label",
+      "replace": "Patched Label"
+    }
+  ],
+  "file_replace": [
+    { "path": "assets/config.json", "with": "./my-config.json" }
+  ],
+  "file_delete": [
+    "META-INF/com/android/build/gradle/app-metadata.properties"
+  ],
+  "file_add": [
+    { "path": "assets/notes.txt", "content": "добавлено патчером" }
+  ]
+}
