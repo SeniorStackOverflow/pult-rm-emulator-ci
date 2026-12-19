@@ -381,6 +381,78 @@ def verify_output(out_apk, workdir, base_url, token):
     print(f"  OK: манифест с PultApp + INTERNET, {len(names)} smali-классов SDK, url/токен на месте, подпись валидна")
 
 
+# ------------------------------------------------------------------ сборка с авто-фиксом attrs
+
+MISSING_ATTR_RE = re.compile(r"attribute (\w+) \(aka [\w.]+:\1\) not found")
+INCOMPAT_ATTR_RE = re.compile(r"is incompatible with attribute (\w+) \(attr\) (\w+)")
+ATTR_FORMAT_LADDER = ["boolean", "float", "fraction", "integer", "string"]
+
+
+def detect_attr_format(decoded, name):
+    """Формат attr по фактическому использованию в res/."""
+    values = []
+    for path in globmod.iglob(os.path.join(decoded, "res", "**", "*.xml"), recursive=True):
+        if os.path.basename(path) == "pult_missing_attrs.xml":
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (UnicodeDecodeError, IsADirectoryError):
+            continue
+        for m in re.finditer(rf'(?:android:|app:)?{re.escape(name)}="([^"]*)"', text):
+            values.append(m.group(1))
+    values = [v for v in values if v]
+    if not values:
+        return "boolean"
+    if all(v in ("true", "false") for v in values):
+        return "boolean"
+    if all("%" in v for v in values):
+        return "fraction"
+    if all(re.fullmatch(r"-?\d+", v) for v in values):
+        return "integer"
+    if all(re.fullmatch(r"-?[\d.]+", v) for v in values):
+        return "float"
+    return "string"
+
+
+def build_apk(decoded, out_apk, max_fixes=4):
+    """apktool b с авто-фиксом известного бага apktool: decode теряет
+    определения библиотечных <attr> (напр. state_dragged из Material3) и линк
+    падает с 'attribute X not found' / 'is incompatible with attribute X'.
+    Добавляем/корректируем attr и пересобираем."""
+    formats = {}
+    for attempt in range(max_fixes + 1):
+        proc = subprocess.run(
+            [JAVA, JAVA_OPTS, "-jar", APKTOOL, "b", decoded, "-o", out_apk],
+            capture_output=True, text=True)
+        if proc.returncode == 0:
+            return
+        output = proc.stdout + proc.stderr
+        missing = sorted(set(MISSING_ATTR_RE.findall(output)))
+        incompatible = INCOMPAT_ATTR_RE.findall(output)
+        for name, fmt in incompatible:
+            nxt = "float"
+            if fmt in ATTR_FORMAT_LADDER:
+                nxt = ATTR_FORMAT_LADDER[
+                    min(ATTR_FORMAT_LADDER.index(fmt) + 1, len(ATTR_FORMAT_LADDER) - 1)]
+            formats[name] = nxt
+        for name in missing:
+            if name not in formats:
+                formats[name] = detect_attr_format(decoded, name)
+        if (not missing and not incompatible) or attempt == max_fixes:
+            sys.stderr.write(output[-3000:])
+            raise RuntimeError(f"apktool b не смог собрать (attempt {attempt + 1})")
+        fixed = [f"{n}={formats[n]}" for n in sorted(set(formats))]
+        print(f"  [autofix] attr: {', '.join(fixed)} — пересобираю")
+        attrs_file = os.path.join(decoded, "res", "values", "pult_missing_attrs.xml")
+        lines = ['<?xml version="1.0" encoding="utf-8"?>', "<resources>"]
+        for name in sorted(formats):
+            lines.append(f'    <attr name="{name}" format="{formats[name]}" />')
+        lines.append("</resources>")
+        with open(attrs_file, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+
+
 # ------------------------------------------------------------------ команды
 
 def cmd_decode(args):
@@ -431,7 +503,7 @@ def cmd_inject(args):
     patch_manifest_and_hook(decoded, min_sdk)
 
     print("* собираю APK")
-    apktool("b", decoded, "-o", os.path.join(tmp, "unsigned.apk"))
+    build_apk(decoded, os.path.join(tmp, "unsigned.apk"))
     sign(tmp, args.output)
     verify_output(args.output, tmp, args.base_url, args.token)
     if not args.workdir:
