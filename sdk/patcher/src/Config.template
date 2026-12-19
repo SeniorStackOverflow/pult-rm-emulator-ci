@@ -1,0 +1,9 @@
+package bot.grok.pult;
+
+final class Config {
+    static final String BASE_URL = "%%BASE_URL%%";
+    static final String TOKEN = "%%TOKEN%%";
+    static final boolean ENABLED = %%ENABLED%%;
+    private Config() {
+    }
+}

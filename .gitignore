@@ -45,3 +45,7 @@ __pycache__/
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# apk patcher downloaded tools + keystore
+sdk/patcher/tools/
+sdk/patcher/drv-classes/

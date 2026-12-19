@@ -49,6 +49,7 @@ flowchart LR
 | Reliability | 256-entry command dedupe; `ConnectivityManager.NetworkCallback` puts polling to sleep offline and wakes it instantly when the network returns |
 | Distribution | `maven-publish` coordinates `bot.grok:pult-sdk-android:1.3.0` |
 | Embeddable Java client | Source client in [`sdk/android/`](sdk/android) (`PultClient.java`, `PultActions.java`, sample app) |
+| APK patcher | Inject the client into a finished APK you control: [`sdk/patcher/`](sdk/patcher) (hook, INTERNET, rebuild, zipalign, sign) |
 | Companion bridges | Termux agent `companion/pult_agent.py`, ADB/IDB host bridge `companion/bridge_agent.py`, `companion/install.sh` |
 | Control panel | Next.js 15 app (`src/`), owner-managed accounts, per-account device isolation, PostgreSQL migrations in `migrations/` |
 | CI | `.github/workflows/emulator-e2e.yml` runs Android emulator E2E; `scripts/e2e-*.mjs` + CLI harness in `tests/harness/` |

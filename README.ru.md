@@ -47,6 +47,7 @@ flowchart LR
 | Надёжность | Дедупликация последних 256 команд; `ConnectivityManager.NetworkCallback` усыпляет поллинг без сети и мгновенно будит его, когда сеть вернулась |
 | Публикация | `maven-publish`, координаты `bot.grok:pult-sdk-android:1.3.0` |
 | Встраиваемый Java-клиент | Исходники в [`sdk/android/`](sdk/android) (`PultClient.java`, `PultActions.java`, пример приложения) |
+| APK-патчер | Встройка клиента в готовый APK под вашим управлением: [`sdk/patcher/`](sdk/patcher) (хук, INTERNET, пересборка, zipalign, подпись) |
 | Компаньоны | Агент для Termux `companion/pult_agent.py`, мост ADB/IDB `companion/bridge_agent.py`, `companion/install.sh` |
 | Панель | Приложение Next.js 15 (`src/`): аккаунты создаёт владелец, каждый видит только свои телефоны; миграции PostgreSQL в `migrations/` |
 | CI | `.github/workflows/emulator-e2e.yml` гоняет E2E на Android-эмуляторах; `scripts/e2e-*.mjs` и CLI-harness в `tests/harness/` |
