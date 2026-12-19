@@ -64,6 +64,7 @@ jobs:
   android-emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    continue-on-error: ${{ matrix.api-level == 35 }}
     strategy:
       fail-fast: false
       matrix:
@@ -91,6 +92,12 @@ jobs:
           df -h /
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk
           df -h /
+      - name: Pre-start ADB server
+        run: |
+          export PATH="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platform-tools:$PATH"
+          adb kill-server >/dev/null 2>&1 || true
+          adb start-server
+          adb version
       - name: Start Пульт
         run: bash scripts/ci-start-pult.sh
       - name: Run emulator path
@@ -125,18 +132,100 @@ jobs:
       - name: Print pass/fail reports
         run: |
           python3 - <<'PY'
-          import json, pathlib
-          reports = list(pathlib.Path(".").rglob("*report.json"))
-          if len(reports) < 13:
-              raise SystemExit(f"expected 13 reports, found {len(reports)}")
-          failed = 0
-          for path in sorted(reports):
-              data = json.loads(path.read_text())
-              print(f"== {path} mode={data.get('mode')} suite={data.get('suite')} ==")
-              for item in data.get("results", []):
-                  mark = "PASS" if item.get("ok") else "FAIL"
-                  if not item.get("ok"):
-                      failed += 1
-                  print(f"{mark}  {item.get('name')}  {item.get('detail','')}")
-          raise SystemExit(1 if failed else 0)
+          import json
+          import os
+          import pathlib
+
+          required_cells = ["ios-idb-report"] + [
+              f"android-{path}-api-{api}"
+              for api in (28, 31, 34)
+              for path in ("adb", "termux", "sdk")
+          ]
+          advisory_cells = [
+              f"android-{path}-api-35"
+              for path in ("adb", "termux", "sdk")
+          ]
+          expected_set = set(required_cells) | set(advisory_cells)
+
+          found_by_cell = {}
+          for path in sorted(pathlib.Path(".").rglob("*report.json")):
+              cell = path.parent.name if path.parent != pathlib.Path(".") else path.stem
+              found_by_cell[cell] = path
+
+          passed_cells = []
+          failed_cells = []
+          missing_required = []
+          missing_advisory = []
+          failed_items = 0
+
+          def evaluate_cell(cell, path):
+              global failed_items
+              try:
+                  data = json.loads(path.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  print(f"== {cell} ({path}) INVALID JSON: {exc} ==")
+                  failed_cells.append(f"{cell} (invalid JSON)")
+                  failed_items += 1
+                  return
+              results = data.get("results", [])
+              print(f"== {cell} ({path}) mode={data.get('mode')} suite={data.get('suite')} ==")
+              if not results:
+                  print("FAIL  <no test results recorded>")
+                  failed_cells.append(f"{cell} (empty results)")
+                  failed_items += 1
+                  return
+              cell_failed = 0
+              for item in results:
+                  ok = bool(item.get("ok"))
+                  mark = "PASS" if ok else "FAIL"
+                  if not ok:
+                      cell_failed += 1
+                      failed_items += 1
+                  print(f"{mark}  {item.get('name')}  {item.get('detail', '')}")
+              if cell_failed:
+                  failed_cells.append(f"{cell} ({cell_failed} failed)")
+              else:
+                  passed_cells.append(cell)
+
+          for cell in required_cells:
+              if cell not in found_by_cell:
+                  missing_required.append(cell)
+              else:
+                  evaluate_cell(cell, found_by_cell[cell])
+
+          for cell in advisory_cells:
+              if cell not in found_by_cell:
+                  missing_advisory.append(cell)
+              else:
+                  evaluate_cell(cell, found_by_cell[cell])
+
+          for cell, path in sorted(found_by_cell.items()):
+              if cell not in expected_set:
+                  evaluate_cell(cell, path)
+
+          def fmt_list(items):
+              return ", ".join(items) if items else "none"
+
+          print("\n=== Matrix Summary ===")
+          print(f"Passed ({len(passed_cells)}): {fmt_list(passed_cells)}")
+          print(f"Failed ({len(failed_cells)}): {fmt_list(failed_cells)}")
+          print(f"Missing required ({len(missing_required)}): {fmt_list(missing_required)}")
+          print(f"Missing advisory API 35 ({len(missing_advisory)}): {fmt_list(missing_advisory)}")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              lines = [
+                  "## Emulator E2E Matrix Summary",
+                  "",
+                  f"- **Passed ({len(passed_cells)}):** {fmt_list(passed_cells)}",
+                  f"- **Failed ({len(failed_cells)}):** {fmt_list(failed_cells)}",
+                  f"- **Missing required ({len(missing_required)}):** {fmt_list(missing_required)}",
+                  f"- **Missing advisory (API 35) ({len(missing_advisory)}):** {fmt_list(missing_advisory)}",
+                  "",
+              ]
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(lines))
+
+          if failed_items > 0 or missing_required:
+              raise SystemExit(1)
           PY

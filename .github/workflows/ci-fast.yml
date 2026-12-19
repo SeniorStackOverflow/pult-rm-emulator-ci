@@ -1,0 +1,44 @@
+name: ci-fast
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint (ESLint)
+        run: npm run lint
+
+      - name: Typecheck (TypeScript)
+        run: npx tsc --noEmit
+
+      - name: Lint shell scripts (ShellCheck)
+        run: shellcheck -S error scripts/*.sh
+
+      - name: Start Пульт and run auth, session, and isolation E2E
+        run: bash scripts/ci-start-pult.sh
+
+      - name: Run core panel E2E suite
+        run: node scripts/e2e.mjs
+
+      - name: Dump Пульт server log on failure
+        if: failure()
+        run: |
+          if [ -f /tmp/pult.log ]; then
+            cat /tmp/pult.log
+          fi

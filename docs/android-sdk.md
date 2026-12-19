@@ -13,6 +13,8 @@ Download `pult-sdk-android-release.aar` from the release
 gh release download demo-apk-v1.3.0 -R SeniorStackOverflow/pult-rm-emulator-ci -p 'pult-sdk-android-release.aar' -D app/libs
 ```
 
+`pult-sdk-android-release.aar` (**388,923 bytes**, SHA-256 `aada0b03331540cd9a50a2c4d7e5535535b42bcb923be04f31e2bf2e32e0eba7`) is **completely self-contained**: all `:pult-sdk-core` classes (`PultConfig`, `PultClient`, `DiagnosticsReport`, `PultNetworkMonitor`, etc.) are merged directly into its `classes.jar`, so it works as a drop-in single AAR with no separate core dependency required.
+
 ## 2. Add it in Gradle
 
 **Option A — local file** (`app/libs/pult-sdk-android-release.aar`):
@@ -56,16 +58,17 @@ val client = PultSDK.connect(
 val report = PultSDK.diagnose(applicationContext)  // DiagnosticsReport: capabilities, tiers, states
 ```
 
-Java:
+Java (`@JvmStatic` direct calls):
 
 ```java
+import bot.grok.pult.DiagnosticsReport;
 import bot.grok.pult.PultConfig;
 import bot.grok.pult.PultSDK;
 
-PultSDK.INSTANCE.connect(getApplicationContext(),
+PultSDK.connect(getApplicationContext(),
         "https://pult-rm.apps.grok.bot", deviceToken, new PultConfig());
 
-DiagnosticsReport report = PultSDK.INSTANCE.diagnose(getApplicationContext());
+DiagnosticsReport report = PultSDK.diagnose(getApplicationContext());
 ```
 
 ## 4. Offline behavior (NetworkCallback)
