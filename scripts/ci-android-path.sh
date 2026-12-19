@@ -10,7 +10,30 @@ export PULT_E2E_REPORT="$REPORT"
 export ANDROID_SERIAL="${ANDROID_SERIAL:-emulator-5554}"
 export PULT_E2E_MODE=real
 
-adb wait-for-device
+adb_stabilize() {
+  # Deterministic ADB readiness: server up, emulator-5554 in "device" state, boot completed.
+  local serial="$ANDROID_SERIAL" attempt
+  for attempt in 1 2 3; do
+    adb start-server >/dev/null 2>&1 || true
+    if timeout 120 adb -s "$serial" wait-for-device 2>/dev/null; then
+      local i
+      for i in $(seq 1 90); do
+        if [[ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '')" == "1" ]]           && adb devices | grep -qE "^$serial[[:space:]]+device$"; then
+          echo "adb ready: $serial (attempt $attempt)"
+          return 0
+        fi
+        sleep 2
+      done
+    fi
+    echo "adb not ready (attempt $attempt); restarting adb server" >&2
+    adb kill-server >/dev/null 2>&1 || true
+    sleep 3
+  done
+  adb devices -l >&2 || true
+  return 1
+}
+
+adb_stabilize
 adb shell getprop ro.build.version.sdk
 
 login_and_create() {
@@ -46,9 +69,11 @@ if [[ "$PATH_NAME" == "adb" ]]; then
   if [[ "$API_LEVEL" -ge 30 ]]; then
     adb tcpip 5555 || true
     adb connect 127.0.0.1:5555 || true
+    adb_stabilize
   else
     adb tcpip 5555 || true
     adb connect 127.0.0.1:5555 || true
+    adb_stabilize
   fi
   node "$ROOT/scripts/e2e-scenarios.mjs"
   exit $?

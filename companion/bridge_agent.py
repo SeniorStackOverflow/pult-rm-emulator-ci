@@ -123,10 +123,15 @@ class Bridge:
         return caps, targets
 
     def adb_targets(self):
-        code, out, _ = run(["adb", "devices", "-l"], timeout=12)
+        code, out, err = run(["adb", "devices", "-l"], timeout=12)
         targets = []
-        if code != 0:
-            return targets
+        if code != 0 or "daemon" in (err or "") and "List of devices" not in out:
+            # Transient adb server failure (e.g. port 5037 refused): restart the
+            # server and retry once; never mark the bridge broken, next poll retries.
+            run(["adb", "start-server"], timeout=20)
+            code, out, err = run(["adb", "devices", "-l"], timeout=12)
+            if code != 0:
+                return targets
         for line in out.splitlines():
             parts = line.split()
             if len(parts) < 2 or parts[0] == "List":
