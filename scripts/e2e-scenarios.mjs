@@ -87,6 +87,9 @@ async function waitCommand(deviceId, commandId, timeout = 25000) {
   }, timeout, "command timeout " + commandId);
 }
 
+// Cold-booted iOS simulators (first Safari/openurl, listapps) can exceed 25s on macOS runners.
+const IOS_CMD_TIMEOUT = 60000;
+
 async function runCommand(deviceId, type, payload = {}, timeout = 25000) {
   const queued = await api("/api/panel/devices/" + deviceId + "/commands", {
     method: "POST",
@@ -266,17 +269,17 @@ async function bridgeSuite() {
 
   if (ios) {
     await scenario("IDB ping, apps, launch, terminate, url", async () => {
-      const ping = await runCommand(ios.id, "ping");
+      const ping = await runCommand(ios.id, "ping", {}, IOS_CMD_TIMEOUT);
       if (ping.status !== "completed") throw new Error(ping.stderr || ping.status);
-      const apps = await runCommand(ios.id, "list_apps");
+      const apps = await runCommand(ios.id, "list_apps", {}, IOS_CMD_TIMEOUT);
       if (apps.status !== "completed") throw new Error(apps.stderr || "apps");
       if (mode === "harness") {
-        const launched = await runCommand(ios.id, "launch_app", { app: "com.harness.ios" });
+        const launched = await runCommand(ios.id, "launch_app", { app: "com.harness.ios" }, IOS_CMD_TIMEOUT);
         if (launched.status !== "completed") throw new Error(launched.stderr || "launch");
-        const stopped = await runCommand(ios.id, "terminate_app", { app: "com.harness.ios" });
+        const stopped = await runCommand(ios.id, "terminate_app", { app: "com.harness.ios" }, IOS_CMD_TIMEOUT);
         if (stopped.status !== "completed") throw new Error(stopped.stderr || "stop");
       }
-      const opened = await runCommand(ios.id, "open_url", { url: "https://example.com" });
+      const opened = await runCommand(ios.id, "open_url", { url: "https://example.com" }, IOS_CMD_TIMEOUT);
       if (opened.status !== "completed") throw new Error(opened.stderr || "url");
     });
   }
