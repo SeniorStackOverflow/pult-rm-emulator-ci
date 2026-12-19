@@ -88,18 +88,17 @@ if [[ "$PATH_NAME" == "termux" ]]; then
   adb install -r -g /tmp/termux.apk || adb install -r /tmp/termux.apk
   adb install -r -g /tmp/termux-api.apk || adb install -r /tmp/termux-api.apk
   adb shell pm grant com.termux android.permission.POST_NOTIFICATIONS 2>/dev/null || true
-  adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null || true
-  adb shell wm dismiss-keyguard 2>/dev/null || true
-  adb shell am start -W -n com.termux/.app.TermuxActivity || adb shell am start -n com.termux/.app.TermuxActivity
-  deadline=$((SECONDS + 180))
-  attempt=0
-  until adb shell "run-as com.termux /system/bin/sh -c 'test -x /data/data/com.termux/files/usr/bin/bash && test -x /data/data/com.termux/files/usr/bin/apt-get'"; do
-    attempt=$((attempt + 1))
-    # On Android 15 (API 35), Termux v0.118.3 sometimes extracts usr-staging/ completely
-    # but leaves an empty usr/ directory and fails to rename usr-staging -> usr.
-    if (( attempt == 20 )) && adb shell "run-as com.termux /system/bin/sh -c 'test -d /data/data/com.termux/files/usr-staging/bin && test ! -e /data/data/com.termux/files/usr/bin/bash'"; then
-      echo "Finalizing extracted Termux usr-staging -> usr on API ${API_LEVEL}"
-      cat <<'FINALIZE_SH' > /tmp/pult_termux_finalize.sh
+
+  wake_and_launch_termux() {
+    adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null || true
+    adb shell input keyevent 82 2>/dev/null || true
+    adb shell wm dismiss-keyguard 2>/dev/null || true
+    adb shell am start -W -n com.termux/.app.TermuxActivity || adb shell am start -n com.termux/.app.TermuxActivity
+  }
+
+  finalize_termux_staging() {
+    echo "[$(date -u +%H:%M:%S)] Finalizing extracted Termux usr-staging -> usr on API ${API_LEVEL}"
+    cat <<'FINALIZE_SH' > /tmp/pult_termux_finalize.sh
 set -eu
 BASE=/data/data/com.termux/files
 STAGING="$BASE/usr-staging"
@@ -121,21 +120,75 @@ done
 rm -rf "$USR"
 mv "$STAGING" "$USR"
 FINALIZE_SH
-      adb push /tmp/pult_termux_finalize.sh /data/local/tmp/pult_termux_finalize.sh
-      adb shell "run-as com.termux /system/bin/sh /data/local/tmp/pult_termux_finalize.sh" || true
+    adb push /tmp/pult_termux_finalize.sh /data/local/tmp/pult_termux_finalize.sh >/dev/null
+    adb shell "run-as com.termux /system/bin/sh /data/local/tmp/pult_termux_finalize.sh" || true
+  }
+
+  wake_and_launch_termux
+  deadline=$((SECONDS + 300))
+  launch_start=$SECONDS
+  retry_count=0
+  max_retries=3
+  prev_staging_count=""
+  stable_staging_polls=0
+  last_growth_ts=$SECONDS
+
+  until adb shell "run-as com.termux /system/bin/sh -c 'test -x /data/data/com.termux/files/usr/bin/bash && test -x /data/data/com.termux/files/usr/bin/apt-get'"; do
+    now=$SECONDS
+    since_launch=$((now - launch_start))
+
+    # Inspect usr-staging progress on Android 15 (API 35) and other APIs.
+    staging_count="$(adb shell "run-as com.termux /system/bin/sh -c 'ls -1 /data/data/com.termux/files/usr-staging /data/data/com.termux/files/usr-staging/bin 2>/dev/null | wc -l'" 2>/dev/null | tr -d '\r\n ' || echo 0)"
+    if [[ "$staging_count" != "$prev_staging_count" ]]; then
+      prev_staging_count="$staging_count"
+      stable_staging_polls=0
+      last_growth_ts=$now
+    else
+      stable_staging_polls=$((stable_staging_polls + 1))
+    fi
+
+    # If usr-staging has bin/bash (and SYMLINKS.txt or bin/apt-get) and has stopped changing,
+    # finalize usr-staging -> usr cleanly (workaround for API 35 rename stall).
+    if (( stable_staging_polls >= 2 )) && adb shell "run-as com.termux /system/bin/sh -c 'test -e /data/data/com.termux/files/usr-staging/bin/bash && (test -e /data/data/com.termux/files/usr-staging/SYMLINKS.txt || test -e /data/data/com.termux/files/usr-staging/bin/apt-get) && test ! -e /data/data/com.termux/files/usr/bin/bash'"; then
+      finalize_termux_staging
+      prev_staging_count=""
+      stable_staging_polls=0
+      sleep 2
       continue
     fi
-    if (( SECONDS > deadline )); then
-      echo "Termux bootstrap did not finish" >&2
-      adb shell "run-as com.termux /system/bin/sh -c 'ls -la /data/data/com.termux/files /data/data/com.termux/files/usr/bin /data/data/com.termux/files/usr-staging/bin 2>&1'" || true
-      adb logcat -d -t 120 | grep -iE 'termux|bootstrap|fatal|exception' || true
+
+    if (( now > deadline )); then
+      echo "[$(date -u +%H:%M:%S)] Termux bootstrap did not finish within 300s (retries=${retry_count}/${max_retries})" >&2
+      adb shell "run-as com.termux /system/bin/sh -c 'ls -la /data/data/com.termux/files /data/data/com.termux/files/usr /data/data/com.termux/files/usr/bin /data/data/com.termux/files/usr-staging /data/data/com.termux/files/usr-staging/bin 2>&1'" || true
+      adb logcat -d -t 150 | grep -iE 'termux|bootstrap|fatal|exception' || true
       exit 1
     fi
-    if (( attempt % 10 == 0 )); then
-      adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null || true
-      adb shell wm dismiss-keyguard 2>/dev/null || true
-      adb shell am start -n com.termux/.app.TermuxActivity 2>/dev/null || true
+
+    # If neither usr/bin/bash nor usr-staging/bin/bash appeared after ~45s and extraction is stalled,
+    # force-stop Termux, clear partial staging, and relaunch (up to 3 retries).
+    if (( since_launch >= 45 && retry_count < max_retries )); then
+      has_staging_bash=0
+      if adb shell "run-as com.termux /system/bin/sh -c 'test -e /data/data/com.termux/files/usr-staging/bin/bash'" 2>/dev/null; then
+        has_staging_bash=1
+      fi
+      stalled_sec=$((now - last_growth_ts))
+      if (( has_staging_bash == 0 && stalled_sec >= 12 )) || (( since_launch >= 90 && stalled_sec >= 12 )); then
+        retry_count=$((retry_count + 1))
+        echo "[$(date -u +%H:%M:%S)] Termux bootstrap stalled after ${since_launch}s (staging_count=${staging_count}, stalled=${stalled_sec}s); retry ${retry_count}/${max_retries}" >&2
+        adb shell "run-as com.termux /system/bin/sh -c 'ls -la /data/data/com.termux/files /data/data/com.termux/files/usr-staging 2>&1'" >&2 || true
+        adb shell am force-stop com.termux 2>/dev/null || true
+        sleep 2
+        adb shell "run-as com.termux /system/bin/sh -c 'rm -rf /data/data/com.termux/files/usr-staging /data/data/com.termux/files/usr'" 2>/dev/null || true
+        wake_and_launch_termux
+        launch_start=$SECONDS
+        last_growth_ts=$SECONDS
+        prev_staging_count=""
+        stable_staging_polls=0
+        sleep 3
+        continue
+      fi
     fi
+
     sleep 3
   done
   TERMUX_URL="$PULT_URL"
