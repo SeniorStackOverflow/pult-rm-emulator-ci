@@ -10,6 +10,7 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pg-4169E1?logo=postgresql&logoColor=white)
 ![Android](https://img.shields.io/badge/Android-SDK%201.3.0-3DDC84?logo=android&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 </div>
 
@@ -78,3 +79,12 @@ Verify SHA-256 checksums listed in the release notes before installing.
 ## Security & legitimate use
 
 Pult is built for **developer-owned devices and authorized testing only**. The SDK never starts without explicit user consent, devices authenticate with revocable per-device bearer tokens, and the panel password is never shipped to the device. No secrets, tokens or PINs are committed to this repository — configure credentials via environment variables.
+
+## Docs
+
+- [Android SDK integration guide](docs/android-sdk.md)
+- [Security policy](SECURITY.md)
+
+## License
+
+[MIT](LICENSE) © 2026 Andrei Gomonov

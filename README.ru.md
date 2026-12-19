@@ -8,6 +8,7 @@
 [![Emulator E2E](https://img.shields.io/badge/CI-Android%20Emulator%20E2E-2088FF?logo=githubactions&logoColor=white)](.github/workflows/emulator-e2e.yml)
 ![Next.js](https://img.shields.io/badge/Next.js-15.5-000000?logo=nextdotjs)
 ![Android](https://img.shields.io/badge/Android-SDK%201.3.0-3DDC84?logo=android&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 </div>
 
@@ -76,3 +77,12 @@ npm run test:e2e                                  # сценарии с harness 
 ## Безопасность и законное использование
 
 Пульт предназначен **только для собственных устройств разработчика и авторизованного тестирования**. SDK не запускается без явного согласия пользователя, устройства входят по отзываемым bearer-токенам, а пароль панели на телефон не передаётся. В репозитории нет секретов, токенов и PIN-кодов — учётные данные задаются через переменные окружения.
+
+## Документация
+
+- [Руководство по интеграции Android SDK](docs/android-sdk.md)
+- [Политика безопасности](SECURITY.md)
+
+## Лицензия
+
+[MIT](LICENSE) © 2026 Andrei Gomonov
