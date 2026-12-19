@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Runs one Android control path against the emulator started by the workflow.
+set -euo pipefail
+
+PATH_NAME="${1:?path}"
+API_LEVEL="${2:?api}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+REPORT="$ROOT/android-report.json"
+export PULT_E2E_REPORT="$REPORT"
+export ANDROID_SERIAL="${ANDROID_SERIAL:-emulator-5554}"
+export PULT_E2E_MODE=real
+
+adb wait-for-device
+adb shell getprop ro.build.version.sdk
+
+login_and_create() {
+  local platform="$1"
+  local name="$2"
+  node --input-type=module - "$platform" "$name" <<'EOF'
+const base = process.env.PULT_URL;
+const password = process.env.PULT_PANEL_PASSWORD || process.env.PULT_LOCAL_PANEL_PASSWORD;
+const platform = process.argv[2];
+const name = process.argv[3];
+const login = await fetch(base + "/api/panel/login", {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-pult-panel": "1" },
+  body: JSON.stringify({ username: "owner", password }),
+});
+if (!login.ok) throw new Error("login " + login.status);
+const cookie = (login.headers.get("set-cookie") || "").split(";")[0];
+const created = await fetch(base + "/api/panel/devices", {
+  method: "POST",
+  headers: { cookie, "content-type": "application/json", "x-pult-panel": "1" },
+  body: JSON.stringify({ name, platform }),
+});
+const body = await created.json();
+if (!created.ok) throw new Error(body.error || "create failed");
+console.log(body.device.id + " " + body.token);
+EOF
+}
+
+if [[ "$PATH_NAME" == "adb" ]]; then
+  export PULT_E2E_SUITE=adb
+  # USB-style emulator transport is already attached. Also exercise wireless adb
+  # on API 30+ where the platform supports it; API 28 uses adb tcpip.
+  if [[ "$API_LEVEL" -ge 30 ]]; then
+    adb tcpip 5555 || true
+    adb connect 127.0.0.1:5555 || true
+  else
+    adb tcpip 5555 || true
+    adb connect 127.0.0.1:5555 || true
+  fi
+  node "$ROOT/scripts/e2e-scenarios.mjs"
+  exit $?
+fi
+
+if [[ "$PATH_NAME" == "termux" ]]; then
+  read -r DEVICE_ID TOKEN < <(login_and_create android "Termux API ${API_LEVEL}")
+  export PULT_DEVICE_ID="$DEVICE_ID"
+  # GitHub debug APKs are debuggable, so adb run-as can start the same agent.
+  curl -fsSL -o /tmp/termux.apk https://github.com/termux/termux-app/releases/download/v0.118.3/termux-app_v0.118.3+github-debug_x86_64.apk
+  curl -fsSL -o /tmp/termux-api.apk https://github.com/termux/termux-api/releases/download/v0.54.1/termux-api-app_v0.54.1+github.debug.apk
+  adb install -r /tmp/termux.apk
+  adb install -r /tmp/termux-api.apk
+  adb shell am start -n com.termux/.app.TermuxActivity
+  deadline=$((SECONDS + 180))
+  until adb shell run-as com.termux test -x /data/data/com.termux/files/usr/bin/bash; do
+    if (( SECONDS > deadline )); then
+      echo "Termux bootstrap did not finish" >&2
+      exit 1
+    fi
+    sleep 3
+  done
+  adb push "$ROOT/companion/pult_agent.py" /data/local/tmp/pult_agent.py
+  adb shell run-as com.termux cp /data/local/tmp/pult_agent.py /data/data/com.termux/files/home/pult_agent.py
+  adb shell run-as com.termux /data/data/com.termux/files/usr/bin/bash -lc "pkg update -y && pkg install -y python"
+  TERMUX_URL="$PULT_URL"
+  if [[ "$TERMUX_URL" == http://127.0.0.1:* || "$TERMUX_URL" == http://localhost:* ]]; then
+    TERMUX_URL="${TERMUX_URL/127.0.0.1/10.0.2.2}"
+    TERMUX_URL="${TERMUX_URL/localhost/10.0.2.2}"
+  fi
+  adb shell run-as com.termux /data/data/com.termux/files/usr/bin/bash -lc "python /data/data/com.termux/files/home/pult_agent.py --url '$TERMUX_URL' --token '$TOKEN'" &
+  export PULT_E2E_SUITE=termux
+  node "$ROOT/scripts/e2e-scenarios.mjs"
+  exit $?
+fi
+
+if [[ "$PATH_NAME" == "sdk" ]]; then
+  read -r DEVICE_ID TOKEN < <(login_and_create sdk "SDK API ${API_LEVEL}")
+  export PULT_DEVICE_ID="$DEVICE_ID"
+  SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+  yes | sdkmanager --licenses >/dev/null || true
+  sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null
+  cd "$ROOT/sdk/android/sample"
+  if ! command -v gradle >/dev/null 2>&1; then
+    curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.7-bin.zip
+    unzip -q /tmp/gradle.zip -d /tmp
+    export PATH="/tmp/gradle-8.7/bin:$PATH"
+  fi
+  gradle assembleDebug --no-daemon
+  adb install -r app/build/outputs/apk/debug/app-debug.apk
+  # 10.0.2.2 is the emulator alias for the host loopback where Пульт listens.
+  HOST_URL="$PULT_URL"
+  if [[ "$HOST_URL" == http://127.0.0.1:* || "$HOST_URL" == http://localhost:* ]]; then
+    HOST_URL="${HOST_URL/127.0.0.1/10.0.2.2}"
+    HOST_URL="${HOST_URL/localhost/10.0.2.2}"
+  fi
+  adb shell am start -n bot.grok.pult.sample/.MainActivity --es url "$HOST_URL" --es token "$TOKEN" --ez consent true
+  export PULT_E2E_SUITE=sdk
+  node "$ROOT/scripts/e2e-scenarios.mjs"
+  exit $?
+fi
+
+echo "unknown path $PATH_NAME" >&2
+exit 2

@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+import json, os, sys
+api = int(os.environ.get("PULT_ANDROID_API", "35"))
+if api >= 34 and os.environ.get("PULT_SMS_GRANTED") != "1":
+    print("SMS permission denied", file=sys.stderr)
+    sys.exit(1)
+print(json.dumps([]))

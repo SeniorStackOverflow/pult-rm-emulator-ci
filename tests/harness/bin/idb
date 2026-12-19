@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Realistic idb CLI harness for Linux E2E. iOS Simulator cannot boot on this VM."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from state import PNG, load, maybe_delay, save  # noqa: E402
+
+
+def udid_from(args: list[str]) -> tuple[str | None, list[str]]:
+    if "--udid" in args:
+        index = args.index("--udid")
+        udid = args[index + 1] if index + 1 < len(args) else None
+        rest = args[:index] + args[index + 2 :]
+        return udid, rest
+    return None, args
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    data = load()
+    targets = data.get("ios") or {}
+    if args[:1] == ["list-targets"]:
+        rows = []
+        for udid, item in targets.items():
+            rows.append(
+                {
+                    "udid": udid,
+                    "name": item.get("name") or udid,
+                    "state": item.get("state") or "Shutdown",
+                    "os_version": item.get("osVersion") or "",
+                    "companion": item.get("companion") or "harness",
+                    "type": item.get("type") or "simulator",
+                }
+            )
+        if "--json" in args:
+            print(json.dumps(rows))
+        else:
+            print("UDID | Name | Target Type | OS Version | State | Companion")
+            for row in rows:
+                print(f"{row['udid']} | {row['name']} | {row['type']} | {row['os_version']} | {row['state']} | {row['companion']}")
+        return 0
+
+    udid, args = udid_from(args)
+    if not udid:
+        booted = [key for key, item in targets.items() if str(item.get("state", "")).lower() == "booted"]
+        if len(booted) != 1:
+            print("idb: udid required", file=sys.stderr)
+            return 1
+        udid = booted[0]
+    item = targets.get(udid)
+    if not item or str(item.get("state", "")).lower() != "booted":
+        print(f"idb: target {udid} is not booted", file=sys.stderr)
+        return 1
+    maybe_delay(item)
+
+    if args[:1] == ["list-apps"]:
+        for app in item.get("apps") or []:
+            print(app)
+        return 0
+    if args[:1] == ["launch"] and len(args) > 1:
+        app = args[1]
+        if app not in (item.get("apps") or []):
+            print(f"idb: app {app} not installed", file=sys.stderr)
+            return 1
+        item["activeApp"] = app
+        save(data)
+        print(f"launched {app}")
+        return 0
+    if args[:1] == ["terminate"] and len(args) > 1:
+        item["activeApp"] = ""
+        save(data)
+        print(f"terminated {args[1]}")
+        return 0
+    if args[:1] == ["install"] and len(args) > 1:
+        path = Path(args[1])
+        if not path.exists():
+            print(f"idb: missing {path}", file=sys.stderr)
+            return 1
+        apps = item.setdefault("apps", [])
+        bundle = path.stem if path.stem.startswith("com.") else f"com.harness.{path.stem}"
+        if bundle not in apps:
+            apps.append(bundle)
+        save(data)
+        print(f"installed {bundle}")
+        return 0
+    if args[:1] == ["open"] and len(args) > 1:
+        print(f"opened {args[1]}")
+        return 0
+    if args[:1] == ["screenshot"] and len(args) > 1:
+        Path(args[1]).write_bytes(PNG)
+        print(args[1])
+        return 0
+    if args[:2] == ["clipboard", "get"]:
+        sys.stdout.write(item.get("clipboard") or "")
+        return 0
+    if args[:2] == ["clipboard", "set"]:
+        item["clipboard"] = " ".join(args[2:])
+        save(data)
+        return 0
+    if args[:2] == ["file", "ls"]:
+        remote = args[2] if len(args) > 2 else "/"
+        files = item.get("files") or {}
+        for path in files:
+            if path == remote or path.startswith(remote.rstrip("/") + "/") or remote in {"/", ""}:
+                print(path)
+        return 0
+    if args[:2] == ["file", "pull"] and len(args) >= 4:
+        remote, local = args[2], args[3]
+        content = (item.get("files") or {}).get(remote)
+        if content is None:
+            print(f"idb: missing {remote}", file=sys.stderr)
+            return 1
+        Path(local).write_text(content if isinstance(content, str) else "")
+        return 0
+    if args[:2] == ["file", "push"] and len(args) >= 4:
+        local, remote = args[2], args[3]
+        item.setdefault("files", {})[remote] = Path(local).read_text(errors="replace")
+        save(data)
+        return 0
+    print(f"idb harness: unsupported {' '.join(args)}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

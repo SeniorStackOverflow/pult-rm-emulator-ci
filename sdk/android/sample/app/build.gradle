@@ -1,0 +1,36 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "bot.grok.pult.sample"
+    compileSdk 35
+    defaultConfig {
+        applicationId "bot.grok.pult.sample"
+        minSdk 28
+        targetSdk 35
+        versionCode 1
+        versionName "2.0.0"
+    }
+    sourceSets {
+        main {
+            java.srcDirs = ["src/main/java", "$buildDir/sdk"]
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.register("copySdk", Copy) {
+    from("../..") {
+        include "PultClient.java"
+        include "PultActions.java"
+    }
+    into "$buildDir/sdk/bot/grok/pult"
+}
+preBuild.dependsOn("copySdk")
+
+dependencies {
+}

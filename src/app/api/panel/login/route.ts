@@ -1,0 +1,42 @@
+import {
+  clearLoginFailures,
+  ensureOwnerAccount,
+  findUserByUsername,
+  loginBlocked,
+  normalizeUsername,
+  recordLoginFailure,
+  verifyUserPassword,
+} from "@/lib/accounts";
+import { clientKey, createSessionCookie, mutationAllowed, panelPassword } from "@/lib/panel-session";
+import { asRecord, asString, readJson } from "@/lib/validate";
+import { errorJson, json } from "@/lib/viewer";
+
+export const dynamic = "force-dynamic";
+
+export async function POST(request: Request) {
+  if (!mutationAllowed(request)) return errorJson("Запрос отклонён", 403);
+  if (!panelPassword()) return errorJson("Пароль панели не задан", 503);
+  const attemptKey = `login:${clientKey(request)}`;
+  if (await loginBlocked(attemptKey)) {
+    return errorJson("Слишком много попыток. Подождите 15 минут.", 429);
+  }
+  try {
+    await ensureOwnerAccount();
+    const body = asRecord(await readJson(request, 4_000));
+    const username = normalizeUsername(asString(body.username, 40) || "owner");
+    const password = asString(body.password, 500);
+    const user = await findUserByUsername(username);
+    const ok = user ? await verifyUserPassword(user, password) : false;
+    if (!user || !ok) {
+      await recordLoginFailure(attemptKey);
+      return errorJson("Неверное имя или пароль", 401);
+    }
+    await clearLoginFailures(attemptKey);
+    const response = json({ ok: true, username: user.username });
+    response.headers.append("set-cookie", await createSessionCookie(request, user.id));
+    return response;
+  } catch {
+    await recordLoginFailure(attemptKey);
+    return errorJson("Неверное имя или пароль", 401);
+  }
+}

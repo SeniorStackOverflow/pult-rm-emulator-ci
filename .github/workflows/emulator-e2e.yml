@@ -1,0 +1,135 @@
+name: emulator-e2e
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ios-simulator:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Select Xcode 26
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XCODE" ]; then echo "Xcode 26 is required for current idb-companion" >&2; exit 1; fi
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+      - name: Install IDB
+        run: |
+          brew tap meta/fb
+          brew trust meta/fb
+          brew install meta/fb/idb
+          python3 -m pip install --upgrade fb-idb
+          command -v idb
+          command -v idb_companion
+          idb list-targets || true
+      - name: Boot iOS Simulator
+        run: |
+          UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ && /Shutdown/ { print $2; exit }')
+          if [ -z "$UDID" ]; then
+            echo "No available iPhone simulator" >&2
+            xcrun simctl list devices available >&2
+            exit 1
+          fi
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          idb list-targets
+          echo "IOS_UDID=$UDID" >> "$GITHUB_ENV"
+      - name: Start Пульт
+        run: bash scripts/ci-start-pult.sh
+      - name: Run iOS IDB scenarios
+        env:
+          PULT_E2E_MODE: real
+          PULT_E2E_SUITE: idb
+          PULT_E2E_REPORT: ios-idb-report.json
+          PULT_URL: ${{ env.PULT_URL }}
+          PULT_PANEL_PASSWORD: ${{ env.PULT_PANEL_PASSWORD }}
+          IOS_UDID: ${{ env.IOS_UDID }}
+        run: node scripts/e2e-scenarios.mjs
+      - name: Upload iOS report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-idb-report
+          path: ios-idb-report.json
+
+  android-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [28, 31, 34, 35]
+        path: [adb, termux, sdk]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Start Пульт
+        run: bash scripts/ci-start-pult.sh
+      - name: Run emulator path
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          PULT_E2E_MODE: real
+          PULT_URL: ${{ env.PULT_URL }}
+          PULT_PANEL_PASSWORD: ${{ env.PULT_PANEL_PASSWORD }}
+          PULT_LOCAL_PANEL_PASSWORD: ${{ env.PULT_LOCAL_PANEL_PASSWORD }}
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: bash scripts/ci-android-path.sh ${{ matrix.path }} ${{ matrix.api-level }}
+      - name: Upload Android report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ matrix.path }}-api-${{ matrix.api-level }}
+          path: android-report.json
+
+  report:
+    if: always()
+    needs: [ios-simulator, android-emulator]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Print pass/fail reports
+        run: |
+          python3 - <<'PY'
+          import json, pathlib
+          reports = list(pathlib.Path(".").rglob("*report.json"))
+          if len(reports) < 13:
+              raise SystemExit(f"expected 13 reports, found {len(reports)}")
+          failed = 0
+          for path in sorted(reports):
+              data = json.loads(path.read_text())
+              print(f"== {path} mode={data.get('mode')} suite={data.get('suite')} ==")
+              for item in data.get("results", []):
+                  mark = "PASS" if item.get("ok") else "FAIL"
+                  if not item.get("ok"):
+                      failed += 1
+                  print(f"{mark}  {item.get('name')}  {item.get('detail','')}")
+          raise SystemExit(1 if failed else 0)
+          PY

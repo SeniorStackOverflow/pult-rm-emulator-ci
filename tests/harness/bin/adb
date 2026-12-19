@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Realistic adb CLI harness for Linux E2E. Not a real Android emulator."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from state import PNG, load, maybe_delay, save  # noqa: E402
+
+
+def device(serial: str):
+    data = load()
+    item = (data.get("adb") or {}).get(serial)
+    return data, item
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    if args[:1] == ["connect"] and len(args) >= 2:
+        data = load()
+        serial = args[1]
+        item = (data.get("adb") or {}).get(serial)
+        if not item:
+            print(f"failed to connect to {serial}")
+            return 1
+        item["state"] = "device"
+        item["companion"] = "wireless"
+        save(data)
+        print(f"connected to {serial}")
+        return 0
+    if args[:1] == ["disconnect"]:
+        data = load()
+        serial = args[1] if len(args) > 1 else ""
+        item = (data.get("adb") or {}).get(serial)
+        if item:
+            item["state"] = "offline"
+            save(data)
+        print(f"disconnected {serial}")
+        return 0
+    if args[:1] == ["devices"]:
+        data = load()
+        print("List of devices attached")
+        for serial, item in (data.get("adb") or {}).items():
+            state = item.get("state") or "offline"
+            model = str(item.get("model") or serial).replace(" ", "_")
+            print(f"{serial}\t{state} product:harness model:{model}")
+        return 0
+
+    serial = None
+    if args[:1] == ["-s"] and len(args) >= 2:
+        serial = args[1]
+        args = args[2:]
+    data = load()
+    devices = data.get("adb") or {}
+    if serial is None:
+        online = [key for key, item in devices.items() if item.get("state") == "device"]
+        if len(online) != 1:
+            print("error: more than one device/emulator", file=sys.stderr)
+            return 1
+        serial = online[0]
+    item = devices.get(serial)
+    if not item or item.get("state") != "device":
+        print(f"error: device '{serial}' not found", file=sys.stderr)
+        return 1
+    maybe_delay(item)
+
+    if args[:1] == ["shell"]:
+        return shell(item, data, args[1:])
+    if args[:1] == ["install"]:
+        apk = args[-1]
+        if not Path(apk).exists():
+            print(f"adb: failed to stat {apk}", file=sys.stderr)
+            return 1
+        apps = item.setdefault("apps", [])
+        name = Path(apk).stem
+        pkg = name if name.startswith("com.") else f"com.harness.{name}"
+        if pkg not in apps:
+            apps.append(pkg)
+        save(data)
+        print("Success")
+        return 0
+    if args[:1] == ["exec-out"] and args[1:3] == ["screencap", "-p"]:
+        sys.stdout.buffer.write(PNG)
+        return 0
+    if args[:1] == ["pull"] and len(args) >= 3:
+        remote, local = args[1], args[2]
+        content = (item.get("files") or {}).get(remote)
+        if content is None:
+            print(f"adb: error: failed to stat remote object '{remote}'", file=sys.stderr)
+            return 1
+        Path(local).write_bytes(content.encode("utf-8") if isinstance(content, str) else bytes(content))
+        print(f"{remote}: 1 file pulled")
+        return 0
+    if args[:1] == ["push"] and len(args) >= 3:
+        local, remote = args[1], args[2]
+        raw = Path(local).read_bytes()
+        files = item.setdefault("files", {})
+        dest = remote if not remote.endswith("/") else remote + Path(local).name
+        files[dest] = raw.decode("utf-8", "replace")
+        save(data)
+        print(f"{local}: 1 file pushed")
+        return 0
+    print(f"adb harness: unsupported {' '.join(args)}", file=sys.stderr)
+    return 1
+
+
+def shell(item, data, args: list[str]) -> int:
+    if not args:
+        return 0
+    if args[0] == "getprop" and len(args) > 1:
+        mapping = {
+            "ro.build.version.release": item.get("osVersion") or "",
+            "ro.build.version.sdk": str(item.get("api") or ""),
+            "ro.product.model": item.get("model") or "",
+        }
+        print(mapping.get(args[1], ""))
+        return 0
+    if args[0] == "echo":
+        print(" ".join(args[1:]))
+        return 0
+    if args[:3] == ["pm", "list", "packages"]:
+        for app in item.get("apps") or []:
+            print(f"package:{app}")
+        return 0
+    if args[0] == "monkey" and "-p" in args:
+        app = args[args.index("-p") + 1]
+        if app not in (item.get("apps") or []):
+            print(f"** No activities found to run, monkey aborted.", file=sys.stderr)
+            return 1
+        item["activeApp"] = app
+        save(data)
+        print(f"Events injected: 1 launched {app}")
+        return 0
+    if args[:2] == ["am", "force-stop"] and len(args) > 2:
+        item["activeApp"] = ""
+        save(data)
+        return 0
+    if args[:2] == ["am", "start"]:
+        print("Starting: Intent")
+        return 0
+    if args[:3] == ["cmd", "clipboard", "get"]:
+        sys.stdout.write(item.get("clipboard") or "")
+        return 0
+    if args[:3] == ["cmd", "clipboard", "set"]:
+        item["clipboard"] = " ".join(args[3:])
+        save(data)
+        return 0
+    if args[0] == "ls":
+        remote = args[-1]
+        files = item.get("files") or {}
+        matched = [path for path in files if path == remote or path.startswith(remote.rstrip("/") + "/")]
+        if remote in files:
+            print(remote)
+            return 0
+        if not matched and remote not in {"/sdcard", "/storage/emulated/0"}:
+            print(f"ls: {remote}: No such file or directory", file=sys.stderr)
+            return 1
+        for path in matched or list(files):
+            print(path)
+        return 0
+    if args[0] == "screencap":
+        sys.stdout.buffer.write(PNG)
+        return 0
+    # Generic shell used by the scenario suite: echo the serial so cross-talk is visible.
+    print(f"{item.get('serial') or ''} {' '.join(args)}".strip())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
