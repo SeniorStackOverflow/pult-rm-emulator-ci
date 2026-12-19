@@ -66,17 +66,47 @@ if [[ "$PATH_NAME" == "termux" ]]; then
   adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null || true
   adb shell wm dismiss-keyguard 2>/dev/null || true
   adb shell am start -W -n com.termux/.app.TermuxActivity || adb shell am start -n com.termux/.app.TermuxActivity
-  deadline=$((SECONDS + 240))
+  deadline=$((SECONDS + 180))
   attempt=0
   until adb shell "run-as com.termux /system/bin/sh -c 'test -x /data/data/com.termux/files/usr/bin/bash && test -x /data/data/com.termux/files/usr/bin/apt-get'"; do
+    attempt=$((attempt + 1))
+    # On Android 15 (API 35), Termux v0.118.3 sometimes extracts usr-staging/ completely
+    # but leaves an empty usr/ directory and fails to rename usr-staging -> usr.
+    if (( attempt == 20 )) && adb shell "run-as com.termux /system/bin/sh -c 'test -d /data/data/com.termux/files/usr-staging/bin && test ! -e /data/data/com.termux/files/usr/bin/bash'"; then
+      echo "Finalizing extracted Termux usr-staging -> usr on API ${API_LEVEL}"
+      cat <<'FINALIZE_SH' > /tmp/pult_termux_finalize.sh
+set -eu
+BASE=/data/data/com.termux/files
+STAGING="$BASE/usr-staging"
+USR="$BASE/usr"
+if [ -f "$STAGING/SYMLINKS.txt" ]; then
+  while IFS='←' read -r target link; do
+    [ -n "$target" ] && [ -n "$link" ] || continue
+    mkdir -p "$(dirname "$STAGING/$link")"
+    ln -sf "$target" "$STAGING/$link"
+  done < "$STAGING/SYMLINKS.txt"
+  rm -f "$STAGING/SYMLINKS.txt"
+fi
+chmod -R u+rX "$STAGING" || true
+for d in bin libexec lib/apt/methods; do
+  if [ -d "$STAGING/$d" ]; then
+    chmod 0700 "$STAGING/$d"/* 2>/dev/null || true
+  fi
+done
+rm -rf "$USR"
+mv "$STAGING" "$USR"
+FINALIZE_SH
+      adb push /tmp/pult_termux_finalize.sh /data/local/tmp/pult_termux_finalize.sh
+      adb shell "run-as com.termux /system/bin/sh /data/local/tmp/pult_termux_finalize.sh" || true
+      continue
+    fi
     if (( SECONDS > deadline )); then
       echo "Termux bootstrap did not finish" >&2
-      adb shell "run-as com.termux /system/bin/sh -c 'ls -la /data/data/com.termux/files /data/data/com.termux/files/usr/bin 2>&1'" || true
-      adb logcat -d -t 80 | grep -iE 'termux|bootstrap|fatal|exception' || true
+      adb shell "run-as com.termux /system/bin/sh -c 'ls -la /data/data/com.termux/files /data/data/com.termux/files/usr/bin /data/data/com.termux/files/usr-staging/bin 2>&1'" || true
+      adb logcat -d -t 120 | grep -iE 'termux|bootstrap|fatal|exception' || true
       exit 1
     fi
-    attempt=$((attempt + 1))
-    if (( attempt % 8 == 0 )); then
+    if (( attempt % 10 == 0 )); then
       adb shell input keyevent KEYCODE_WAKEUP 2>/dev/null || true
       adb shell wm dismiss-keyguard 2>/dev/null || true
       adb shell am start -n com.termux/.app.TermuxActivity 2>/dev/null || true
