@@ -68,12 +68,34 @@ npm run test:e2e                                  # сценарии с harness 
 
 ### 2. Android SDK и демо-APK
 
+Полное руководство: [Русский](docs/android-sdk.ru.md) · [English](docs/android-sdk.md).
+
 Скачайте из релиза [`demo-apk-v1.3.0`](https://github.com/SeniorStackOverflow/pult-rm-emulator-ci/releases/tag/demo-apk-v1.3.0):
 
+- [`pult-sdk-android-release.aar`](https://github.com/SeniorStackOverflow/pult-rm-emulator-ci/releases/download/demo-apk-v1.3.0/pult-sdk-android-release.aar) — готовая библиотека (~389 КБ, SHA-256 `aada0b03331540cd9a50a2c4d7e5535535b42bcb923be04f31e2bf2e32e0eba7`)
 - `pult-demo-debug.apk` — установка: `adb install pult-demo-debug.apk`
-- `pult-sdk-android-release.aar` — подключение в модуль приложения (`implementation files('libs/pult-sdk-android-release.aar')`)
 
-Перед установкой сверьте SHA-256 из описания релиза.
+Быстрый старт:
+
+```bash
+gh release download demo-apk-v1.3.0 -R SeniorStackOverflow/pult-rm-emulator-ci -p 'pult-sdk-android-release.aar' -D app/libs
+```
+
+```kotlin
+// app/build.gradle.kts
+dependencies {
+    implementation(files("libs/pult-sdk-android-release.aar"))
+}
+
+PultSDK.connect(
+    context = applicationContext,
+    serverUrl = "https://pult-rm.apps.grok.bot",
+    deviceToken = deviceToken,
+    config = PultConfig()
+)
+```
+
+После первого heartbeat устройство появится онлайн в [живой панели](https://pult-rm.apps.grok.bot). Перед установкой сверьте SHA-256 из описания релиза.
 
 ## Безопасность и законное использование
 
@@ -81,7 +103,7 @@ npm run test:e2e                                  # сценарии с harness 
 
 ## Документация
 
-- [Руководство по интеграции Android SDK](docs/android-sdk.md)
+- [Руководство по интеграции Android SDK](docs/android-sdk.ru.md) · [English](docs/android-sdk.md)
 - [Политика безопасности](SECURITY.md)
 
 ## Лицензия

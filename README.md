@@ -70,12 +70,34 @@ On a hosted deployment the panel password comes from `PULT_PANEL_PASSWORD`. Real
 
 ### 2. Android SDK / demo APK
 
+Full integration guide: [English](docs/android-sdk.md) · [Русский](docs/android-sdk.ru.md).
+
 Download from the [`demo-apk-v1.3.0` release](https://github.com/SeniorStackOverflow/pult-rm-emulator-ci/releases/tag/demo-apk-v1.3.0):
 
+- [`pult-sdk-android-release.aar`](https://github.com/SeniorStackOverflow/pult-rm-emulator-ci/releases/download/demo-apk-v1.3.0/pult-sdk-android-release.aar) — drop-in library (~389 KB, SHA-256 `aada0b03331540cd9a50a2c4d7e5535535b42bcb923be04f31e2bf2e32e0eba7`)
 - `pult-demo-debug.apk` — install with `adb install pult-demo-debug.apk`
-- `pult-sdk-android-release.aar` — add to your app module (`implementation files('libs/pult-sdk-android-release.aar')`)
 
-Verify SHA-256 checksums listed in the release notes before installing.
+Quickstart:
+
+```bash
+gh release download demo-apk-v1.3.0 -R SeniorStackOverflow/pult-rm-emulator-ci -p 'pult-sdk-android-release.aar' -D app/libs
+```
+
+```kotlin
+// app/build.gradle.kts
+dependencies {
+    implementation(files("libs/pult-sdk-android-release.aar"))
+}
+
+PultSDK.connect(
+    context = applicationContext,
+    serverUrl = "https://pult-rm.apps.grok.bot",
+    deviceToken = deviceToken,
+    config = PultConfig()
+)
+```
+
+The device shows as online in the [live panel](https://pult-rm.apps.grok.bot) after the first heartbeat. Verify SHA-256 checksums listed in the release notes before installing.
 
 ## Security & legitimate use
 
@@ -83,7 +105,7 @@ Pult is built for **developer-owned devices and authorized testing only**. The S
 
 ## Docs
 
-- [Android SDK integration guide](docs/android-sdk.md)
+- [Android SDK integration guide](docs/android-sdk.md) · [Русский](docs/android-sdk.ru.md)
 - [Security policy](SECURITY.md)
 
 ## License
