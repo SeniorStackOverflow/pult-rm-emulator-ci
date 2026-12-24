@@ -7,7 +7,7 @@
     "build": "next build && node scripts/migrate.mjs",
     "start": "next start",
     "lint": "eslint",
-    "test:e2e": "node scripts/e2e.mjs && node scripts/e2e-auth.mjs && node scripts/e2e-session.mjs && node scripts/e2e-isolation.mjs && node scripts/e2e-scenarios.mjs"
+    "test:e2e": "node scripts/e2e.mjs && node scripts/e2e-auth.mjs && node scripts/e2e-session.mjs && node scripts/e2e-isolation.mjs && node scripts/e2e-ui.mjs && node scripts/e2e-scenarios.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",

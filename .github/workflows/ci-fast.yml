@@ -45,6 +45,9 @@ jobs:
       - name: Run core panel E2E suite
         run: node scripts/e2e.mjs
 
+      - name: Run web panel UI, a11y, contrast, and SSE E2E suite
+        run: node scripts/e2e-ui.mjs
+
       - name: Dump Пульт server log on failure
         if: failure()
         run: |

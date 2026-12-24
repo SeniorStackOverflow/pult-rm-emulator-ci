@@ -1,0 +1,355 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+
+const base = (process.env.PULT_URL || "http://127.0.0.1:3000").replace(/\/$/, "");
+const password =
+  process.env.PULT_PANEL_PASSWORD ||
+  process.env.PULT_LOCAL_PANEL_PASSWORD ||
+  (await readFile("/tmp/pult-local-panel-password", "utf8").catch(() => "")).trim();
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+function hexToRgb(hex) {
+  const clean = hex.trim().replace(/^#/, "");
+  const full = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
+  return [
+    parseInt(full.slice(0, 2), 16),
+    parseInt(full.slice(2, 4), 16),
+    parseInt(full.slice(4, 6), 16),
+  ];
+}
+
+function luminance([r, g, b]) {
+  const ch = [r, g, b].map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+function contrastRatio(fgHex, bgHex) {
+  const l1 = luminance(hexToRgb(fgHex));
+  const l2 = luminance(hexToRgb(bgHex));
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function extractThemeTokens(html, theme) {
+  const re = new RegExp(
+    `:root:has\\(> head > meta\\[name="color-scheme"\\]\\[content="${theme}"\\]\\)\\s*\\{([^}]+)\\}`,
+  );
+  const m = html.match(re);
+  assert(m, `missing explicit ${theme} theme CSS block`);
+  const tokens = {};
+  for (const line of m[1].matchAll(/(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{3,6})/g)) {
+    tokens[line[1]] = line[2];
+  }
+  return tokens;
+}
+
+function checkContrastPairs(name, html, pairs) {
+  for (const theme of ["light", "dark"]) {
+    const tokens = extractThemeTokens(html, theme);
+    for (const [fg, bg] of pairs) {
+      assert(tokens[fg] && tokens[bg], `${name} (${theme}): missing token ${fg} or ${bg}`);
+      const ratio = contrastRatio(tokens[fg], tokens[bg]);
+      assert(
+        ratio >= 4.5,
+        `${name} (${theme}): low contrast ${fg} (${tokens[fg]}) on ${bg} (${tokens[bg]}) = ${ratio.toFixed(2)}:1`,
+      );
+    }
+  }
+}
+
+function checkScriptsSyntax(name, html) {
+  const matches = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)];
+  assert(matches.length > 0, `${name}: expected inline scripts`);
+  for (let i = 0; i < matches.length; i += 1) {
+    const code = matches[i][1];
+    try {
+      // Validate JS syntax without executing it
+      new Function(code);
+    } catch (err) {
+      throw new Error(`${name}: inline script #${i + 1} syntax error: ${err.message}`);
+    }
+    assert(!/\b(?:alert|confirm|prompt)\s*\(/.test(code), `${name}: forbidden blocking dialog call in script #${i + 1}`);
+  }
+}
+
+function checkFormLabels(name, html) {
+  const forIds = new Set([...html.matchAll(/<label\b[^>]*\bfor=["']([^"']+)["']/gi)].map((m) => m[1]));
+  const wrappedSegments = [...html.matchAll(/<label\b[^>]*>([\s\S]*?)<\/label>/gi)].map((m) => m[1]);
+  const controls = [...html.matchAll(/<(input|select|textarea)\b([^>]*)>/gi)];
+  assert(controls.length > 0, `${name}: expected form controls`);
+  for (const match of controls) {
+    const full = match[0];
+    const attrs = match[2];
+    const idMatch = attrs.match(/\bid=["']([^"']+)["']/i);
+    const id = idMatch ? idMatch[1] : "";
+    const hasFor = id && forIds.has(id);
+    const hasAria = /\baria-label(?:ledby)?=["'][^"']+["']/i.test(attrs);
+    const isWrapped = wrappedSegments.some((seg) => seg.includes(full));
+    assert(hasFor || hasAria || isWrapped, `${name}: orphaned form control without label: ${full}`);
+  }
+}
+
+async function readSseEvent(reader, decoder, bufferRef, expectedEvent, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const sep = bufferRef.text.indexOf("\n\n");
+    if (sep >= 0) {
+      const block = bufferRef.text.slice(0, sep);
+      bufferRef.text = bufferRef.text.slice(sep + 2);
+      const lines = block.split(/\r?\n/);
+      let event = "";
+      let data = "";
+      for (const line of lines) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (event === expectedEvent) {
+        return JSON.parse(data);
+      }
+      continue;
+    }
+    const readPromise = reader.read();
+    const timeoutPromise = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(`timeout waiting for SSE event ${expectedEvent}`)), Math.max(200, deadline - Date.now())),
+    );
+    const { value, done } = await Promise.race([readPromise, timeoutPromise]);
+    if (done) throw new Error(`SSE stream closed before event ${expectedEvent}`);
+    bufferRef.text += decoder.decode(value, { stream: true });
+  }
+  throw new Error(`timeout waiting for SSE event ${expectedEvent}`);
+}
+
+async function raw(pathname, init = {}) {
+  return fetch(base + pathname, { redirect: "manual", ...init });
+}
+
+async function jsonApi(pathname, cookie, init = {}) {
+  const headers = Object.assign({ cookie, "x-pult-panel": "1" }, init.headers || {});
+  if (init.body && !(init.body instanceof FormData) && !headers["content-type"]) {
+    headers["content-type"] = "application/json";
+  }
+  const response = await fetch(base + pathname, { ...init, headers });
+  const text = await response.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { raw: text };
+  }
+  return { response, data };
+}
+
+function checkSecurityHeaders(label, response) {
+  assert(response.headers.get("content-security-policy"), `${label}: missing Content-Security-Policy`);
+  assert(response.headers.get("x-content-type-options") === "nosniff", `${label}: missing X-Content-Type-Options: nosniff`);
+  assert(response.headers.get("x-frame-options") === "DENY", `${label}: missing X-Frame-Options: DENY`);
+  assert(response.headers.get("referrer-policy") === "no-referrer", `${label}: missing Referrer-Policy: no-referrer`);
+}
+
+// 1. Unauthenticated checks & login HTML audit
+for (const page of ["/", "/control", "/pair", "/patcher", "/lab"]) {
+  const res = await raw(page);
+  assert(res.status === 302 || res.status === 307, `unauthenticated ${page} must redirect, got ${res.status}`);
+}
+
+const loginRes = await raw("/login");
+assert(loginRes.status === 200, `GET /login failed: ${loginRes.status}`);
+checkSecurityHeaders("/login", loginRes);
+const loginHtml = await loginRes.text();
+assert(loginHtml.includes('lang="ru"'), "login missing lang=ru");
+assert(loginHtml.includes('name="viewport"'), "login missing viewport meta");
+assert(loginHtml.includes('name="color-scheme" content="light dark"'), "login missing color-scheme meta");
+assert(loginHtml.includes("Вход в Пульт"), "login missing heading");
+assert(!loginHtml.includes("Новый пользователь") && !loginHtml.includes("/api/panel/register"), "login leaked registration");
+assert(loginHtml.includes(":focus-visible"), "login missing :focus-visible styles");
+assert(loginHtml.includes("[hidden] { display: none !important; }"), "login missing [hidden] override");
+assert(loginHtml.includes('setAttribute("hidden"'), "login must toggle SVG hidden attribute instead of .hidden IDL");
+assert(loginHtml.includes("prefers-reduced-motion"), "login missing prefers-reduced-motion");
+assert(loginHtml.includes("forced-colors"), "login missing forced-colors");
+assert(loginHtml.includes('role="alert"'), "login missing accessible error region");
+checkScriptsSyntax("login", loginHtml);
+checkFormLabels("login", loginHtml);
+checkContrastPairs("login", loginHtml, [
+  ["--ink", "--bg"],
+  ["--ink", "--bg-elev"],
+  ["--muted", "--bg-elev"],
+  ["--accent-ink", "--accent"],
+  ["--danger", "--bg-elev"],
+]);
+
+// 2. Authenticate and verify all panel pages
+assert(password, "panel password missing");
+const loginAttempt = await raw("/api/panel/login", {
+  method: "POST",
+  headers: { "content-type": "application/json", "x-pult-panel": "1" },
+  body: JSON.stringify({ username: "owner", password }),
+});
+assert(loginAttempt.status === 200, `owner login failed: ${loginAttempt.status}`);
+const cookie = (loginAttempt.headers.get("set-cookie") || "").split(";")[0];
+
+const me = await jsonApi("/api/panel/me", cookie);
+assert(me.response.status === 200 && me.data.name === "owner", `GET /api/panel/me failed: ${JSON.stringify(me.data)}`);
+
+let appHtml = "";
+for (const page of ["/", "/control", "/pair", "/patcher", "/lab"]) {
+  const res = await raw(page, { headers: { cookie } });
+  assert(res.status === 200, `authenticated ${page} failed: ${res.status}`);
+  checkSecurityHeaders(page, res);
+  const html = await res.text();
+  assert(html.includes("Пульт") && html.includes("Выйти") && html.includes("Устройства"), `${page} missing core shell text`);
+  if (page === "/") appHtml = html;
+}
+
+// 3. Static, A11y, Contrast, and JS syntax checks on Panel HTML
+assert(appHtml.includes('lang="ru"'), "panel missing lang=ru");
+assert(appHtml.includes('name="viewport"'), "panel missing viewport meta");
+assert(appHtml.includes('name="color-scheme" content="light dark"'), "panel missing color-scheme meta");
+assert(appHtml.includes("skip-link"), "panel missing skip-link");
+assert(appHtml.includes("<main"), "panel missing <main> landmark");
+assert(appHtml.includes("<nav"), "panel missing <nav> landmark");
+assert(appHtml.includes("<dialog"), "panel missing native <dialog> modals");
+assert(appHtml.includes('role="region"') && appHtml.includes("toast-region"), "panel missing accessible toast region");
+assert(appHtml.includes('aria-live="polite"'), "panel missing aria-live status region");
+assert(appHtml.includes(":focus-visible"), "panel missing :focus-visible styles");
+assert(appHtml.includes("[hidden] { display: none !important; }"), "panel missing [hidden] override");
+assert(appHtml.includes('.search-wrap input:not([type="checkbox"]):not([type="file"])'), "panel missing specific search input padding");
+assert(appHtml.includes("prefers-reduced-motion"), "panel missing prefers-reduced-motion");
+assert(appHtml.includes("forced-colors"), "panel missing forced-colors");
+assert(appHtml.includes("overscroll-behavior: contain"), "panel missing dialog scroll containment");
+assert(appHtml.includes("EventSource"), "panel missing live SSE EventSource integration");
+checkScriptsSyntax("panel", appHtml);
+const rawAppSource = await readFile(path.join(process.cwd(), "src", "panel", "app.html"), "utf8");
+checkFormLabels("panel", rawAppSource);
+checkContrastPairs("panel", rawAppSource, [
+  ["--ink", "--bg"],
+  ["--ink", "--bg-elev"],
+  ["--muted", "--bg-elev"],
+  ["--accent-ink", "--accent"],
+  ["--danger", "--bg-elev"],
+  ["--ok", "--bg-elev"],
+  ["--warn", "--bg-elev"],
+]);
+
+// 4. Live SSE wakeup check (/api/panel/live)
+{
+  const ac = new AbortController();
+  const sseRes = await fetch(base + "/api/panel/live", { headers: { cookie }, signal: ac.signal });
+  assert(sseRes.status === 200, `SSE /api/panel/live failed: ${sseRes.status}`);
+  assert((sseRes.headers.get("content-type") || "").includes("text/event-stream"), "SSE missing text/event-stream");
+  const reader = sseRes.body.getReader();
+  const bufferRef = { text: "" };
+  const devicesEvt = await readSseEvent(reader, new TextDecoder(), bufferRef, "devices");
+  assert(Array.isArray(devicesEvt.devices), "SSE devices payload invalid");
+  ac.abort();
+}
+
+// 5. Device CRUD + live device SSE command push + cancel + file upload/download
+const created = await jsonApi("/api/panel/devices", cookie, {
+  method: "POST",
+  body: JSON.stringify({ name: "UI Test Device", platform: "android" }),
+});
+assert(created.response.status === 201 && created.data.device?.id, "create device failed");
+const devId = created.data.device.id;
+
+try {
+  const renamed = await jsonApi(`/api/panel/devices/${devId}`, cookie, {
+    method: "PATCH",
+    body: JSON.stringify({ name: "UI Test Renamed" }),
+  });
+  assert(renamed.response.status === 200 && renamed.data.device?.name === "UI Test Renamed", "rename failed");
+
+  const rotated = await jsonApi(`/api/panel/devices/${devId}/token`, cookie, { method: "POST", body: "{}" });
+  assert(rotated.response.status === 200 && rotated.data.token && rotated.data.token !== created.data.token, "token rotate failed");
+
+  // File upload + download
+  const fileForm = new FormData();
+  fileForm.set("file", new Blob(["pult-ui-test-file"], { type: "text/plain" }), "note.txt");
+  const up = await jsonApi(`/api/panel/devices/${devId}/files`, cookie, { method: "POST", body: fileForm });
+  assert(up.response.status === 201 && up.data.file?.id, "file upload failed");
+  const dl = await raw(`/api/panel/files/${up.data.file.id}`, { headers: { cookie } });
+  assert(dl.status === 200, "file download failed");
+  assert(dl.headers.get("x-content-type-options") === "nosniff", "file download missing nosniff");
+  assert((await dl.text()) === "pult-ui-test-file", "file download content mismatch");
+
+  // Device SSE snapshot receives newly queued command in real time
+  const ac = new AbortController();
+  const sseRes = await fetch(`${base}/api/panel/live?deviceId=${encodeURIComponent(devId)}`, {
+    headers: { cookie },
+    signal: ac.signal,
+  });
+  assert(sseRes.status === 200, "device SSE failed");
+  const reader = sseRes.body.getReader();
+  const decoder = new TextDecoder();
+  const bufferRef = { text: "" };
+  const initialSnap = await readSseEvent(reader, decoder, bufferRef, "snapshot");
+  assert(initialSnap.device?.id === devId, "initial snapshot device mismatch");
+
+  const queued = await jsonApi(`/api/panel/devices/${devId}/commands`, cookie, {
+    method: "POST",
+    body: JSON.stringify({ type: "ping", payload: {} }),
+  });
+  assert(queued.response.status === 201 && queued.data.command?.id, "queue ping failed");
+  const cmdId = queued.data.command.id;
+
+  const updatedSnap = await readSseEvent(reader, decoder, bufferRef, "snapshot");
+  assert(
+    (updatedSnap.commands || []).some((c) => c.id === cmdId),
+    "SSE did not push queued command snapshot update",
+  );
+  ac.abort();
+
+  const cancelled = await jsonApi(`/api/panel/devices/${devId}/commands/${cmdId}/cancel`, cookie, {
+    method: "POST",
+    body: "{}",
+  });
+  assert(cancelled.response.status === 200 && cancelled.data.command?.status === "failed", "command cancel failed");
+
+  const revoked = await jsonApi(`/api/panel/devices/${devId}/revoke`, cookie, { method: "POST", body: "{}" });
+  assert(revoked.response.status === 200, "revoke failed");
+} finally {
+  await jsonApi(`/api/panel/devices/${devId}`, cookie, { method: "DELETE" });
+}
+
+// 6. Simulator full flow (/lab)
+const simOn = await jsonApi("/api/panel/simulator", cookie, {
+  method: "POST",
+  body: JSON.stringify({ enabled: true }),
+});
+assert(simOn.response.status === 200 && simOn.data.device?.id, "simulator enable failed");
+const simId = simOn.data.device.id;
+
+for (const cmdType of ["ping", "list_apps"]) {
+  const res = await jsonApi(`/api/panel/devices/${simId}/commands`, cookie, {
+    method: "POST",
+    body: JSON.stringify({ type: cmdType, payload: {} }),
+  });
+  assert(res.response.status === 201 && res.data.command?.status === "completed", `simulator ${cmdType} did not complete`);
+  assert((res.data.command?.stdout || "").length > 0, `simulator ${cmdType} stdout empty`);
+}
+
+const simOff = await jsonApi("/api/panel/simulator", cookie, {
+  method: "POST",
+  body: JSON.stringify({ enabled: false }),
+});
+assert(simOff.response.status === 200 && simOff.data.device?.simulatorEnabled === false, "simulator disable failed");
+
+// 7. Patcher API validation checks
+const patcherList = await jsonApi("/api/panel/patcher", cookie);
+assert(patcherList.response.status === 200 && Array.isArray(patcherList.data.jobs) && patcherList.data.maxBytes > 0, "patcher GET failed");
+
+const emptyForm = new FormData();
+const noFile = await jsonApi("/api/panel/patcher", cookie, { method: "POST", body: emptyForm });
+assert(noFile.response.status === 400, `patcher missing file should return 400, got ${noFile.response.status}`);
+
+const badUrlForm = new FormData();
+badUrlForm.set("file", new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], { type: "application/vnd.android.package-archive" }), "bad.apk");
+badUrlForm.set("baseUrl", "ftp://invalid.example");
+const badUrl = await jsonApi("/api/panel/patcher", cookie, { method: "POST", body: badUrlForm });
+assert(badUrl.response.status === 400, `patcher bad baseUrl should return 400, got ${badUrl.response.status}`);
+
+console.log("ui e2e ok (pages, a11y, contrast, SSE, device/file lifecycle, simulator, patcher validation)");
