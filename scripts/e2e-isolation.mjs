@@ -104,6 +104,81 @@ const beat = await call("/api/device/heartbeat", {
 });
 assert(beat.response.status === 200, "alice device token must still work");
 
+// Command cancel isolation
+const aliceCmd = await call("/api/panel/devices/" + deviceId + "/commands", {
+  method: "POST",
+  headers: { cookie: alice, "content-type": "application/json", "x-pult-panel": "1" },
+  body: JSON.stringify({ type: "ping", payload: {} }),
+});
+assert(aliceCmd.response.status === 201 && aliceCmd.data.command?.id, "alice command queue failed");
+const cmdId = aliceCmd.data.command.id;
+
+const bobCancel = await call("/api/panel/devices/" + deviceId + "/commands/" + cmdId + "/cancel", {
+  method: "POST",
+  headers: { cookie: bob, "x-pult-panel": "1" },
+});
+assert(bobCancel.response.status === 404, "bob must not cancel alice command");
+
+const aliceCancel = await call("/api/panel/devices/" + deviceId + "/commands/" + cmdId + "/cancel", {
+  method: "POST",
+  headers: { cookie: alice, "x-pult-panel": "1" },
+});
+assert(aliceCancel.response.status === 200 && aliceCancel.data.command?.status === "failed", "alice must be able to cancel her command");
+
+// Patcher job isolation
+const form = new FormData();
+form.set("file", new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], { type: "application/vnd.android.package-archive" }), "alice-test.apk");
+form.set("name", "Alice Patcher Test");
+form.set("baseUrl", base);
+const aliceJobResp = await call("/api/panel/patcher", {
+  method: "POST",
+  headers: { cookie: alice, "x-pult-panel": "1" },
+  body: form,
+});
+assert(aliceJobResp.response.status === 201 && aliceJobResp.data.job?.id, "alice patcher job create failed: " + (aliceJobResp.data.error || aliceJobResp.response.status));
+const jobId = aliceJobResp.data.job.id;
+const patcherDeviceId = aliceJobResp.data.device?.id;
+
+const bobJobs = await call("/api/panel/patcher", { headers: { cookie: bob } });
+assert(bobJobs.response.status === 200, "bob patcher list failed");
+assert(!(bobJobs.data.jobs || []).some((item) => item.id === jobId), "bob must not see alice patcher job");
+
+const bobJobGet = await call("/api/panel/patcher/" + jobId, { headers: { cookie: bob } });
+assert(bobJobGet.response.status === 404, "bob must not read alice patcher job");
+
+const bobJobDelete = await call("/api/panel/patcher/" + jobId, {
+  method: "DELETE",
+  headers: { cookie: bob, "x-pult-panel": "1" },
+});
+assert(bobJobDelete.response.status === 404, "bob must not delete alice patcher job");
+
+const bobJobDownload = await call("/api/panel/patcher/" + jobId + "/download", { headers: { cookie: bob } });
+assert(bobJobDownload.response.status === 404, "bob must not download alice patcher apk");
+
+const aliceJobGet = await call("/api/panel/patcher/" + jobId, { headers: { cookie: alice } });
+assert(aliceJobGet.response.status === 200 && aliceJobGet.data.job?.id === jobId, "alice must see her patcher job");
+
+// Wait briefly for the stub APK patcher job to finish before cleaning it up
+let jobStatus = aliceJobGet.data.job.status;
+const waitUntil = Date.now() + 30000;
+while ((jobStatus === "running" || jobStatus === "queued") && Date.now() < waitUntil) {
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const poll = await call("/api/panel/patcher/" + jobId, { headers: { cookie: alice } });
+  jobStatus = poll.data.job?.status || "failed";
+}
+if (jobStatus === "done" || jobStatus === "failed") {
+  await call("/api/panel/patcher/" + jobId, {
+    method: "DELETE",
+    headers: { cookie: alice, "x-pult-panel": "1" },
+  });
+}
+if (patcherDeviceId) {
+  await call("/api/panel/devices/" + patcherDeviceId, {
+    method: "DELETE",
+    headers: { cookie: alice, "x-pult-panel": "1" },
+  });
+}
+
 await call("/api/panel/devices/" + deviceId, {
   method: "DELETE",
   headers: { cookie: alice, "x-pult-panel": "1" },

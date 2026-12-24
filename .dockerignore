@@ -1,0 +1,10 @@
+.git
+.github
+node_modules
+.next
+.pglite
+sdk/patcher/tools
+sdk/patcher/drv-classes
+*.log
+.env
+.env.*
