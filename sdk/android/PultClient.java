@@ -6,6 +6,10 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.Random;
+import java.util.Set;
 
 /**
  * Embeddable Пульт client for an Android app the developer controls.
@@ -19,11 +23,17 @@ import java.nio.charset.StandardCharsets;
  */
 public final class PultClient {
     public static final String VERSION = "2.0.0";
+    private static final int MAX_DEDUP = 256;
+    private static final long MIN_BACKOFF_MS = 1000L;
+    private static final long MAX_BACKOFF_MS = 30000L;
+    private static final int JITTER_MS = 500;
 
     private final String baseUrl;
     private final String token;
     private final boolean userConsent;
     private final PultActions actions;
+    private final Set<String> seenCommandIds = new LinkedHashSet<String>();
+    private final Random random = new Random();
     private volatile boolean running;
     private Thread worker;
 
@@ -57,18 +67,40 @@ public final class PultClient {
         return running;
     }
 
+    private boolean rememberCommandId(String id) {
+        if (id == null || id.isEmpty()) return false;
+        synchronized (seenCommandIds) {
+            if (seenCommandIds.contains(id)) return true;
+            seenCommandIds.add(id);
+            while (seenCommandIds.size() > MAX_DEDUP) {
+                Iterator<String> it = seenCommandIds.iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                } else {
+                    break;
+                }
+            }
+            return false;
+        }
+    }
+
     private void loop() {
         long lastBeat = 0L;
+        long backoffMs = 0L;
         while (running) {
             try {
                 long now = System.currentTimeMillis();
                 if (now - lastBeat >= 8000L) {
                     heartbeat();
                     lastBeat = now;
+                    backoffMs = 0L;
                 }
                 String commandJson = nextCommand();
+                backoffMs = 0L;
                 if (commandJson == null) continue;
                 String id = jsonString(commandJson, "id");
+                if (rememberCommandId(id)) continue;
                 String type = jsonString(commandJson, "type");
                 String payload = jsonObject(commandJson, "payload");
                 PultActions.PultResult result;
@@ -78,12 +110,17 @@ public final class PultClient {
                     result = PultActions.PultResult.fail(error.getMessage());
                 }
                 report(id, result);
+            } catch (AuthRevokedException revoked) {
+                running = false;
+                return;
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return;
             } catch (Exception error) {
+                backoffMs = backoffMs == 0L ? MIN_BACKOFF_MS : Math.min(MAX_BACKOFF_MS, backoffMs * 2L);
+                long sleepMs = backoffMs + random.nextInt(JITTER_MS + 1);
                 try {
-                    Thread.sleep(2000L);
+                    Thread.sleep(sleepMs);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return;
@@ -101,11 +138,17 @@ public final class PultClient {
             + "\"activeApp\":\"sdk\""
             + "}";
         Response response = request("POST", "/api/device/heartbeat", body, 20000);
+        if (response.status == 401 || response.status == 403) {
+            throw new AuthRevokedException("heartbeat HTTP " + response.status);
+        }
         if (response.status >= 400) throw new IllegalStateException("heartbeat HTTP " + response.status);
     }
 
     private String nextCommand() throws Exception {
         Response response = request("GET", "/api/device/commands/next?wait=10", null, 25000);
+        if (response.status == 401 || response.status == 403) {
+            throw new AuthRevokedException("poll HTTP " + response.status);
+        }
         if (response.status >= 400) throw new IllegalStateException("poll HTTP " + response.status);
         String command = jsonObject(response.body, "command");
         if (command == null || command.equals("null") || !command.contains("\"id\"")) return null;
@@ -120,6 +163,9 @@ public final class PultClient {
             + "\"payload\":" + (result.payloadJson == null || result.payloadJson.isEmpty() ? "{}" : result.payloadJson)
             + "}";
         Response response = request("POST", "/api/device/commands/" + id + "/result", body, 20000);
+        if (response.status == 401 || response.status == 403) {
+            throw new AuthRevokedException("result HTTP " + response.status);
+        }
         if (response.status >= 400) throw new IllegalStateException("result HTTP " + response.status);
     }
 
@@ -152,9 +198,13 @@ public final class PultClient {
                     continue;
                 }
                 return new Response(status, text);
+            } catch (InterruptedException interrupted) {
+                throw interrupted;
             } catch (Exception error) {
                 last = error;
-                Thread.sleep(400L * (1L << attempt));
+                if (attempt < 3) {
+                    Thread.sleep(400L * (1L << attempt));
+                }
             } finally {
                 if (connection != null) connection.disconnect();
             }
@@ -203,6 +253,7 @@ public final class PultClient {
     }
 
     static String jsonString(String json, String key) {
+        if (json == null || key == null) return "";
         String needle = "\"" + key + "\"";
         int at = json.indexOf(needle);
         if (at < 0) return "";
@@ -215,15 +266,36 @@ public final class PultClient {
         for (int j = i + 1; j < json.length(); j++) {
             char ch = json.charAt(j);
             if (ch == '\\' && j + 1 < json.length()) {
-                out.append(json.charAt(j + 1));
+                char next = json.charAt(j + 1);
+                if (next == '"' || next == '\\' || next == '/') out.append(next);
+                else if (next == 'b') out.append('\b');
+                else if (next == 'f') out.append('\f');
+                else if (next == 'n') out.append('\n');
+                else if (next == 'r') out.append('\r');
+                else if (next == 't') out.append('\t');
+                else if (next == 'u' && j + 5 < json.length()) {
+                    String hex = json.substring(j + 2, j + 6);
+                    try {
+                        out.append((char) Integer.parseInt(hex, 16));
+                        j += 4;
+                    } catch (NumberFormatException ignored) {
+                        out.append(next);
+                    }
+                } else {
+                    out.append(next);
+                }
                 j++;
-            } else if (ch == '"') break;
-            else out.append(ch);
+            } else if (ch == '"') {
+                break;
+            } else {
+                out.append(ch);
+            }
         }
         return out.toString();
     }
 
     static String jsonObject(String json, String key) {
+        if (json == null || key == null) return null;
         String needle = "\"" + key + "\"";
         int at = json.indexOf(needle);
         if (at < 0) return null;
@@ -238,10 +310,19 @@ public final class PultClient {
         char close = open == '{' ? '}' : ']';
         int depth = 0;
         boolean inString = false;
+        boolean escaped = false;
         for (int j = i; j < json.length(); j++) {
             char ch = json.charAt(j);
-            if (ch == '"' && (j == 0 || json.charAt(j - 1) != '\\')) inString = !inString;
-            if (inString) continue;
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (ch == '\\') escaped = true;
+                else if (ch == '"') inString = false;
+                continue;
+            }
+            if (ch == '"') {
+                inString = true;
+                continue;
+            }
             if (ch == open) depth++;
             if (ch == close) {
                 depth--;
@@ -249,6 +330,12 @@ public final class PultClient {
             }
         }
         return null;
+    }
+
+    private static final class AuthRevokedException extends IllegalStateException {
+        AuthRevokedException(String message) {
+            super(message);
+        }
     }
 
     private static final class Response {

@@ -37,10 +37,12 @@
     .status-completed { color:var(--ok); } .status-failed { color:var(--danger); } .status-queued,.status-running { color:var(--warn); }
     .banner { border:1px solid var(--line); background:var(--bg-soft); border-radius:14px; padding:12px 14px; margin-bottom:14px; }
     .token-box { font-family:var(--mono); background:var(--bg); border:1px dashed var(--accent); border-radius:12px; padding:12px; word-break:break-all; }
+    .patcher-drop { border:1.5px dashed var(--line); border-radius:14px; padding:14px; text-align:center; background:var(--bg); }
+    .patcher-drop input[type="file"] { width:100%; }
     .empty { padding:36px 18px; text-align:center; color:var(--muted); } .mobile-nav { display:none; } .hidden { display:none; }
     @media (max-width:860px) {
       .app { grid-template-columns:1fr; } .sidebar { display:none; } .main { padding:16px 14px 84px; }
-      .mobile-nav { display:grid; grid-template-columns:repeat(4,1fr); position:fixed; left:0; right:0; bottom:0; background:var(--bg-elev); border-top:1px solid var(--line); padding:8px; gap:6px; }
+      .mobile-nav { display:grid; grid-template-columns:repeat(5,1fr); position:fixed; left:0; right:0; bottom:0; background:var(--bg-elev); border-top:1px solid var(--line); padding:8px; gap:6px; }
       .mobile-nav a { text-align:center; padding:10px 6px; border-radius:12px; font-size:13px; } .mobile-nav a.active { background:var(--bg-soft); }
       .control-layout { grid-template-columns:1fr; } .topbar { flex-direction:column; } .actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
     }
@@ -54,6 +56,7 @@
         <a href="/" data-link="/">Устройства</a>
         <a href="/control" data-link="/control">Управление</a>
         <a href="/pair" data-link="/pair">Подключить</a>
+        <a href="/patcher" data-link="/patcher">Патчер</a>
       </nav>
       <div class="side-foot">
         <span id="who">Пользователь</span>
@@ -67,12 +70,13 @@
       <a href="/" data-link="/">Устройства</a>
       <a href="/control" data-link="/control">Управление</a>
       <a href="/pair" data-link="/pair">Подключить</a>
+      <a href="/patcher" data-link="/patcher">Патчер</a>
       <button class="btn" id="logout-mobile" type="button">Выйти</button>
     </nav>
   </div>
   <script>
     const labels = { ping:"Пинг", launch_app:"Запуск приложения", list_apps:"Список приложений", install_app:"Установка пакета", open_url:"Открыть URL", clipboard_get:"Прочитать буфер", clipboard_set:"Записать буфер", notify:"Уведомление", vibrate:"Вибрация", ring:"Сигнал", shell:"Команда", sms_list:"SMS", notifications_list:"Уведомления телефона", file_list:"Список файлов", file_download:"Скачать файл", file_upload:"Загрузить файл", terminate_app:"Остановить приложение", screenshot:"Снимок экрана", list_targets:"Список целей" };
-    const state = { devices: [], deviceId: "", detail: null, error: "", pair: null, lab: null, selected: null };
+    const state = { devices: [], deviceId: "", detail: null, error: "", pair: null, lab: null, selected: null, patcher: null, patcherJob: null, patcherLog: "" };
     const view = document.getElementById("view");
 
     function themeInit() {
@@ -194,7 +198,7 @@
             <h3>Терминал</h3>
             <div class="console"><pre>${esc(output)}</pre><label class="small"><input id="adb" type="checkbox" /> выполнять через ADB</label><div class="row"><input class="console-input" id="shell" value="uname -a" /><button class="btn primary" id="runshell">Выполнить</button></div></div>
           </section>
-          <aside class="card"><h2>История команд</h2><div class="history">${commands.map((command) => `<button class="item" data-select="${esc(command.id)}"><div class="row" style="justify-content:space-between"><strong>${esc(labels[command.type] || command.type)}</strong><span class="status-${esc(command.status)}">${esc(command.status)}</span></div><div class="muted small">${esc(when(command.createdAt))}</div></button>`).join("")}</div>
+          <aside class="card"><h2>История команд</h2><div class="history">${commands.map((command) => `<div class="item" style="border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:10px"><button style="width:100%;text-align:left;border:0;background:transparent;padding:0;color:inherit" data-select="${esc(command.id)}"><div class="row" style="justify-content:space-between"><strong>${esc(labels[command.type] || command.type)}</strong><span class="status-${esc(command.status)}">${esc(command.status)}</span></div><div class="muted small">${esc(when(command.createdAt))}</div></button>${command.status === "queued" || command.status === "running" ? `<div class="row" style="margin-top:6px"><button class="btn danger small" data-cancel="${esc(command.id)}">Отменить</button></div>` : ""}</div>`).join("")}</div>
           <h3>События</h3>${events.map((event) => `<div class="metric" style="margin-bottom:8px"><b>${esc(event.title || event.kind)}</b><div class="small">${esc(event.body || "")}</div></div>`).join("") || `<p class="muted small">Пока нет событий.</p>`}</aside>
         </div>`}`;
     }
@@ -232,6 +236,69 @@
         <section class="card" style="margin-top:14px"><h2>Android SDK</h2><p class="small">Лёгкий клиент без сторонних библиотек: heartbeat, опрос команд, обработчики действий и отчёт результата. minSdk 28. Буфер обмена, SMS, файлы и снимок экрана зависят от версии Android и выданных разрешений.</p></section>`;
     }
 
+    function patcherStatusPill(job) {
+      if (!job) return "";
+      const map = { queued: "в очереди", running: "собирается", done: "готово", failed: "ошибка" };
+      const cls = job.status === "done" ? "on" : job.status === "failed" ? "off" : "";
+      return `<span class="pill ${cls}"><span class="dot"></span>${map[job.status] || job.status}</span>`;
+    }
+
+    async function patcherPoll() {
+      if (!state.patcherJob) return;
+      try {
+        const data = await api("/api/panel/patcher/" + state.patcherJob.id);
+        state.patcherJob = data.job;
+        state.patcherLog = data.log || "";
+      } catch (error) { state.error = error.message; }
+    }
+
+    function renderPatcher() {
+      const data = state.patcher || { jobs: [], busy: false, available: true };
+      const job = state.patcherJob;
+      const jobs = data.jobs || [];
+      const mb = (v) => v == null ? "?" : (Math.round(v / 1048576 * 10) / 10 + " МБ");
+      const progress = job ? `<section class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h2>${esc(job.apkName)}</h2>${patcherStatusPill(job)}</div>
+          <div class="muted small">Устройство «${esc(job.deviceName)}» · ${mb(job.apkBytes)} → ${job.patchedBytes ? mb(job.patchedBytes) : "…"}${job.seconds != null ? " · " + job.seconds + " с" : ""}</div>
+          <div class="console" style="min-height:120px"><pre>${esc(state.patcherLog || (job.status === "running" ? "сборка идёт…" : ""))}</pre></div>
+          ${job.status === "done" ? `<div class="row" style="margin-top:10px"><a class="btn primary" href="/api/panel/patcher/${esc(job.id)}/download">Скачать APK</a><a class="btn" href="/control?device=${esc(job.deviceId)}" data-link="/control">К управлению</a></div><p class="muted small">Установите APK на телефон и откройте приложение — устройство появится в панели и будет в сети.</p>` : ""}
+          ${job.status === "failed" ? `<div class="banner" style="margin-top:10px">${esc(job.error || "сборка не удалась")}</div>` : ""}
+        </section>` : "";
+      const history = jobs.length ? jobs.slice(0, 6).map((item) => `<div class="metric" style="margin-bottom:8px"><div class="row" style="justify-content:space-between"><b>${esc(item.apkName)}</b>${patcherStatusPill(item)}</div><div class="small muted">${esc(when(item.createdAt))}${item.seconds != null ? " · " + item.seconds + " с" : ""}${item.status === "done" ? ` · <a href="/api/panel/patcher/${esc(item.id)}/download">скачать</a>` : ""}${item.status === "done" || item.status === "failed" ? ` · <button class="btn" data-pjobdel="${esc(item.id)}">удалить</button>` : ""}</div></div>`).join("") : `<p class="muted small">Задач пока нет.</p>`;
+      view.innerHTML = `<div class="topbar"><div><h1>Патчер APK</h1><p>Встройте Пульт в готовый APK — без Termux, SDK и программирования.</p></div></div>
+        ${state.error ? `<div class="banner">${esc(state.error)}</div>` : ""}
+        ${data.available === false ? `<div class="banner">Патчер недоступен: на сервере панели нет python3 или sdk/patcher.</div>` : ""}
+        <section class="card">
+          <div class="field"><label>Файл APK (до ${Math.round((data.maxBytes || 262144000) / 1048576)} МБ)</label>
+            <div class="patcher-drop" id="drop"><input type="file" id="apkfile" accept=".apk,application/vnd.android.package-archive" /><div class="muted small" id="dropnote">Нажмите и выберите APK — или перетащите его сюда</div></div>
+          </div>
+          <div class="field"><label>Имя устройства в панели</label><input id="dname2" placeholder="Мой Android" /></div>
+          <div class="field"><label>Адрес панели для телефона</label><input id="purl" value="${esc(location.origin)}" /></div>
+          <div class="field"><label class="small" style="display:flex;gap:8px;align-items:center"><input id="pallowshell" type="checkbox" style="width:auto" /> Разрешить shell (sh -c)</label></div>
+          <div class="row"><button class="btn primary" id="pbuild" ${data.busy || data.available === false ? "disabled" : ""}>Патчить</button>${data.busy ? `<span class="pill off"><span class="dot"></span>идёт другая сборка</span>` : ""}</div>
+          <p class="muted small">В APK вшивается токен нового устройства, APK переподписывается — приложения с жёсткой проверкой подписи (банкинг и т.п.) могут не запуститься.</p>
+        </section>
+        ${progress}
+        <section class="card" style="margin-top:14px"><h2>История</h2>${history}</section>`;
+      const drop = document.getElementById("drop");
+      const input = document.getElementById("apkfile");
+      if (drop && input) {
+        const syncNote = (f) => {
+          if (!f) return;
+          const note = document.getElementById("dropnote");
+          if (note) note.textContent = f.name + " · " + mb(f.size);
+          const dname = document.getElementById("dname2");
+          if (dname && !dname.value) dname.value = f.name.replace(/\.apk$/i, "").slice(0, 80);
+        };
+        input.addEventListener("change", () => syncNote(input.files[0]));
+        drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.style.borderColor = "var(--accent)"; });
+        drop.addEventListener("dragleave", () => { drop.style.borderColor = ""; });
+        drop.addEventListener("drop", (e) => {
+          e.preventDefault(); drop.style.borderColor = "";
+          if (e.dataTransfer.files[0]) { input.files = e.dataTransfer.files; syncNote(input.files[0]); }
+        });
+      }
+    }
+
     function renderLab() {
       const device = state.lab && state.lab.device;
       const commands = (state.lab && state.lab.commands) || [];
@@ -248,6 +315,7 @@
         state.error = "";
         if (path() === "/control") { await loadDevices(); await loadDetail(); renderControl(); }
         else if (path() === "/pair") renderPair();
+        else if (path() === "/patcher") { state.patcher = await api("/api/panel/patcher"); if (state.patcherJob && (state.patcherJob.status === "running" || state.patcherJob.status === "queued")) await patcherPoll(); renderPatcher(); }
         else if (path() === "/lab") {
           const sim = await api("/api/panel/simulator");
           let commands = [];
@@ -292,6 +360,11 @@
           await send(type, payload);
         }
         if (target.dataset.select && state.detail) { state.selected = state.detail.commands.find((item) => item.id === target.dataset.select); renderControl(); }
+        if (target.dataset.cancel && state.deviceId) {
+          await api("/api/panel/devices/" + state.deviceId + "/commands/" + target.dataset.cancel + "/cancel", { method: "POST", body: "{}" });
+          await loadDetail();
+          renderControl();
+        }
         if (target.id === "launch") await send("launch_app", { app: document.getElementById("app").value });
         if (target.id === "terminate") await send("terminate_app", { app: document.getElementById("app").value });
         if (target.id === "install") await send("install_app", { url: document.getElementById("apk").value });
@@ -321,6 +394,25 @@
           }
           renderPair();
         }
+        if (target.id === "pbuild") {
+          const input = document.getElementById("apkfile");
+          const file = input && input.files[0];
+          if (!file) { state.error = "Выберите APK"; renderPatcher(); }
+          else {
+            const form = new FormData();
+            form.set("file", file);
+            form.set("name", ((document.getElementById("dname2") || {}).value || "").trim());
+            form.set("baseUrl", ((document.getElementById("purl") || {}).value || "").trim());
+            if ((document.getElementById("pallowshell") || {}).checked) form.set("allowShell", "true");
+            const data = await api("/api/panel/patcher", { method: "POST", body: form });
+            state.patcherJob = data.job;
+            state.patcherLog = "";
+            state.error = "";
+            await patcherPoll();
+            renderPatcher();
+          }
+        }
+        if (target.dataset.pjobdel) { await api("/api/panel/patcher/" + target.dataset.pjobdel, { method: "DELETE" }); state.patcher = await api("/api/panel/patcher"); renderPatcher(); }
         if (target.id === "labon" || target.id === "laboff") { await api("/api/panel/simulator", { method: "POST", body: JSON.stringify({ enabled: target.id === "labon" }) }); await render(); }
         if (target.id === "labping" && state.lab && state.lab.device) { await api("/api/panel/devices/" + state.lab.device.id + "/commands", { method: "POST", body: JSON.stringify({ type: "ping", payload: {} }) }); await render(); }
       } catch (error) { state.error = error.message; }
@@ -352,6 +444,7 @@
     if (params.get("device")) state.deviceId = params.get("device");
     render();
     setInterval(() => { if (path() === "/" || path() === "/control" || path() === "/lab") render(); }, 3000);
+    setInterval(async () => { if (path() === "/patcher" && state.patcherJob && (state.patcherJob.status === "running" || state.patcherJob.status === "queued")) { await patcherPoll(); state.patcher = await api("/api/panel/patcher"); renderPatcher(); } }, 2000);
   </script>
 </body>
 </html>
