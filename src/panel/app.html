@@ -3,402 +3,2217 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Пульт — управление телефоном</title>
+  <meta name="color-scheme" content="light dark" />
+  <script>try{var s=localStorage.getItem("color-scheme");if(!s){var o=localStorage.getItem("pult-theme");if(o==="light"||o==="dark"){s=o;localStorage.setItem("color-scheme",o);}}if(s==="light"||s==="dark")document.querySelector('meta[name="color-scheme"]').content=s;}catch(e){}</script>
+  <title>Пульт — управление устройствами</title>
   <style>
-    :root { --bg:#f3efe6; --bg-elev:#fffdf8; --bg-soft:#e7e0d2; --ink:#1b1914; --muted:#6d675c; --line:#d5ccbb; --accent:#0f6e62; --accent-ink:#f4fffc; --danger:#9b2c2c; --ok:#1f7a45; --warn:#9a6700; --shadow:0 10px 30px rgba(40,32,18,.08); --mono:ui-monospace,monospace; --sans:Manrope,Segoe UI,sans-serif; }
-    html[data-theme="dark"] { --bg:#10141a; --bg-elev:#171d26; --bg-soft:#222a36; --ink:#eef3f8; --muted:#93a0b0; --line:#2c3644; --accent:#3ecfbe; --accent-ink:#06221e; --danger:#f0a0a0; --ok:#7ddea3; --warn:#e6c36a; --shadow:0 12px 32px rgba(0,0,0,.28); }
-    * { box-sizing:border-box; } html,body { margin:0; min-height:100%; }
-    body { font-family:var(--sans); background:radial-gradient(1200px 500px at 10% -10%, rgba(15,110,98,.12), transparent 50%), var(--bg); color:var(--ink); }
-    a { color:inherit; text-decoration:none; } button,input,textarea,select { font:inherit; } button { cursor:pointer; }
-    .app { min-height:100vh; display:grid; grid-template-columns:240px 1fr; }
-    .sidebar { padding:22px 16px 56px; border-right:1px solid var(--line); background:color-mix(in srgb, var(--bg-elev) 88%, transparent); display:flex; flex-direction:column; gap:18px; }
-    .brand { display:flex; flex-direction:column; gap:4px; padding:0 8px; } .brand strong { font-size:22px; } .brand span { color:var(--muted); font-size:13px; }
-    .nav { display:flex; flex-direction:column; gap:6px; } .nav a { padding:10px 12px; border-radius:12px; } .nav a.active, .nav a:hover { background:var(--bg-soft); }
-    .side-foot { margin-top:auto; display:flex; flex-direction:column; gap:8px; color:var(--muted); font-size:12px; padding:0 8px; }
-    .main { padding:24px; min-width:0; overflow-x:hidden; } .topbar { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; margin-bottom:20px; }
-    .topbar h1 { margin:0 0 6px; font-size:28px; } .topbar p { margin:0; color:var(--muted); }
-    .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; } .grid { display:grid; gap:14px; } .cards { grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); }
-    .card { background:var(--bg-elev); border:1px solid var(--line); border-radius:18px; padding:16px; box-shadow:var(--shadow); } .card h2,.card h3 { margin:0 0 10px; }
-    .muted { color:var(--muted); } .small { font-size:13px; } .mono { font-family:var(--mono); }
-    .btn { border:1px solid var(--line); background:var(--bg-elev); color:var(--ink); border-radius:12px; padding:9px 12px; }
-    .btn.primary { background:var(--accent); color:var(--accent-ink); border-color:transparent; } .btn.danger { color:var(--danger); } .btn:disabled { opacity:.55; }
-    .field { display:flex; flex-direction:column; gap:6px; margin-bottom:12px; }
-    .field input,.field textarea,.field select,.console-input, .topbar select { width:100%; border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:12px; padding:10px 12px; }
-    .pill { display:inline-flex; align-items:center; gap:6px; border-radius:999px; padding:4px 9px; font-size:12px; background:var(--bg-soft); }
-    .pill.on { color:var(--ok); } .pill.off { color:var(--muted); } .dot { width:8px; height:8px; border-radius:50%; background:currentColor; }
-    .metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:12px 0; }
-    .metric { background:var(--bg); border-radius:12px; padding:8px 10px; } .metric b { display:block; font-size:12px; color:var(--muted); }
-    .actions { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
-    .control-layout { grid-template-columns:minmax(0,1.2fr) minmax(280px,.8fr); } .control-layout > * { min-width:0; }
-    .console { background:#0d1117; color:#d7e1ea; border-radius:16px; padding:12px; min-height:220px; display:flex; flex-direction:column; gap:8px; }
-    .console pre { margin:0; white-space:pre-wrap; word-break:break-word; font-family:var(--mono); font-size:12px; max-height:360px; overflow:auto; }
-    .console-input { background:#161c24; color:#eef3f8; border-color:#2c3644; font-family:var(--mono); }
-    .history { display:flex; flex-direction:column; gap:8px; } .history button.item { width:100%; text-align:left; border:1px solid var(--line); background:var(--bg); border-radius:12px; padding:10px; color:inherit; }
-    .status-completed { color:var(--ok); } .status-failed { color:var(--danger); } .status-queued,.status-running { color:var(--warn); }
-    .banner { border:1px solid var(--line); background:var(--bg-soft); border-radius:14px; padding:12px 14px; margin-bottom:14px; }
-    .token-box { font-family:var(--mono); background:var(--bg); border:1px dashed var(--accent); border-radius:12px; padding:12px; word-break:break-all; }
-    .patcher-drop { border:1.5px dashed var(--line); border-radius:14px; padding:14px; text-align:center; background:var(--bg); }
-    .patcher-drop input[type="file"] { width:100%; }
-    .empty { padding:36px 18px; text-align:center; color:var(--muted); } .mobile-nav { display:none; } .hidden { display:none; }
-    @media (max-width:860px) {
-      .app { grid-template-columns:1fr; } .sidebar { display:none; } .main { padding:16px 14px 84px; }
-      .mobile-nav { display:grid; grid-template-columns:repeat(5,1fr); position:fixed; left:0; right:0; bottom:0; background:var(--bg-elev); border-top:1px solid var(--line); padding:8px; gap:6px; }
-      .mobile-nav a { text-align:center; padding:10px 6px; border-radius:12px; font-size:13px; } .mobile-nav a.active { background:var(--bg-soft); }
-      .control-layout { grid-template-columns:1fr; } .topbar { flex-direction:column; } .actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --bg-elev: #ffffff;
+      --bg-soft: #eceff3;
+      --bg-hover: #e2e8f0;
+      --ink: #111827;
+      --muted: #4b5563;
+      --line: #d5dde7;
+      --line-strong: #94a3b8;
+      --accent: #0d6e61;
+      --accent-hover: #0a594e;
+      --accent-soft: #e6f4f1;
+      --accent-ink: #ffffff;
+      --danger: #b91c1c;
+      --danger-soft: #fef2f2;
+      --ok: #15803d;
+      --ok-soft: #ecfdf5;
+      --warn: #92400e;
+      --warn-soft: #fffbeb;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --radius: 14px;
+      --radius-lg: 18px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0f17;
+        --bg-elev: #111827;
+        --bg-soft: #1b2434;
+        --bg-hover: #253247;
+        --ink: #f1f5f9;
+        --muted: #94a3b8;
+        --line: #263244;
+        --line-strong: #475569;
+        --accent: #2dd4bf;
+        --accent-hover: #5eead4;
+        --accent-soft: #0f2f30;
+        --accent-ink: #042f2e;
+        --danger: #fca5a5;
+        --danger-soft: #31151a;
+        --ok: #4ade80;
+        --ok-soft: #0d2b1c;
+        --warn: #fbbf24;
+        --warn-soft: #2e2108;
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+        --shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+      }
+    }
+    :root:has(> head > meta[name="color-scheme"][content="light"]) {
+      color-scheme: light;
+      --bg: #f6f7f9;
+      --bg-elev: #ffffff;
+      --bg-soft: #eceff3;
+      --bg-hover: #e2e8f0;
+      --ink: #111827;
+      --muted: #4b5563;
+      --line: #d5dde7;
+      --line-strong: #94a3b8;
+      --accent: #0d6e61;
+      --accent-hover: #0a594e;
+      --accent-soft: #e6f4f1;
+      --accent-ink: #ffffff;
+      --danger: #b91c1c;
+      --danger-soft: #fef2f2;
+      --ok: #15803d;
+      --ok-soft: #ecfdf5;
+      --warn: #92400e;
+      --warn-soft: #fffbeb;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --bg-elev: #111827;
+      --bg-soft: #1b2434;
+      --bg-hover: #253247;
+      --ink: #f1f5f9;
+      --muted: #94a3b8;
+      --line: #263244;
+      --line-strong: #475569;
+      --accent: #2dd4bf;
+      --accent-hover: #5eead4;
+      --accent-soft: #0f2f30;
+      --accent-ink: #042f2e;
+      --danger: #fca5a5;
+      --danger-soft: #31151a;
+      --ok: #4ade80;
+      --ok-soft: #0d2b1c;
+      --warn: #fbbf24;
+      --warn-soft: #2e2108;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body { margin: 0; min-height: 100%; }
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.45;
+      accent-color: var(--accent);
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    button, input, textarea, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .sr-only {
+      position: absolute !important;
+      width: 1px !important;
+      height: 1px !important;
+      padding: 0 !important;
+      margin: -1px !important;
+      overflow: hidden !important;
+      clip-path: inset(50%) !important;
+      white-space: nowrap !important;
+      border: 0 !important;
+    }
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 12px;
+      z-index: 200;
+      background: var(--accent);
+      color: var(--accent-ink);
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-weight: 600;
+    }
+    .skip-link:focus { left: 12px; }
+
+    /* Shell */
+    .app {
+      min-height: 100dvh;
+      display: grid;
+      grid-template-columns: 256px minmax(0, 1fr);
+    }
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100dvh;
+      padding: 20px 14px 16px;
+      border-right: 1px solid var(--line);
+      background: var(--bg-elev);
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 2px 8px;
+    }
+    .brand-mark {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      display: grid;
+      place-items: center;
+      flex: none;
+    }
+    .brand-text strong { display: block; font-size: 18px; line-height: 1.15; letter-spacing: -0.02em; }
+    .brand-text span { display: block; color: var(--muted); font-size: 12px; }
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .nav a {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 42px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--muted);
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+    .nav a:hover { background: var(--bg-soft); color: var(--ink); }
+    .nav a.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .nav a svg { flex: none; }
+    .side-foot {
+      margin-top: auto;
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .user-chip {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: var(--bg-soft);
+      font-size: 13px;
+      font-weight: 600;
+      min-width: 0;
+    }
+    .user-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .side-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .side-actions .btn { min-height: 38px; padding: 6px 10px; font-size: 13px; justify-content: center; }
+
+    /* Mobile bars */
+    .mobile-top { display: none; }
+    .mobile-nav { display: none; }
+
+    /* Main */
+    .main {
+      padding: 28px 32px 48px;
+      min-width: 0;
+      max-width: 1360px;
+      width: 100%;
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 22px;
+      flex-wrap: wrap;
+    }
+    .topbar h1 {
+      margin: 0 0 4px;
+      font-size: 26px;
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+    }
+    .topbar p { margin: 0; color: var(--muted); font-size: 14px; }
+    .live-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--bg-soft);
+      color: var(--muted);
+    }
+    .live-badge.on { background: var(--ok-soft); color: var(--ok); }
+
+    /* Layout primitives */
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .row-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .stack { display: flex; flex-direction: column; gap: 14px; }
+    .grid { display: grid; gap: 16px; }
+    .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 18px; }
+    .kpi {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+    }
+    .kpi-label { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+    .kpi-val { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+    .kpi-val.ok { color: var(--ok); }
+    .cards { grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); }
+    .card {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+    .card h2 { margin: 0 0 10px; font-size: 17px; letter-spacing: -0.015em; }
+    .card h3 { margin: 0 0 10px; font-size: 15px; }
+    .muted { color: var(--muted); }
+    .small { font-size: 13px; }
+    .xs { font-size: 12px; }
+    .mono { font-family: var(--mono); }
+
+    /* Toolbar */
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .search-wrap { position: relative; flex: 1 1 240px; max-width: 380px; }
+    .search-wrap svg {
+      position: absolute;
+      left: 12px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--muted);
+      pointer-events: none;
+      z-index: 1;
+    }
+    .search-wrap input:not([type="checkbox"]):not([type="file"]) { padding-left: 40px; }
+    .filters { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip {
+      min-height: 36px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--bg-elev);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 500;
+      transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+    .chip:hover { background: var(--bg-soft); color: var(--ink); }
+    .chip[aria-pressed="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 40px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg-elev);
+      color: var(--ink);
+      border-radius: 10px;
+      padding: 8px 13px;
+      font-size: 14px;
+      font-weight: 500;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+    .btn:hover:not(:disabled) { background: var(--bg-soft); }
+    .btn.primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: transparent;
+      font-weight: 600;
+    }
+    .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn.danger { color: var(--danger); border-color: color-mix(in oklab, var(--danger) 45%, var(--line)); }
+    .btn.danger:hover:not(:disabled) { background: var(--danger-soft); }
+    .btn.sm { min-height: 34px; padding: 5px 10px; font-size: 13px; border-radius: 8px; }
+    .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+    .btn.ghost:hover:not(:disabled) { background: var(--bg-soft); color: var(--ink); }
+    .btn:disabled { opacity: 0.52; cursor: not-allowed; }
+    .btn svg { flex: none; }
+    .card-actions { display: flex; flex-direction: column; gap: 8px; }
+    .card-actions-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .card-actions-row .grow { flex: 1 1 auto; justify-content: center; }
+
+    /* Forms */
+    .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+    .field:last-child { margin-bottom: 0; }
+    .field > label { font-size: 13px; font-weight: 600; color: var(--ink); }
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      min-height: 32px;
+    }
+    .check-label input[type="checkbox"] { width: 17px; height: 17px; margin: 0; flex: none; }
+    input:not([type="checkbox"]):not([type="file"]),
+    textarea,
+    select {
+      width: 100%;
+      min-height: 42px;
+      border: 1px solid var(--line-strong);
+      background: var(--bg);
+      color: var(--ink);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 14px;
+    }
+    input:not([type="checkbox"]):not([type="file"]):hover,
+    textarea:hover,
+    select:hover { border-color: var(--muted); }
+    textarea { min-height: 84px; resize: vertical; }
+    .inline-form { display: flex; gap: 8px; align-items: stretch; }
+    .inline-form input { flex: 1 1 auto; min-width: 0; }
+    .inline-form .btn { flex: none; }
+    .device-select { min-width: 240px; max-width: 340px; }
+
+    /* Pills & meters */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--bg-soft);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .pill.on { background: var(--ok-soft); color: var(--ok); }
+    .pill.off { background: var(--bg-soft); color: var(--muted); }
+    .pill.warn { background: var(--warn-soft); color: var(--warn); }
+    .pill.err { background: var(--danger-soft); color: var(--danger); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin: 14px 0;
+    }
+    .metric {
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 9px 11px;
+      min-width: 0;
+    }
+    .metric b { display: block; font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 2px; text-transform: uppercase; letter-spacing: 0.03em; }
+    .metric-val { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .meter {
+      height: 5px;
+      border-radius: 999px;
+      background: var(--bg-soft);
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .meter > span { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+    .meter.low > span { background: var(--danger); }
+
+    /* Control view & tabs */
+    .control-layout {
+      grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.85fr);
+      align-items: start;
+    }
+    .control-layout > * { min-width: 0; }
+    .tablist {
+      display: flex;
+      gap: 4px;
+      border-bottom: 1px solid var(--line);
+      margin: 14px 0 16px;
+      overflow-x: auto;
+      scrollbar-width: thin;
+    }
+    .tab {
+      min-height: 40px;
+      padding: 8px 14px;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 500;
+      white-space: nowrap;
+      transition: color 120ms ease, border-color 120ms ease;
+    }
+    .tab:hover { color: var(--ink); }
+    .tab[aria-selected="true"] {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+      font-weight: 600;
+    }
+    .actions {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .action-btn {
+      justify-content: flex-start;
+      min-height: 44px;
+      padding: 10px 12px;
+      background: var(--bg);
+      border-color: var(--line);
+    }
+    .action-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .screenshot-box {
+      margin: 12px 0;
+      display: inline-block;
+      border-radius: 14px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      padding: 6px;
+    }
+    .screenshot-box img {
+      display: block;
+      width: min(260px, 100%);
+      max-height: 360px;
+      object-fit: contain;
+      border-radius: 10px;
+    }
+
+    /* Terminal (isolated dark surface) */
+    .console {
+      color-scheme: dark;
+      background: #0d1117;
+      color: #e6edf3;
+      border: 1px solid #30363d;
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .console-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #21262d;
+      font-size: 12px;
+      color: #9da7b3;
+    }
+    .console pre {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      min-height: 180px;
+      max-height: 380px;
+      overflow: auto;
+    }
+    .console-input {
+      background: #161b22 !important;
+      color: #f0f6fc !important;
+      border-color: #30363d !important;
+      font-family: var(--mono) !important;
+    }
+    .console .btn-copy-dark {
+      min-height: 30px;
+      padding: 4px 10px;
+      font-size: 12px;
+      border-radius: 8px;
+      border: 1px solid #30363d;
+      background: #161b22;
+      color: #e6edf3;
+    }
+    .console .btn-copy-dark:hover { background: #21262d; }
+
+    /* Command history */
+    .history { display: flex; flex-direction: column; gap: 8px; max-height: 520px; overflow-y: auto; padding-right: 2px; }
+    .hist-item {
+      border: 1px solid var(--line);
+      background: var(--bg);
+      border-radius: 12px;
+      padding: 10px 12px;
+      transition: border-color 120ms ease;
+    }
+    .hist-item.active { border-color: var(--accent); background: var(--accent-soft); }
+    .hist-select {
+      width: 100%;
+      border: 0;
+      background: transparent;
+      padding: 0;
+      text-align: left;
+      display: block;
+    }
+    .status-completed { color: var(--ok); font-weight: 600; font-size: 12px; }
+    .status-failed { color: var(--danger); font-weight: 600; font-size: 12px; }
+    .status-queued, .status-running { color: var(--warn); font-weight: 600; font-size: 12px; }
+
+    /* Banners, code boxes, dropzone */
+    .banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      border: 1px solid var(--line);
+      background: var(--bg-soft);
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+      font-size: 13.5px;
+      line-height: 1.5;
+    }
+    .banner.err {
+      border-color: color-mix(in oklab, var(--danger) 45%, transparent);
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+    .banner.warn {
+      border-color: color-mix(in oklab, var(--warn) 45%, transparent);
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    .token-wrap {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      background: var(--bg);
+      border: 1px dashed var(--accent);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .token-code {
+      flex: 1 1 auto;
+      min-width: 0;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      word-break: break-all;
+      white-space: pre-wrap;
+    }
+    .platform-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .platform-card {
+      text-align: left;
+      padding: 14px;
+      border-radius: 14px;
+      border: 1.5px solid var(--line);
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+    .platform-card:hover { border-color: var(--muted); }
+    .platform-card[aria-pressed="true"] {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .platform-card strong { font-size: 14px; }
+    .platform-card span { font-size: 12px; color: var(--muted); }
+    .patcher-drop {
+      border: 2px dashed var(--line-strong);
+      border-radius: 14px;
+      padding: 20px 16px;
+      text-align: center;
+      background: var(--bg);
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+    .patcher-drop.drag { border-color: var(--accent); background: var(--accent-soft); }
+    .patcher-drop input[type="file"] { max-width: 100%; margin-bottom: 8px; }
+    .empty {
+      padding: 40px 20px;
+      text-align: center;
+      color: var(--muted);
+    }
+    .empty strong { display: block; font-size: 16px; color: var(--ink); margin-bottom: 6px; }
+
+    /* Native dialogs */
+    dialog {
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: var(--bg-elev);
+      color: var(--ink);
+      padding: 24px;
+      width: min(440px, calc(100vw - 24px));
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+    }
+    dialog[open] { display: flex; flex-direction: column; gap: 14px; }
+    dialog:modal { overscroll-behavior: contain; }
+    dialog::backdrop {
+      background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(2px);
+      overflow: hidden;
+      overscroll-behavior: contain;
+    }
+    dialog h2 { margin: 0; font-size: 18px; }
+    dialog p { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.5; }
+    .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+
+    /* Toasts */
+    .toast-region {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 150;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: min(360px, calc(100vw - 32px));
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-elev);
+      color: var(--ink);
+      border: 1px solid var(--line-strong);
+      border-left: 4px solid var(--accent);
+      border-radius: 12px;
+      padding: 10px 12px;
+      box-shadow: var(--shadow);
+      font-size: 13.5px;
+    }
+    .toast.err { border-left-color: var(--danger); }
+    .toast.ok { border-left-color: var(--ok); }
+    .toast button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      min-width: 28px;
+      min-height: 28px;
+      border-radius: 6px;
+      display: grid;
+      place-items: center;
+      flex: none;
+    }
+    .toast button:hover { background: var(--bg-soft); color: var(--ink); }
+
+    /* Responsive */
+    @media (max-width: 1020px) {
+      .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .control-layout { grid-template-columns: 1fr; }
+      .platform-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 860px) {
+      .app { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+      .mobile-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        background: var(--bg-elev);
+        border-bottom: 1px solid var(--line);
+        padding: 10px 14px;
+      }
+      .mobile-top .brand { padding: 0; }
+      .mobile-top .btn { min-height: 36px; padding: 6px 10px; font-size: 13px; }
+      .main { padding: 16px 14px 96px; }
+      .mobile-nav {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 40;
+        background: var(--bg-elev);
+        border-top: 1px solid var(--line);
+        padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+        gap: 2px;
+      }
+      .mobile-nav a {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        min-height: 48px;
+        padding: 4px 2px;
+        border-radius: 10px;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--muted);
+        text-align: center;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .mobile-nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+      .topbar h1 { font-size: 22px; }
+      .device-select { width: 100%; max-width: none; }
+      .cards { grid-template-columns: 1fr; }
+      .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .tablist {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        border-bottom: 0;
+        overflow-x: visible;
+      }
+      .tab {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--bg);
+        text-align: center;
+        padding: 8px 10px;
+        font-size: 13px;
+      }
+      .tab[aria-selected="true"] {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        color: var(--accent);
+      }
+      .toast-region { bottom: 76px; right: 12px; left: 12px; max-width: none; }
+      .inline-form { flex-wrap: wrap; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+    @media (forced-colors: active) {
+      .card, .kpi, .metric, .btn, .chip, .pill, .banner, .token-wrap, .hist-item, dialog, .toast {
+        border: 1px solid CanvasText;
+      }
+      .tab[aria-selected="true"] { border-bottom-color: Highlight; }
     }
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#view">Перейти к содержимому</a>
+  <header class="mobile-top">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+      </div>
+      <div class="brand-text"><strong>Пульт</strong></div>
+    </div>
+    <div class="row">
+      <button class="btn ghost" id="theme-mobile" type="button" aria-label="Переключить тему">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
+      <button class="btn" id="logout-mobile" type="button">Выйти</button>
+    </div>
+  </header>
+
   <div class="app">
     <aside class="sidebar">
-      <div class="brand"><strong>Пульт</strong><span>Удалённое управление телефоном</span></div>
-      <nav class="nav">
-        <a href="/" data-link="/">Устройства</a>
-        <a href="/control" data-link="/control">Управление</a>
-        <a href="/pair" data-link="/pair">Подключить</a>
-        <a href="/patcher" data-link="/patcher">Патчер</a>
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/><path d="M2 10c.5-2 1.5-3.5 3-4.5"/><path d="M22 10c-.5-2-1.5-3.5-3-4.5"/></svg>
+        </div>
+        <div class="brand-text">
+          <strong>Пульт</strong>
+          <span>Управление устройствами</span>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Основная навигация">
+        <a href="/" data-link="/">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>
+          <span>Устройства</span>
+        </a>
+        <a href="/control" data-link="/control">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+          <span>Управление</span>
+        </a>
+        <a href="/pair" data-link="/pair">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Подключить</span>
+        </a>
+        <a href="/patcher" data-link="/patcher">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>
+          <span>Патчер APK</span>
+        </a>
+        <a href="/lab" data-link="/lab">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 8a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-8V3"/></svg>
+          <span>Лаборатория</span>
+        </a>
       </nav>
+
       <div class="side-foot">
-        <span id="who">Пользователь</span>
-        <button class="btn" id="theme" type="button">Тема</button>
-        <a href="/lab" data-link="/lab">Лаборатория симулятора</a>
-        <button class="btn" id="logout" type="button">Выйти</button>
+        <div class="user-chip" title="Текущий аккаунт">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+          <span id="who">Пользователь</span>
+        </div>
+        <div class="side-actions">
+          <button class="btn" id="theme" type="button" aria-label="Переключить тему">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <span id="theme-label">Тема</span>
+          </button>
+          <button class="btn" id="logout" type="button">Выйти</button>
+        </div>
       </div>
     </aside>
-    <main class="main" id="view"></main>
-    <nav class="mobile-nav">
-      <a href="/" data-link="/">Устройства</a>
-      <a href="/control" data-link="/control">Управление</a>
-      <a href="/pair" data-link="/pair">Подключить</a>
-      <a href="/patcher" data-link="/patcher">Патчер</a>
-      <button class="btn" id="logout-mobile" type="button">Выйти</button>
+
+    <main class="main" id="view" tabindex="-1"></main>
+
+    <nav class="mobile-nav" aria-label="Мобильная навигация">
+      <a href="/" data-link="/">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>
+        <span>Устройства</span>
+      </a>
+      <a href="/control" data-link="/control">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+        <span>Пульт</span>
+      </a>
+      <a href="/pair" data-link="/pair">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>Добавить</span>
+      </a>
+      <a href="/patcher" data-link="/patcher">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/></svg>
+        <span>Патчер</span>
+      </a>
+      <a href="/lab" data-link="/lab">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 8a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-8V3"/></svg>
+        <span>Лаб</span>
+      </a>
     </nav>
   </div>
+
+  <!-- Native accessible dialogs -->
+  <dialog id="dlg-rename" closedby="any" aria-labelledby="dlg-rename-title">
+    <h2 id="dlg-rename-title">Переименовать устройство</h2>
+    <form method="dialog" id="dlg-rename-form">
+      <div class="field">
+        <label for="rename-input">Новое имя устройства</label>
+        <input id="rename-input" name="name" maxlength="80" required autofocus />
+      </div>
+      <div class="dlg-actions">
+        <button class="btn" type="submit" value="cancel" formnovalidate>Отмена</button>
+        <button class="btn primary" type="submit" value="save">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-confirm" closedby="any" aria-labelledby="dlg-confirm-title">
+    <h2 id="dlg-confirm-title">Подтверждение</h2>
+    <p id="dlg-confirm-desc"></p>
+    <form method="dialog">
+      <div class="dlg-actions">
+        <button class="btn" type="submit" value="cancel" autofocus>Отмена</button>
+        <button class="btn danger" id="dlg-confirm-ok" type="submit" value="ok">Подтвердить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-token" closedby="any" aria-labelledby="dlg-token-title">
+    <h2 id="dlg-token-title">Новый токен устройства</h2>
+    <p>Токен показывается один раз. Сохраните его сразу и передайте агенту.</p>
+    <div class="token-wrap">
+      <code class="token-code" id="dlg-token-val"></code>
+      <button class="btn sm" type="button" id="dlg-token-copy">Копировать</button>
+    </div>
+    <form method="dialog">
+      <div class="dlg-actions">
+        <button class="btn primary" type="submit" value="close" autofocus>Закрыть</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" role="region" aria-label="Уведомления"></div>
+  <div id="sr-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
   <script>
-    const labels = { ping:"Пинг", launch_app:"Запуск приложения", list_apps:"Список приложений", install_app:"Установка пакета", open_url:"Открыть URL", clipboard_get:"Прочитать буфер", clipboard_set:"Записать буфер", notify:"Уведомление", vibrate:"Вибрация", ring:"Сигнал", shell:"Команда", sms_list:"SMS", notifications_list:"Уведомления телефона", file_list:"Список файлов", file_download:"Скачать файл", file_upload:"Загрузить файл", terminate_app:"Остановить приложение", screenshot:"Снимок экрана", list_targets:"Список целей" };
-    const state = { devices: [], deviceId: "", detail: null, error: "", pair: null, lab: null, selected: null, patcher: null, patcherJob: null, patcherLog: "" };
-    const view = document.getElementById("view");
+    (function () {
+      const labels = {
+        ping: "Пинг",
+        launch_app: "Запуск приложения",
+        list_apps: "Список приложений",
+        install_app: "Установка пакета",
+        open_url: "Открыть URL",
+        clipboard_get: "Прочитать буфер",
+        clipboard_set: "Записать буфер",
+        notify: "Уведомление",
+        vibrate: "Вибрация",
+        ring: "Сигнал",
+        shell: "Команда",
+        sms_list: "SMS",
+        notifications_list: "Уведомления телефона",
+        file_list: "Список файлов",
+        file_download: "Скачать файл",
+        file_upload: "Загрузить файл",
+        terminate_app: "Остановить приложение",
+        screenshot: "Снимок экрана",
+        list_targets: "Список целей"
+      };
+      const statusLabels = {
+        queued: "В очереди",
+        running: "Выполняется",
+        completed: "Готово",
+        failed: "Ошибка"
+      };
+      const state = {
+        devices: [],
+        deviceId: "",
+        detail: null,
+        error: "",
+        search: "",
+        filter: "all",
+        controlTab: "actions",
+        pair: null,
+        pairPlatform: "android",
+        pairName: "Мой Android",
+        localNote: "",
+        localTargets: [],
+        lab: null,
+        selected: null,
+        patcher: null,
+        patcherJob: null,
+        patcherLog: "",
+        liveConnected: false
+      };
 
-    function themeInit() {
-      const saved = localStorage.getItem("pult-theme");
-      const dark = saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-      document.documentElement.dataset.theme = dark ? "dark" : "light";
-    }
-    themeInit();
-    document.getElementById("theme").onclick = () => {
-      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = next;
-      localStorage.setItem("pult-theme", next);
-    };
-    async function logout() {
-      await fetch("/api/panel/logout", { method: "POST", credentials: "same-origin", headers: { "x-pult-panel": "1" } });
-      location.href = "/login";
-    }
-    document.getElementById("logout").onclick = logout;
-    document.getElementById("logout-mobile").onclick = logout;
-    api("/api/panel/me").then((me) => {
-      const who = document.getElementById("who");
-      if (who && me.name) who.textContent = me.name;
-    }).catch(() => {});
+      const view = document.getElementById("view");
+      const metaScheme = document.querySelector('meta[name="color-scheme"]');
+      const toastRegion = document.getElementById("toast-region");
+      const srStatus = document.getElementById("sr-status");
+      let liveSource = null;
+      let liveReconnectTimer = null;
+      let liveBackoff = 1000;
+      let patcherTimer = null;
+      let labTimer = null;
 
-    async function api(path, init) {
-      const response = await fetch(path, Object.assign({ credentials: "same-origin" }, init || {}, {
-        headers: Object.assign({ "x-pult-panel": "1" }, init && init.body instanceof FormData ? {} : { "content-type": "application/json" }, (init && init.headers) || {})
-      }));
-      if (response.status === 401) { location.href = "/login"; throw new Error("Нужен вход"); }
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || ("Ошибка " + response.status));
-      return data;
-    }
-    function esc(value) {
-      return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[ch]));
-    }
-    function when(value) { return value ? new Date(value).toLocaleString("ru-RU") : "нет сигнала"; }
-    function path() { return location.pathname; }
-    function markNav() {
-      document.querySelectorAll("[data-link]").forEach((node) => node.classList.toggle("active", node.getAttribute("data-link") === path()));
-    }
-
-    async function loadDevices() {
-      const data = await api("/api/panel/devices");
-      state.devices = data.devices || [];
-      if (!state.deviceId) {
-        const online = state.devices.find((item) => item.online) || state.devices[0];
-        if (online) state.deviceId = online.id;
+      /* ---------- Theme (Modern Web Guidance two-state override) ---------- */
+      function getSystemScheme() {
+        return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
       }
-    }
-    async function loadDetail() {
-      if (!state.deviceId) { state.detail = null; return; }
-      state.detail = await api("/api/panel/devices/" + state.deviceId);
-      if (!state.selected && state.detail.commands[0]) state.selected = state.detail.commands[0];
-      else if (state.selected) state.selected = state.detail.commands.find((item) => item.id === state.selected.id) || state.detail.commands[0] || null;
-    }
+      function getStoredScheme() {
+        try {
+          const val = localStorage.getItem("color-scheme");
+          return val === "light" || val === "dark" ? val : null;
+        } catch (e) { return null; }
+      }
+      function getRenderedScheme() {
+        return getStoredScheme() || getSystemScheme();
+      }
+      function applyThemeLabel() {
+        const rendered = getRenderedScheme();
+        const isDark = rendered === "dark";
+        const label = document.getElementById("theme-label");
+        if (label) label.textContent = isDark ? "Светлая" : "Тёмная";
+        const iconSvg = isDark
+          ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
+          : '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>';
+        const btn = document.getElementById("theme");
+        const mbtn = document.getElementById("theme-mobile");
+        const aria = isDark ? "Переключить на светлую тему" : "Переключить на тёмную тему";
+        if (btn) {
+          btn.setAttribute("aria-label", aria);
+          const svg = btn.querySelector("svg");
+          if (svg) svg.innerHTML = iconSvg;
+        }
+        if (mbtn) {
+          mbtn.setAttribute("aria-label", aria);
+          const svg = mbtn.querySelector("svg");
+          if (svg) svg.innerHTML = iconSvg;
+        }
+      }
+      function toggleTheme() {
+        const target = getRenderedScheme() === "dark" ? "light" : "dark";
+        const sys = getSystemScheme();
+        try {
+          if (target === sys) localStorage.removeItem("color-scheme");
+          else localStorage.setItem("color-scheme", target);
+        } catch (e) {}
+        metaScheme.content = target === sys ? "light dark" : target;
+        applyThemeLabel();
+      }
+      document.getElementById("theme").addEventListener("click", toggleTheme);
+      document.getElementById("theme-mobile").addEventListener("click", toggleTheme);
+      window.addEventListener("storage", function (e) {
+        if (e.key === "color-scheme") {
+          metaScheme.content = e.newValue === "light" || e.newValue === "dark" ? e.newValue : "light dark";
+          applyThemeLabel();
+        }
+      });
+      applyThemeLabel();
 
-    function renderDevices() {
-      const cards = state.devices.map((device) => `
-        <article class="card">
-          <div class="row" style="justify-content:space-between"><h2>${esc(device.name)}</h2><span class="pill ${device.online ? "on" : "off"}"><span class="dot"></span>${device.online ? "в сети" : "не в сети"}</span></div>
-          <div class="row"><span class="pill">${esc(device.badge || "Android")}</span>${device.targetId ? `<span class="muted small mono">${esc(device.targetId)}</span>` : ""}</div>
-          <div class="muted small">${esc(device.model || "модель неизвестна")} · ${esc(device.osName || "ОС")} ${esc(device.osVersion || "")}</div>
-          <div class="metrics">
-            <div class="metric"><b>Батарея</b>${device.batteryPercent == null ? "—" : esc(device.batteryPercent) + "%" + (device.charging ? " · зарядка" : "")}</div>
-            <div class="metric"><b>Сеть</b>${esc(device.networkType || "—")} ${esc(device.ipAddress || device.networkDetail || "")}</div>
-            <div class="metric"><b>Память</b>${device.storageFreeMb == null ? "—" : esc(device.storageFreeMb) + " / " + esc(device.storageTotalMb) + " МБ"}</div>
-            <div class="metric"><b>Сигнал</b>${esc(when(device.lastHeartbeatAt))}</div>
-          </div>
-          <div class="row">
-            <a class="btn primary" href="/control?device=${esc(device.id)}" data-link="/control">Управление</a>
-            <button class="btn" data-ping="${esc(device.id)}" ${device.online ? "" : "disabled"}>Пинг</button>
-            <button class="btn" data-rename="${esc(device.id)}">Переименовать</button>
-            <button class="btn" data-rotate="${esc(device.id)}">Новый токен</button>
-            <button class="btn" data-revoke="${esc(device.id)}">Отозвать</button>
-            <button class="btn danger" data-delete="${esc(device.id)}">Удалить</button>
-          </div>
-        </article>`).join("");
-      view.innerHTML = `<div class="topbar"><div><h1>Устройства</h1><p>Termux, SDK, ADB host и iOS через IDB.</p></div><a class="btn primary" href="/pair" data-link="/pair">Подключить телефон</a></div>
-        ${state.error ? `<div class="banner">${esc(state.error)}</div>` : ""}
-        ${state.devices.length ? `<div class="grid cards">${cards}</div>` : `<div class="card empty">Нет подключённых телефонов.</div>`}`;
-    }
-
-    function renderControl() {
-      const device = state.detail && state.detail.device;
-      const commands = (state.detail && state.detail.commands) || [];
-      const events = (state.detail && state.detail.events) || [];
-      const files = (state.detail && state.detail.files) || [];
-      const selected = state.selected;
-      const output = selected ? [((labels[selected.type] || selected.type) + " · " + selected.status + " · код " + (selected.exitCode == null ? "—" : selected.exitCode)), selected.stdout || "", selected.stderr ? ("stderr:\n" + selected.stderr) : ""].filter(Boolean).join("\n\n") : "Выберите команду в истории.";
-      const options = state.devices.map((item) => `<option value="${esc(item.id)}" ${item.id === state.deviceId ? "selected" : ""}>${esc(item.name)} ${item.online ? "· в сети" : "· не в сети"}</option>`).join("");
-      view.innerHTML = `<div class="topbar"><div><h1>Управление</h1><p>Команды выполняет агент на телефоне.</p></div><select id="device">${options}</select></div>
-        ${state.error ? `<div class="banner">${esc(state.error)}</div>` : ""}
-        ${!state.deviceId ? `<div class="card empty">Сначала подключите телефон.</div>` : `
-        <div class="grid control-layout">
-          <section class="card">
-            <div class="row" style="justify-content:space-between"><h2>${esc(device ? device.name : "Телефон")}</h2><span class="pill ${device && device.online ? "on" : "off"}"><span class="dot"></span>${device && device.online ? "в сети" : "ожидает агент"}</span></div>
-            <div class="row"><span class="pill">${esc(device && device.badge ? device.badge : "Android")}</span></div>
-            ${device && device.screenshotFileId ? `<p><img alt="Снимок экрана" src="/api/panel/files/${esc(device.screenshotFileId)}?inline=1" style="display:block;width:min(280px,100%);min-height:160px;object-fit:contain;background:var(--bg);border-radius:12px;border:1px solid var(--line)" /></p>` : ""}
-            <div class="actions">
-              <button class="btn" data-cmd="ping">Пинг</button>
-              <button class="btn" data-cmd="list_apps">Список приложений</button>
-              <button class="btn" data-cmd="screenshot">Снимок экрана</button>
-              <button class="btn" data-cmd="clipboard_get">Буфер обмена</button>
-              <button class="btn" data-cmd="vibrate">Вибрация</button>
-              <button class="btn" data-cmd="ring">Сигнал</button>
-              <button class="btn" data-cmd="sms_list">SMS</button>
-              <button class="btn" data-cmd="notifications_list">Уведомления</button>
-              <button class="btn" data-cmd="file_list">Файлы</button>
-            </div>
-            <div class="field"><label>Запустить приложение</label><div class="row"><input id="app" placeholder="com.android.chrome" /><button class="btn primary" id="launch">Запустить</button><button class="btn" id="terminate">Остановить</button></div></div>
-            <div class="field"><label>Установить APK или IPA</label><div class="row"><input id="apk" placeholder="https://…/app.apk" /><button class="btn" id="install">По URL</button></div><input id="pkg" type="file" accept=".apk,.ipa" /></div>
-            <div class="field"><label>Открыть URL</label><div class="row"><input id="url" value="https://" /><button class="btn" id="openurl">Открыть</button></div></div>
-            <div class="field"><label>Записать буфер</label><div class="row"><input id="clip" /><button class="btn" id="clipset">Записать</button></div></div>
-            <div class="field"><label>Уведомление</label><input id="ntitle" value="Пульт" /><textarea id="nbody"></textarea><button class="btn" id="notify">Отправить уведомление</button></div>
-            <div class="field"><label>Файлы</label><div class="row"><input id="fpath" value="~" /><button class="btn" id="flist">Список</button><button class="btn" id="fdown">Скачать с телефона</button></div><input id="fup" type="file" />
-              ${files.map((file) => `<div class="row"><a class="btn" href="/api/panel/files/${esc(file.id)}">${esc(file.name)} · ${esc(file.sizeBytes)} байт</a></div>`).join("")}
-            </div>
-            <h3>Терминал</h3>
-            <div class="console"><pre>${esc(output)}</pre><label class="small"><input id="adb" type="checkbox" /> выполнять через ADB</label><div class="row"><input class="console-input" id="shell" value="uname -a" /><button class="btn primary" id="runshell">Выполнить</button></div></div>
-          </section>
-          <aside class="card"><h2>История команд</h2><div class="history">${commands.map((command) => `<div class="item" style="border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:10px"><button style="width:100%;text-align:left;border:0;background:transparent;padding:0;color:inherit" data-select="${esc(command.id)}"><div class="row" style="justify-content:space-between"><strong>${esc(labels[command.type] || command.type)}</strong><span class="status-${esc(command.status)}">${esc(command.status)}</span></div><div class="muted small">${esc(when(command.createdAt))}</div></button>${command.status === "queued" || command.status === "running" ? `<div class="row" style="margin-top:6px"><button class="btn danger small" data-cancel="${esc(command.id)}">Отменить</button></div>` : ""}</div>`).join("")}</div>
-          <h3>События</h3>${events.map((event) => `<div class="metric" style="margin-bottom:8px"><b>${esc(event.title || event.kind)}</b><div class="small">${esc(event.body || "")}</div></div>`).join("") || `<p class="muted small">Пока нет событий.</p>`}</aside>
-        </div>`}`;
-    }
-
-    function renderPair() {
-      const pair = state.pair;
-      const origin = location.origin;
-      const platform = state.pairPlatform || (pair && pair.device && pair.device.platform) || "android";
-      const deviceName = state.pairName || "Мой Android";
-      const termux = pair ? `pkg install -y python curl && curl -fsSL '${origin}/api/agent/install.sh' -o install-pult.sh && bash install-pult.sh --url '${origin}' --token '${pair.token}'` : "";
-      const bridge = pair ? `curl -fsSL '${origin}/api/agent/bridge_agent.py' -o bridge_agent.py && python3 bridge_agent.py --url '${origin}' --token '${pair.token}'` : "";
-      const gradle = `android { defaultConfig { minSdk 28 } }`;
-      const usage = `PultClient client = new PultClient(url, deviceToken, userConsent, actions);\nclient.start();`;
-      view.innerHTML = `<div class="topbar"><div><h1>Подключить</h1><p>Termux, Android SDK, ADB host или iOS IDB.</p></div></div>
-        <div class="banner">Устройство ходит в API по bearer-токену. Пароль панели агенту не передаётся. SDK стартует только после явного согласия пользователя.</div>
-        ${state.error ? `<div class="banner">${esc(state.error)}</div>` : ""}
-        <section class="card">
-          <div class="field"><label>Способ подключения</label>
-            <select id="platform">
-              <option value="android" ${platform === "android" ? "selected" : ""}>Android · Termux</option>
-              <option value="sdk" ${platform === "sdk" ? "selected" : ""}>Android · Developer SDK</option>
-              <option value="bridge" ${platform === "bridge" ? "selected" : ""}>Мост ADB / IDB на компьютере</option>
-            </select>
-          </div>
-          <div class="field"><label>Имя</label><input id="dname" value="${esc(deviceName)}" /></div>
-          <div class="row"><button class="btn primary" id="create">Создать и показать токен</button><button class="btn" id="localscan">Найти adb/idb на этом сервере</button></div>
-          <p class="muted small" id="localnote">${esc(state.localNote || "Облачный сервер обычно не видит USB-телефоны. Тогда запускайте мост на своём компьютере.")}</p>
-          ${state.localTargets && state.localTargets.length ? `<div class="small">${state.localTargets.map((item) => `<div>${esc(item.platform === "ios" ? "iOS (IDB)" : "Android (ADB Host)")}: ${esc(item.name)} · ${esc(item.targetId)}</div>`).join("")}</div>` : ""}
-        </section>
-        ${pair ? `<section class="card" style="margin-top:14px"><h2>Токен показывается один раз</h2><div class="token-box">${esc(pair.token)}</div>
-          ${platform === "bridge" ? `<h2 style="margin-top:16px">Мост на компьютере</h2><div class="token-box">${esc(bridge)}</div><p class="muted small">Нужны idb (iOS) и/или adb. Wireless ADB: python3 bridge_agent.py --adb-connect host:port. На Android 11+ сначала adb pair.</p>` : ""}
-          ${platform === "android" ? `<h2 style="margin-top:16px">Установка за один шаг в Termux</h2><div class="token-box">${esc(termux)}</div>` : ""}
-          ${platform === "sdk" ? `<h2 style="margin-top:16px">Android Developer SDK</h2><p class="small">Скачайте <a href="/api/agent/PultClient.java">PultClient.java</a> и положите рядом PultActions.java. Согласие пользователя обязательно до start().</p><div class="token-box">${esc(gradle)}</div><div class="token-box" style="margin-top:8px">${esc(usage)}</div><p class="muted small">Токен устройства передайте в конструктор. Не вшивайте пароль панели.</p>` : ""}
-        </section>` : ""}
-        <section class="card" style="margin-top:14px"><h2>Android SDK</h2><p class="small">Лёгкий клиент без сторонних библиотек: heartbeat, опрос команд, обработчики действий и отчёт результата. minSdk 28. Буфер обмена, SMS, файлы и снимок экрана зависят от версии Android и выданных разрешений.</p></section>`;
-    }
-
-    function patcherStatusPill(job) {
-      if (!job) return "";
-      const map = { queued: "в очереди", running: "собирается", done: "готово", failed: "ошибка" };
-      const cls = job.status === "done" ? "on" : job.status === "failed" ? "off" : "";
-      return `<span class="pill ${cls}"><span class="dot"></span>${map[job.status] || job.status}</span>`;
-    }
-
-    async function patcherPoll() {
-      if (!state.patcherJob) return;
-      try {
-        const data = await api("/api/panel/patcher/" + state.patcherJob.id);
-        state.patcherJob = data.job;
-        state.patcherLog = data.log || "";
-      } catch (error) { state.error = error.message; }
-    }
-
-    function renderPatcher() {
-      const data = state.patcher || { jobs: [], busy: false, available: true };
-      const job = state.patcherJob;
-      const jobs = data.jobs || [];
-      const mb = (v) => v == null ? "?" : (Math.round(v / 1048576 * 10) / 10 + " МБ");
-      const progress = job ? `<section class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><h2>${esc(job.apkName)}</h2>${patcherStatusPill(job)}</div>
-          <div class="muted small">Устройство «${esc(job.deviceName)}» · ${mb(job.apkBytes)} → ${job.patchedBytes ? mb(job.patchedBytes) : "…"}${job.seconds != null ? " · " + job.seconds + " с" : ""}</div>
-          <div class="console" style="min-height:120px"><pre>${esc(state.patcherLog || (job.status === "running" ? "сборка идёт…" : ""))}</pre></div>
-          ${job.status === "done" ? `<div class="row" style="margin-top:10px"><a class="btn primary" href="/api/panel/patcher/${esc(job.id)}/download">Скачать APK</a><a class="btn" href="/control?device=${esc(job.deviceId)}" data-link="/control">К управлению</a></div><p class="muted small">Установите APK на телефон и откройте приложение — устройство появится в панели и будет в сети.</p>` : ""}
-          ${job.status === "failed" ? `<div class="banner" style="margin-top:10px">${esc(job.error || "сборка не удалась")}</div>` : ""}
-        </section>` : "";
-      const history = jobs.length ? jobs.slice(0, 6).map((item) => `<div class="metric" style="margin-bottom:8px"><div class="row" style="justify-content:space-between"><b>${esc(item.apkName)}</b>${patcherStatusPill(item)}</div><div class="small muted">${esc(when(item.createdAt))}${item.seconds != null ? " · " + item.seconds + " с" : ""}${item.status === "done" ? ` · <a href="/api/panel/patcher/${esc(item.id)}/download">скачать</a>` : ""}${item.status === "done" || item.status === "failed" ? ` · <button class="btn" data-pjobdel="${esc(item.id)}">удалить</button>` : ""}</div></div>`).join("") : `<p class="muted small">Задач пока нет.</p>`;
-      view.innerHTML = `<div class="topbar"><div><h1>Патчер APK</h1><p>Встройте Пульт в готовый APK — без Termux, SDK и программирования.</p></div></div>
-        ${state.error ? `<div class="banner">${esc(state.error)}</div>` : ""}
-        ${data.available === false ? `<div class="banner">Патчер недоступен: на сервере панели нет python3 или sdk/patcher.</div>` : ""}
-        <section class="card">
-          <div class="field"><label>Файл APK (до ${Math.round((data.maxBytes || 262144000) / 1048576)} МБ)</label>
-            <div class="patcher-drop" id="drop"><input type="file" id="apkfile" accept=".apk,application/vnd.android.package-archive" /><div class="muted small" id="dropnote">Нажмите и выберите APK — или перетащите его сюда</div></div>
-          </div>
-          <div class="field"><label>Имя устройства в панели</label><input id="dname2" placeholder="Мой Android" /></div>
-          <div class="field"><label>Адрес панели для телефона</label><input id="purl" value="${esc(location.origin)}" /></div>
-          <div class="field"><label class="small" style="display:flex;gap:8px;align-items:center"><input id="pallowshell" type="checkbox" style="width:auto" /> Разрешить shell (sh -c)</label></div>
-          <div class="row"><button class="btn primary" id="pbuild" ${data.busy || data.available === false ? "disabled" : ""}>Патчить</button>${data.busy ? `<span class="pill off"><span class="dot"></span>идёт другая сборка</span>` : ""}</div>
-          <p class="muted small">В APK вшивается токен нового устройства, APK переподписывается — приложения с жёсткой проверкой подписи (банкинг и т.п.) могут не запуститься.</p>
-        </section>
-        ${progress}
-        <section class="card" style="margin-top:14px"><h2>История</h2>${history}</section>`;
-      const drop = document.getElementById("drop");
-      const input = document.getElementById("apkfile");
-      if (drop && input) {
-        const syncNote = (f) => {
-          if (!f) return;
-          const note = document.getElementById("dropnote");
-          if (note) note.textContent = f.name + " · " + mb(f.size);
-          const dname = document.getElementById("dname2");
-          if (dname && !dname.value) dname.value = f.name.replace(/\.apk$/i, "").slice(0, 80);
+      /* ---------- Dialog light-dismiss fallback ---------- */
+      if (!("closedBy" in HTMLDialogElement.prototype)) {
+        const outside = function (e, dialog) {
+          const r = dialog.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
         };
-        input.addEventListener("change", () => syncNote(input.files[0]));
-        drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.style.borderColor = "var(--accent)"; });
-        drop.addEventListener("dragleave", () => { drop.style.borderColor = ""; });
-        drop.addEventListener("drop", (e) => {
-          e.preventDefault(); drop.style.borderColor = "";
-          if (e.dataTransfer.files[0]) { input.files = e.dataTransfer.files; syncNote(input.files[0]); }
+        document.querySelectorAll('dialog[closedby="any"]').forEach(function (dialog) {
+          let pressedOutside = false;
+          dialog.addEventListener("pointerdown", function (e) { pressedOutside = outside(e, dialog); });
+          dialog.addEventListener("pointerup", function (e) { if (pressedOutside && outside(e, dialog)) dialog.close(); });
         });
       }
-    }
 
-    function renderLab() {
-      const device = state.lab && state.lab.device;
-      const commands = (state.lab && state.lab.commands) || [];
-      view.innerHTML = `<div class="topbar"><div><h1>Лаборатория</h1><p>Симулятор не появляется в списке реальных устройств.</p></div></div>
-        ${state.error ? `<div class="banner">${esc(state.error)}</div>` : ""}
-        <section class="card"><div class="row"><button class="btn primary" id="labon">Включить симулятор</button><button class="btn" id="laboff">Выключить</button><button class="btn" id="labping">Пинг симулятора</button></div>
-        <p class="muted">${device ? esc(device.name) + ": " + (device.simulatorEnabled ? "активен" : "выключен") : "Симулятор ещё не создавался."}</p></section>
-        <section class="card" style="margin-top:14px"><h2>Ответы симулятора</h2>${commands.map((command) => `<div class="metric" style="margin-bottom:8px"><b>${esc(command.type)} · ${esc(command.status)}</b><pre class="mono small">${esc(command.stdout || command.stderr || "ожидание")}</pre></div>`).join("")}</section>`;
-    }
+      const dlgRename = document.getElementById("dlg-rename");
+      const renameInput = document.getElementById("rename-input");
+      const dlgConfirm = document.getElementById("dlg-confirm");
+      const dlgConfirmTitle = document.getElementById("dlg-confirm-title");
+      const dlgConfirmDesc = document.getElementById("dlg-confirm-desc");
+      const dlgConfirmOk = document.getElementById("dlg-confirm-ok");
+      const dlgToken = document.getElementById("dlg-token");
+      const dlgTokenVal = document.getElementById("dlg-token-val");
+      const dlgTokenCopy = document.getElementById("dlg-token-copy");
 
-    async function render() {
-      markNav();
-      try {
-        state.error = "";
-        if (path() === "/control") { await loadDevices(); await loadDetail(); renderControl(); }
-        else if (path() === "/pair") renderPair();
-        else if (path() === "/patcher") { state.patcher = await api("/api/panel/patcher"); if (state.patcherJob && (state.patcherJob.status === "running" || state.patcherJob.status === "queued")) await patcherPoll(); renderPatcher(); }
-        else if (path() === "/lab") {
-          const sim = await api("/api/panel/simulator");
-          let commands = [];
-          if (sim.device) commands = (await api("/api/panel/devices/" + sim.device.id)).commands || [];
-          state.lab = { device: sim.device, commands };
-          renderLab();
-        } else { await loadDevices(); renderDevices(); }
-      } catch (error) {
-        state.error = error.message || "Ошибка";
-        view.innerHTML = `<div class="banner">${esc(state.error)}</div>`;
+      function openRenameDialog(currentName) {
+        return new Promise(function (resolve) {
+          renameInput.value = currentName || "";
+          const onClose = function () {
+            const val = dlgRename.returnValue === "save" ? renameInput.value.trim() : null;
+            dlgRename.returnValue = "";
+            dlgRename.removeEventListener("close", onClose);
+            resolve(val || null);
+          };
+          dlgRename.addEventListener("close", onClose);
+          dlgRename.showModal();
+          renameInput.select();
+        });
       }
-    }
 
-    async function send(type, payload) {
-      state.error = "";
-      try {
-        const data = await api("/api/panel/devices/" + state.deviceId + "/commands", { method: "POST", body: JSON.stringify({ type, payload: payload || {} }) });
-        state.selected = data.command;
-        await loadDetail();
-        renderControl();
-      } catch (error) { state.error = error.message; renderControl(); }
-    }
+      function openConfirmDialog(title, desc, okText) {
+        return new Promise(function (resolve) {
+          dlgConfirmTitle.textContent = title;
+          dlgConfirmDesc.textContent = desc;
+          dlgConfirmOk.textContent = okText || "Подтвердить";
+          const onClose = function () {
+            const accepted = dlgConfirm.returnValue === "ok";
+            dlgConfirm.returnValue = "";
+            dlgConfirm.removeEventListener("close", onClose);
+            resolve(accepted);
+          };
+          dlgConfirm.addEventListener("close", onClose);
+          dlgConfirm.showModal();
+        });
+      }
 
-    view.addEventListener("click", async (event) => {
-      const target = event.target.closest("button, a");
-      if (!target) return;
-      try {
-        if (target.dataset.ping) await api("/api/panel/devices/" + target.dataset.ping + "/commands", { method: "POST", body: JSON.stringify({ type: "ping", payload: {} }) });
-        if (target.dataset.rename) {
-          const name = prompt("Новое имя");
-          if (name) { await api("/api/panel/devices/" + target.dataset.rename, { method: "PATCH", body: JSON.stringify({ name }) }); await render(); }
+      function openTokenDialog(token) {
+        dlgTokenVal.textContent = token;
+        dlgTokenCopy.onclick = function () { copyText(token, "Токен скопирован"); };
+        dlgToken.showModal();
+      }
+
+      /* ---------- Accessible toasts ---------- */
+      function announce(msg) {
+        if (typeof document.ariaNotify === "function") {
+          try { document.ariaNotify(msg); return; } catch (e) {}
         }
-        if (target.dataset.rotate) {
-          const data = await api("/api/panel/devices/" + target.dataset.rotate + "/token", { method: "POST", body: "{}" });
-          alert("Новый токен показан один раз:\\n" + data.token);
+        srStatus.textContent = "";
+        setTimeout(function () { srStatus.textContent = msg; }, 20);
+      }
+
+      function toast(message, kind) {
+        announce(message);
+        const node = document.createElement("div");
+        node.className = "toast" + (kind === "err" ? " err" : kind === "ok" ? " ok" : "");
+        const span = document.createElement("span");
+        span.textContent = message;
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.setAttribute("aria-label", "Закрыть уведомление");
+        closeBtn.textContent = "×";
+        let timer = null;
+        const dismiss = function () {
+          if (timer) clearTimeout(timer);
+          node.remove();
+        };
+        const arm = function () {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(dismiss, 4200);
+        };
+        closeBtn.addEventListener("click", dismiss);
+        node.addEventListener("mouseenter", function () { if (timer) clearTimeout(timer); });
+        node.addEventListener("mouseleave", arm);
+        node.addEventListener("focusin", function () { if (timer) clearTimeout(timer); });
+        node.addEventListener("focusout", arm);
+        node.appendChild(span);
+        node.appendChild(closeBtn);
+        toastRegion.appendChild(node);
+        while (toastRegion.children.length > 4) toastRegion.firstElementChild.remove();
+        arm();
+      }
+
+      async function copyText(text, successMsg) {
+        try {
+          await navigator.clipboard.writeText(text);
+          toast(successMsg || "Скопировано", "ok");
+        } catch (e) {
+          toast("Не удалось скопировать", "err");
         }
-        if (target.dataset.revoke && confirm("Отозвать токен?")) { await api("/api/panel/devices/" + target.dataset.revoke + "/revoke", { method: "POST", body: "{}" }); await render(); }
-        if (target.dataset.delete && confirm("Удалить устройство?")) { await api("/api/panel/devices/" + target.dataset.delete, { method: "DELETE" }); await render(); }
-        if (target.dataset.cmd) {
-          const type = target.dataset.cmd;
-          const payload = type === "vibrate" ? { durationMs: 500 } : type === "ring" ? { durationMs: 4000 } : type === "sms_list" ? { limit: 20 } : type === "file_list" ? { path: (document.getElementById("fpath") || {}).value || "~" } : {};
-          await send(type, payload);
+      }
+
+      /* ---------- Auth & API ---------- */
+      async function logout() {
+        disconnectLive();
+        await fetch("/api/panel/logout", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "x-pult-panel": "1" }
+        }).catch(function () {});
+        location.href = "/login";
+      }
+      document.getElementById("logout").addEventListener("click", logout);
+      document.getElementById("logout-mobile").addEventListener("click", logout);
+
+      async function api(url, init) {
+        const opts = Object.assign({ credentials: "same-origin" }, init || {});
+        const baseHeaders = { "x-pult-panel": "1" };
+        if (!(opts.body instanceof FormData)) baseHeaders["content-type"] = "application/json";
+        opts.headers = Object.assign(baseHeaders, opts.headers || {});
+        const response = await fetch(url, opts);
+        if (response.status === 401) {
+          disconnectLive();
+          location.href = "/login";
+          throw new Error("Нужен вход");
         }
-        if (target.dataset.select && state.detail) { state.selected = state.detail.commands.find((item) => item.id === target.dataset.select); renderControl(); }
-        if (target.dataset.cancel && state.deviceId) {
-          await api("/api/panel/devices/" + state.deviceId + "/commands/" + target.dataset.cancel + "/cancel", { method: "POST", body: "{}" });
-          await loadDetail();
-          renderControl();
+        const data = await response.json().catch(function () { return {}; });
+        if (!response.ok) throw new Error(data.error || ("Ошибка " + response.status));
+        return data;
+      }
+
+      api("/api/panel/me").then(function (me) {
+        const who = document.getElementById("who");
+        if (who && me.name) who.textContent = me.name;
+      }).catch(function () {});
+
+      function esc(value) {
+        return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+          return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+        });
+      }
+      function when(value) { return value ? new Date(value).toLocaleString("ru-RU") : "нет сигнала"; }
+      function fmtBytes(v) {
+        if (v == null) return "—";
+        if (v >= 1048576) return (Math.round(v / 1048576 * 10) / 10) + " МБ";
+        if (v >= 1024) return (Math.round(v / 1024)) + " КБ";
+        return v + " Б";
+      }
+      function currentPath() { return location.pathname; }
+      function markNav() {
+        const p = currentPath();
+        document.querySelectorAll("[data-link]").forEach(function (node) {
+          const href = node.getAttribute("data-link");
+          const active = href === p;
+          node.classList.toggle("active", active);
+          if (active) node.setAttribute("aria-current", "page");
+          else node.removeAttribute("aria-current");
+        });
+      }
+
+      /* ---------- Live SSE (non-destructive updates) ---------- */
+      function disconnectLive() {
+        if (liveReconnectTimer) { clearTimeout(liveReconnectTimer); liveReconnectTimer = null; }
+        if (liveSource) { liveSource.close(); liveSource = null; }
+        if (patcherTimer) { clearInterval(patcherTimer); patcherTimer = null; }
+        if (labTimer) { clearInterval(labTimer); labTimer = null; }
+        state.liveConnected = false;
+      }
+
+      function setLiveBadge(on) {
+        state.liveConnected = on;
+        const badge = document.getElementById("live-badge");
+        if (!badge) return;
+        badge.className = "live-badge" + (on ? " on" : "");
+        badge.innerHTML = `<span class="dot" aria-hidden="true"></span>${on ? "Live SSE" : "Подключение…"}`;
+      }
+
+      function connectLive() {
+        disconnectLive();
+        const p = currentPath();
+        if (p === "/patcher") {
+          patcherTimer = setInterval(async function () {
+            if (currentPath() !== "/patcher") return;
+            if (!state.patcherJob || (state.patcherJob.status !== "running" && state.patcherJob.status !== "queued")) return;
+            await patcherPoll();
+            try { state.patcher = await api("/api/panel/patcher"); } catch (e) {}
+            updatePatcherLive();
+          }, 2000);
+          return;
         }
-        if (target.id === "launch") await send("launch_app", { app: document.getElementById("app").value });
-        if (target.id === "terminate") await send("terminate_app", { app: document.getElementById("app").value });
-        if (target.id === "install") await send("install_app", { url: document.getElementById("apk").value });
-        if (target.id === "openurl") await send("open_url", { url: document.getElementById("url").value });
-        if (target.id === "clipset") await send("clipboard_set", { text: document.getElementById("clip").value });
-        if (target.id === "notify") await send("notify", { title: document.getElementById("ntitle").value, body: document.getElementById("nbody").value });
-        if (target.id === "flist") await send("file_list", { path: document.getElementById("fpath").value });
-        if (target.id === "fdown") await send("file_download", { path: document.getElementById("fpath").value });
-        if (target.id === "runshell") await send("shell", { command: document.getElementById("shell").value, adb: document.getElementById("adb").checked });
-        if (target.id === "create") {
-          const platform = document.getElementById("platform").value;
-          state.pairPlatform = platform;
-          state.pairName = document.getElementById("dname").value;
-          const data = await api("/api/panel/devices", { method: "POST", body: JSON.stringify({ name: state.pairName, platform }) });
-          state.pair = data;
-          renderPair();
+        if (p === "/lab") {
+          labTimer = setInterval(async function () {
+            if (currentPath() !== "/lab") return;
+            if (!state.lab || !state.lab.device || !state.lab.device.simulatorEnabled) return;
+            try {
+              const sim = await api("/api/panel/simulator");
+              const cmds = sim.device ? ((await api("/api/panel/devices/" + sim.device.id)).commands || []) : [];
+              state.lab = { device: sim.device, commands: cmds };
+              updateLabLive();
+            } catch (e) {}
+          }, 3000);
+          return;
         }
-        if (target.id === "localscan") {
-          const data = await api("/api/panel/bridge/local", { method: "POST", body: "{}" });
-          state.localTargets = data.targets || [];
-          if (!data.available) {
-            state.localNote = "На этом сервере нет adb и idb. Запустите мост на компьютере с телефонами.";
-          } else if (!state.localTargets.length) {
-            state.localNote = "adb/idb найдены, но подключённых целей нет.";
-          } else {
-            state.localNote = "Найдено целей: " + state.localTargets.length + ". Они появились в списке устройств.";
+        if (p !== "/" && p !== "/control") return;
+        if (p === "/control" && !state.deviceId) return;
+
+        const sseUrl = p === "/control"
+          ? "/api/panel/live?deviceId=" + encodeURIComponent(state.deviceId)
+          : "/api/panel/live";
+
+        const source = new EventSource(sseUrl);
+        liveSource = source;
+
+        source.addEventListener("open", function () {
+          liveBackoff = 1000;
+          setLiveBadge(true);
+        });
+        source.addEventListener("devices", function (evt) {
+          try {
+            const payload = JSON.parse(evt.data);
+            state.devices = payload.devices || [];
+            setLiveBadge(true);
+            updateDevicesLive();
+          } catch (e) {}
+        });
+        source.addEventListener("snapshot", function (evt) {
+          try {
+            const payload = JSON.parse(evt.data);
+            state.detail = Object.assign({}, state.detail || { files: [] }, {
+              device: payload.device,
+              commands: payload.commands || [],
+              events: payload.events || []
+            });
+            syncSelectedCommand();
+            setLiveBadge(true);
+            updateControlLive();
+          } catch (e) {}
+        });
+        source.addEventListener("end", function () {
+          if (liveSource !== source) return;
+          source.close();
+          liveSource = null;
+          liveReconnectTimer = setTimeout(connectLive, 400);
+        });
+        source.addEventListener("error", function () {
+          if (liveSource !== source) return;
+          setLiveBadge(false);
+          source.close();
+          liveSource = null;
+          liveReconnectTimer = setTimeout(connectLive, liveBackoff);
+          liveBackoff = Math.min(10000, liveBackoff * 2);
+        });
+      }
+
+      /* ---------- Data loaders ---------- */
+      async function loadDevices() {
+        const data = await api("/api/panel/devices");
+        state.devices = data.devices || [];
+        if (!state.deviceId) {
+          const online = state.devices.find(function (item) { return item.online; }) || state.devices[0];
+          if (online) state.deviceId = online.id;
+        }
+      }
+      function syncSelectedCommand() {
+        const cmds = (state.detail && state.detail.commands) || [];
+        if (!state.selected && cmds[0]) state.selected = cmds[0];
+        else if (state.selected) {
+          state.selected = cmds.find(function (item) { return item.id === state.selected.id; }) || cmds[0] || null;
+        }
+      }
+      async function loadDetail() {
+        if (!state.deviceId) { state.detail = null; return; }
+        state.detail = await api("/api/panel/devices/" + state.deviceId);
+        syncSelectedCommand();
+      }
+
+      /* ---------- View 1: Devices (/) ---------- */
+      function filterDevices() {
+        const q = state.search.trim().toLowerCase();
+        return state.devices.filter(function (d) {
+          if (state.filter === "online" && !d.online) return false;
+          if (state.filter === "android" && d.platform !== "android" && d.platform !== "adb" && d.platform !== "sdk") return false;
+          if (state.filter === "ios" && d.platform !== "ios") return false;
+          if (state.filter === "bridge" && d.kind !== "bridge") return false;
+          if (q) {
+            const hay = [d.name, d.model, d.badge, d.targetId, d.ipAddress, d.osName].filter(Boolean).join(" ").toLowerCase();
+            if (!hay.includes(q)) return false;
           }
-          renderPair();
+          return true;
+        });
+      }
+
+      function buildDevicesLiveHtml() {
+        const total = state.devices.length;
+        const onlineCount = state.devices.filter(function (d) { return d.online; }).length;
+        const offlineCount = total - onlineCount;
+        const bridges = state.devices.filter(function (d) { return d.kind === "bridge"; }).length;
+        const list = filterDevices();
+
+        const kpis = `
+          <div class="grid kpis" aria-label="Сводка устройств">
+            <div class="kpi"><div class="kpi-label">Всего устройств</div><div class="kpi-val">${total}</div></div>
+            <div class="kpi"><div class="kpi-label">В сети</div><div class="kpi-val ok">${onlineCount}</div></div>
+            <div class="kpi"><div class="kpi-label">Не в сети</div><div class="kpi-val">${offlineCount}</div></div>
+            <div class="kpi"><div class="kpi-label">Мосты</div><div class="kpi-val">${bridges}</div></div>
+          </div>`;
+
+        if (total === 0) {
+          return kpis + `
+            <div class="card empty">
+              <strong>Нет подключённых устройств</strong>
+              <p class="small">Подключите телефон через Termux, SDK, мост ADB/IDB или попробуйте симулятор в лаборатории.</p>
+              <div class="row" style="justify-content:center;margin-top:14px">
+                <a class="btn primary" href="/pair" data-link="/pair">Подключить телефон</a>
+                <a class="btn" href="/lab" data-link="/lab">Открыть лабораторию</a>
+              </div>
+            </div>`;
         }
-        if (target.id === "pbuild") {
-          const input = document.getElementById("apkfile");
-          const file = input && input.files[0];
-          if (!file) { state.error = "Выберите APK"; renderPatcher(); }
-          else {
+        if (list.length === 0) {
+          return kpis + `<div class="card empty"><strong>Ничего не найдено</strong><p class="small">Измените поиск или выберите другой фильтр.</p></div>`;
+        }
+        const cards = list.map(function (device) {
+          const bat = device.batteryPercent;
+          const free = device.storageFreeMb;
+          const tot = device.storageTotalMb;
+          const usedPct = (free != null && tot != null && tot > 0) ? Math.min(100, Math.max(0, Math.round((1 - free / tot) * 100))) : null;
+          return `
+            <article class="card">
+              <div class="row-between" style="margin-bottom:8px">
+                <h2 style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(device.name)}</h2>
+                <span class="pill ${device.online ? "on" : "off"}"><span class="dot" aria-hidden="true"></span>${device.online ? "В сети" : "Офлайн"}</span>
+              </div>
+              <div class="row" style="margin-bottom:6px">
+                <span class="pill">${esc(device.badge || "Android")}</span>
+                ${device.targetId ? `<span class="muted xs mono">${esc(device.targetId)}</span>` : ""}
+              </div>
+              <div class="muted small">${esc(device.model || "Модель не указана")}${device.osName ? " · " + esc(device.osName) + (device.osVersion ? " " + esc(device.osVersion) : "") : ""}</div>
+              <div class="metrics">
+                <div class="metric">
+                  <b>Батарея</b>
+                  <div class="metric-val">${bat == null ? "—" : esc(bat) + "%" + (device.charging ? " · зарядка" : "")}</div>
+                  ${bat != null ? `<div class="meter ${bat < 20 ? "low" : ""}"><span style="width:${Math.max(0, Math.min(100, bat))}%"></span></div>` : ""}
+                </div>
+                <div class="metric">
+                  <b>Сеть</b>
+                  <div class="metric-val">${esc(device.networkType || "—")} ${esc(device.ipAddress || device.networkDetail || "")}</div>
+                </div>
+                <div class="metric">
+                  <b>Память</b>
+                  <div class="metric-val">${free == null ? "—" : esc(free) + " / " + esc(tot) + " МБ"}</div>
+                  ${usedPct != null ? `<div class="meter ${usedPct > 90 ? "low" : ""}"><span style="width:${usedPct}%"></span></div>` : ""}
+                </div>
+                <div class="metric">
+                  <b>Сигнал</b>
+                  <div class="metric-val">${esc(when(device.lastHeartbeatAt))}</div>
+                </div>
+              </div>
+              <div class="card-actions">
+                <div class="card-actions-row">
+                  <a class="btn primary sm grow" href="/control?device=${esc(device.id)}" data-link="/control">Управление</a>
+                  <button class="btn sm" type="button" data-ping="${esc(device.id)}" ${device.online ? "" : "disabled"}>Пинг</button>
+                </div>
+                <div class="card-actions-row">
+                  <button class="btn sm" type="button" data-rename="${esc(device.id)}" data-name="${esc(device.name)}">Имя</button>
+                  <button class="btn sm" type="button" data-rotate="${esc(device.id)}">Токен</button>
+                  <button class="btn sm" type="button" data-revoke="${esc(device.id)}" data-name="${esc(device.name)}">Отозвать</button>
+                  <button class="btn sm danger" type="button" style="margin-left:auto" data-delete="${esc(device.id)}" data-name="${esc(device.name)}">Удалить</button>
+                </div>
+              </div>
+            </article>`;
+        }).join("");
+        return kpis + `<div class="grid cards">${cards}</div>`;
+      }
+
+      function updateDevicesLive() {
+        const root = document.getElementById("devices-live-root");
+        if (root) root.innerHTML = buildDevicesLiveHtml();
+      }
+
+      function renderDevices() {
+        const fbtns = [
+          ["all", "Все"],
+          ["online", "В сети"],
+          ["android", "Android"],
+          ["ios", "iOS"],
+          ["bridge", "Мосты"]
+        ].map(function (item) {
+          return `<button class="chip" type="button" data-filter="${item[0]}" aria-pressed="${state.filter === item[0] ? "true" : "false"}">${item[1]}</button>`;
+        }).join("");
+        view.innerHTML = `
+          <div class="topbar">
+            <div>
+              <div class="row" style="margin-bottom:4px">
+                <h1>Устройства</h1>
+                <span id="live-badge" class="live-badge${state.liveConnected ? " on" : ""}"><span class="dot" aria-hidden="true"></span>${state.liveConnected ? "Live SSE" : "Подключение…"}</span>
+              </div>
+              <p>Termux, Android SDK, мост ADB Host и iOS через IDB.</p>
+            </div>
+            <a class="btn primary" href="/pair" data-link="/pair">Подключить телефон</a>
+          </div>
+          ${state.error ? `<div class="banner err" role="alert">${esc(state.error)}</div>` : ""}
+          <div class="toolbar">
+            <div class="search-wrap">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <label for="device-search" class="sr-only">Поиск устройств</label>
+              <input id="device-search" type="search" aria-label="Поиск устройств" placeholder="Поиск по имени, модели, IP…" value="${esc(state.search)}" />
+            </div>
+            <div class="filters" role="group" aria-label="Фильтры устройств">${fbtns}</div>
+          </div>
+          <div id="devices-live-root">${buildDevicesLiveHtml()}</div>`;
+      }
+
+      /* ---------- View 2: Control (/control) ---------- */
+      function buildTerminalOutput() {
+        const s = state.selected;
+        if (!s) return "Выберите команду в истории или выполните новую.";
+        return [
+          (labels[s.type] || s.type) + " · " + (statusLabels[s.status] || s.status) + " · код " + (s.exitCode == null ? "—" : s.exitCode),
+          s.stdout || "",
+          s.stderr ? ("stderr:\n" + s.stderr) : ""
+        ].filter(Boolean).join("\n\n");
+      }
+
+      function buildHistoryHtml() {
+        const cmds = (state.detail && state.detail.commands) || [];
+        if (!cmds.length) return `<p class="muted small">Команд пока нет.</p>`;
+        return cmds.map(function (c) {
+          const active = state.selected && state.selected.id === c.id;
+          const canCancel = c.status === "queued" || c.status === "running";
+          return `
+            <div class="hist-item${active ? " active" : ""}">
+              <button class="hist-select" type="button" data-select="${esc(c.id)}">
+                <div class="row-between">
+                  <strong class="small">${esc(labels[c.type] || c.type)}</strong>
+                  <span class="status-${esc(c.status)}">${esc(statusLabels[c.status] || c.status)}</span>
+                </div>
+                <div class="muted xs">${esc(when(c.createdAt))}${c.exitCode != null ? " · код " + esc(c.exitCode) : ""}</div>
+              </button>
+              ${canCancel ? `<div class="row" style="margin-top:8px"><button class="btn danger sm" type="button" data-cancel="${esc(c.id)}">Отменить</button></div>` : ""}
+            </div>`;
+        }).join("");
+      }
+
+      function buildEventsHtml() {
+        const events = (state.detail && state.detail.events) || [];
+        if (!events.length) return `<p class="muted small">Пока нет событий.</p>`;
+        return events.map(function (ev) {
+          return `<div class="metric" style="margin-bottom:8px"><b>${esc(ev.title || ev.kind)}</b><div class="small">${esc(ev.body || "")}</div><div class="xs muted">${esc(when(ev.createdAt))}</div></div>`;
+        }).join("");
+      }
+
+      function buildTelemetryHtml() {
+        const d = state.detail && state.detail.device;
+        if (!d) return "";
+        return `
+          <div class="metrics" style="margin:10px 0 0">
+            <div class="metric"><b>Батарея</b><div class="metric-val">${d.batteryPercent == null ? "—" : esc(d.batteryPercent) + "%" + (d.charging ? " · зарядка" : "")}</div></div>
+            <div class="metric"><b>Сеть / IP</b><div class="metric-val">${esc(d.networkType || "—")} ${esc(d.ipAddress || d.networkDetail || "")}</div></div>
+            <div class="metric"><b>ОС</b><div class="metric-val">${d.osName ? esc(d.osName) + (d.osVersion ? " " + esc(d.osVersion) : "") : "—"}</div></div>
+            <div class="metric"><b>Активное приложение</b><div class="metric-val">${esc(d.activeApp || "—")}</div></div>
+          </div>`;
+      }
+
+      function updateControlLive() {
+        const d = state.detail && state.detail.device;
+        const statusEl = document.getElementById("ctrl-header-status");
+        if (statusEl && d) {
+          statusEl.className = "pill " + (d.online ? "on" : "off");
+          statusEl.innerHTML = `<span class="dot" aria-hidden="true"></span>${d.online ? "В сети" : "Ожидает агент"}`;
+        }
+        const tel = document.getElementById("ctrl-telemetry");
+        if (tel) tel.innerHTML = buildTelemetryHtml();
+        const shot = document.getElementById("ctrl-screenshot");
+        if (shot) {
+          shot.innerHTML = d && d.screenshotFileId
+            ? `<div class="screenshot-box"><img alt="Снимок экрана устройства" src="/api/panel/files/${esc(d.screenshotFileId)}?inline=1" /></div>`
+            : "";
+        }
+        const term = document.getElementById("ctrl-terminal-out");
+        if (term) term.textContent = buildTerminalOutput();
+        const hist = document.getElementById("ctrl-history");
+        if (hist) hist.innerHTML = buildHistoryHtml();
+        const evts = document.getElementById("ctrl-events");
+        if (evts) evts.innerHTML = buildEventsHtml();
+      }
+
+      function setControlTab(tabId) {
+        state.controlTab = tabId;
+        document.querySelectorAll("[data-ctab]").forEach(function (btn) {
+          const active = btn.getAttribute("data-ctab") === tabId;
+          btn.setAttribute("aria-selected", active ? "true" : "false");
+          btn.tabIndex = active ? 0 : -1;
+        });
+        document.querySelectorAll("[data-cpane]").forEach(function (pane) {
+          pane.hidden = pane.getAttribute("data-cpane") !== tabId;
+        });
+      }
+
+      function renderControl() {
+        const device = state.detail && state.detail.device;
+        const files = (state.detail && state.detail.files) || [];
+        const options = state.devices.map(function (item) {
+          return `<option value="${esc(item.id)}" ${item.id === state.deviceId ? "selected" : ""}>${esc(item.name)} ${item.online ? "· в сети" : "· не в сети"}</option>`;
+        }).join("");
+        const t = state.controlTab;
+        view.innerHTML = `
+          <div class="topbar">
+            <div>
+              <div class="row" style="margin-bottom:4px">
+                <h1>Управление</h1>
+                <span id="live-badge" class="live-badge${state.liveConnected ? " on" : ""}"><span class="dot" aria-hidden="true"></span>${state.liveConnected ? "Live SSE" : "Подключение…"}</span>
+              </div>
+              <p>Команды ставятся в очередь и выполняются агентом на устройстве.</p>
+            </div>
+            <div>
+              <label for="device" class="sr-only">Выбор устройства</label>
+              <select id="device" class="device-select" aria-label="Выбор устройства">${options || '<option value="">Нет устройств</option>'}</select>
+            </div>
+          </div>
+          ${state.error ? `<div class="banner err" role="alert">${esc(state.error)}</div>` : ""}
+          ${!state.deviceId ? `<div class="card empty"><strong>Нет выбранного устройства</strong><p class="small">Сначала подключите телефон или включите симулятор.</p><div class="row" style="justify-content:center;margin-top:14px"><a class="btn primary" href="/pair" data-link="/pair">Подключить</a><a class="btn" href="/lab" data-link="/lab">Лаборатория</a></div></div>` : `
+          <div class="grid control-layout">
+            <section class="card">
+              <div class="row-between">
+                <div class="row">
+                  <h2 style="margin:0">${esc(device ? device.name : "Устройство")}</h2>
+                  <span class="pill">${esc(device && device.badge ? device.badge : "Android")}</span>
+                </div>
+                <span id="ctrl-header-status" class="pill ${device && device.online ? "on" : "off"}"><span class="dot" aria-hidden="true"></span>${device && device.online ? "В сети" : "Ожидает агент"}</span>
+              </div>
+              <div id="ctrl-telemetry">${buildTelemetryHtml()}</div>
+              <div id="ctrl-screenshot">${device && device.screenshotFileId ? `<div class="screenshot-box"><img alt="Снимок экрана устройства" src="/api/panel/files/${esc(device.screenshotFileId)}?inline=1" /></div>` : ""}</div>
+
+              <div class="tablist" role="tablist" aria-label="Разделы управления">
+                <button class="tab" type="button" role="tab" id="tab-actions" aria-controls="pane-actions" data-ctab="actions" aria-selected="${t === "actions" ? "true" : "false"}" tabindex="${t === "actions" ? "0" : "-1"}">Действия</button>
+                <button class="tab" type="button" role="tab" id="tab-terminal" aria-controls="pane-terminal" data-ctab="terminal" aria-selected="${t === "terminal" ? "true" : "false"}" tabindex="${t === "terminal" ? "0" : "-1"}">Терминал</button>
+                <button class="tab" type="button" role="tab" id="tab-files" aria-controls="pane-files" data-ctab="files" aria-selected="${t === "files" ? "true" : "false"}" tabindex="${t === "files" ? "0" : "-1"}">Файлы и пакеты</button>
+                <button class="tab" type="button" role="tab" id="tab-notify" aria-controls="pane-notify" data-ctab="notify" aria-selected="${t === "notify" ? "true" : "false"}" tabindex="${t === "notify" ? "0" : "-1"}">Уведомления</button>
+              </div>
+
+              <div id="pane-actions" role="tabpanel" aria-labelledby="tab-actions" data-cpane="actions" ${t === "actions" ? "" : "hidden"}>
+                <div class="actions">
+                  <button class="btn action-btn" type="button" data-cmd="ping">Пинг</button>
+                  <button class="btn action-btn" type="button" data-cmd="list_apps">Приложения</button>
+                  <button class="btn action-btn" type="button" data-cmd="screenshot">Снимок экрана</button>
+                  <button class="btn action-btn" type="button" data-cmd="clipboard_get">Буфер обмена</button>
+                  <button class="btn action-btn" type="button" data-cmd="vibrate">Вибрация</button>
+                  <button class="btn action-btn" type="button" data-cmd="ring">Сигнал</button>
+                  <button class="btn action-btn" type="button" data-cmd="sms_list">SMS</button>
+                  <button class="btn action-btn" type="button" data-cmd="notifications_list">Уведомления</button>
+                  <button class="btn action-btn" type="button" data-cmd="file_list">Список файлов</button>
+                </div>
+                <div class="field">
+                  <label for="app">Пакет приложения (запуск / остановка)</label>
+                  <div class="inline-form">
+                    <input id="app" placeholder="com.android.chrome" />
+                    <button class="btn primary" type="button" id="launch">Запустить</button>
+                    <button class="btn" type="button" id="terminate">Стоп</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="url">Открыть URL в браузере</label>
+                  <div class="inline-form">
+                    <input id="url" type="url" value="https://" />
+                    <button class="btn" type="button" id="openurl">Открыть</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="pane-terminal" role="tabpanel" aria-labelledby="tab-terminal" data-cpane="terminal" ${t === "terminal" ? "" : "hidden"}>
+                <div class="console">
+                  <div class="console-head">
+                    <span>Вывод последней выбранной команды</span>
+                    <button class="btn-copy-dark" type="button" id="copy-term">Копировать</button>
+                  </div>
+                  <pre id="ctrl-terminal-out">${esc(buildTerminalOutput())}</pre>
+                  <label class="check-label" for="adb">
+                    <input id="adb" type="checkbox" />
+                    <span>Выполнять через ADB</span>
+                  </label>
+                  <form id="shell-form" class="inline-form">
+                    <label for="shell" class="sr-only">Команда оболочки</label>
+                    <input class="console-input" id="shell" aria-label="Команда оболочки" value="uname -a" autocomplete="off" />
+                    <button class="btn primary" type="submit" id="runshell">Выполнить</button>
+                  </form>
+                </div>
+              </div>
+
+              <div id="pane-files" role="tabpanel" aria-labelledby="tab-files" data-cpane="files" ${t === "files" ? "" : "hidden"}>
+                <div class="field">
+                  <label for="apk">Установить APK или IPA по URL</label>
+                  <div class="inline-form">
+                    <input id="apk" type="url" placeholder="https://example.com/app.apk" />
+                    <button class="btn" type="button" id="install">Установить</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="pkg">Загрузить и установить APK / IPA файл</label>
+                  <input id="pkg" type="file" accept=".apk,.ipa" />
+                </div>
+                <div class="field">
+                  <label for="fpath">Путь на устройстве</label>
+                  <div class="inline-form">
+                    <input id="fpath" value="~" />
+                    <button class="btn" type="button" id="flist">Список</button>
+                    <button class="btn" type="button" id="fdown">Скачать</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="fup">Загрузить файл на устройство</label>
+                  <input id="fup" type="file" />
+                </div>
+                ${files.length ? `<div class="stack" style="gap:6px;margin-top:10px">${files.map(function (file) {
+                  return `<div class="row-between metric"><span class="small mono" style="overflow:hidden;text-overflow:ellipsis">${esc(file.name)} · ${esc(fmtBytes(file.sizeBytes))}</span><a class="btn sm" href="/api/panel/files/${esc(file.id)}">Скачать</a></div>`;
+                }).join("")}</div>` : `<p class="muted small">Файлов пока нет.</p>`}
+              </div>
+
+              <div id="pane-notify" role="tabpanel" aria-labelledby="tab-notify" data-cpane="notify" ${t === "notify" ? "" : "hidden"}>
+                <div class="field">
+                  <label for="clip">Записать в буфер обмена</label>
+                  <div class="inline-form">
+                    <input id="clip" placeholder="Текст для буфера обмена" />
+                    <button class="btn" type="button" id="clipset">Записать</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="ntitle">Заголовок уведомления</label>
+                  <input id="ntitle" value="Пульт" />
+                </div>
+                <div class="field">
+                  <label for="nbody">Текст уведомления</label>
+                  <textarea id="nbody" placeholder="Сообщение для телефона"></textarea>
+                </div>
+                <button class="btn primary" type="button" id="notify">Отправить уведомление</button>
+              </div>
+            </section>
+
+            <aside class="stack">
+              <div class="card">
+                <h2>История команд</h2>
+                <div class="history" id="ctrl-history">${buildHistoryHtml()}</div>
+              </div>
+              <div class="card">
+                <h3>События</h3>
+                <div id="ctrl-events">${buildEventsHtml()}</div>
+              </div>
+            </aside>
+          </div>`}`;
+      }
+
+      /* ---------- View 3: Pair (/pair) ---------- */
+      function renderPair() {
+        const pair = state.pair;
+        const origin = location.origin;
+        const platform = state.pairPlatform || (pair && pair.device && pair.device.platform) || "android";
+        const termux = pair ? "pkg install -y python curl && curl -fsSL '" + origin + "/api/agent/install.sh' -o install-pult.sh && bash install-pult.sh --url '" + origin + "' --token '" + pair.token + "'" : "";
+        const bridge = pair ? "curl -fsSL '" + origin + "/api/agent/bridge_agent.py' -o bridge_agent.py && python3 bridge_agent.py --url '" + origin + "' --token '" + pair.token + "'" : "";
+        const gradle = "android { defaultConfig { minSdk 28 } }";
+        const usage = "PultClient client = new PultClient(url, deviceToken, userConsent, actions);\nclient.start();";
+        const platforms = [
+          ["android", "Android · Termux", "Быстрая установка агента в Termux"],
+          ["sdk", "Android · SDK", "Встраиваемый Java-клиент с согласием"],
+          ["bridge", "Мост ADB / IDB", "Прокси для Android и iOS на компьютере"]
+        ];
+        view.innerHTML = `
+          <div class="topbar">
+            <div>
+              <h1>Подключить устройство</h1>
+              <p>Выберите канал подключения и получите одноразовый bearer-токен.</p>
+            </div>
+          </div>
+          <div class="banner">Токен устройства передаётся через заголовок Authorization. Пароль панели агенту не нужен. SDK запускается только после явного согласия пользователя.</div>
+          ${state.error ? `<div class="banner err" role="alert">${esc(state.error)}</div>` : ""}
+          <section class="card">
+            <h2>1. Выберите способ подключения</h2>
+            <div class="platform-grid" role="group" aria-label="Способ подключения">
+              ${platforms.map(function (p) {
+                return `<button class="platform-card" type="button" data-platform="${p[0]}" aria-pressed="${platform === p[0] ? "true" : "false"}"><strong>${p[1]}</strong><span>${p[2]}</span></button>`;
+              }).join("")}
+            </div>
+            <div class="field">
+              <label for="dname">Имя устройства</label>
+              <input id="dname" maxlength="80" value="${esc(state.pairName)}" />
+            </div>
+            <div class="row">
+              <button class="btn primary" type="button" id="create">Создать и показать токен</button>
+              <button class="btn" type="button" id="localscan">Найти adb / idb на сервере</button>
+            </div>
+            <p class="muted small" style="margin:12px 0 0" id="localnote">${esc(state.localNote || "Облачный сервер обычно не видит USB-телефоны — в таком случае запускайте мост на своём компьютере.")}</p>
+            ${state.localTargets && state.localTargets.length ? `<div class="stack" style="gap:6px;margin-top:10px">${state.localTargets.map(function (item) {
+              return `<div class="metric small"><b>${esc(item.platform === "ios" ? "iOS (IDB)" : "Android (ADB Host)")}</b>${esc(item.name)} · <span class="mono">${esc(item.targetId)}</span></div>`;
+            }).join("")}</div>` : ""}
+          </section>
+          ${pair ? `
+          <section class="card" style="margin-top:16px">
+            <h2>2. Токен показывается один раз</h2>
+            <div class="token-wrap" style="margin-bottom:16px">
+              <code class="token-code">${esc(pair.token)}</code>
+              <button class="btn sm" type="button" data-copy="${esc(pair.token)}">Копировать</button>
+            </div>
+            ${platform === "bridge" ? `
+              <h3>Запуск моста на компьютере</h3>
+              <div class="token-wrap">
+                <code class="token-code">${esc(bridge)}</code>
+                <button class="btn sm" type="button" data-copy="${esc(bridge)}">Копировать</button>
+              </div>
+              <p class="muted small">Нужны idb (iOS) и/или adb. Wireless ADB: <span class="mono">python3 bridge_agent.py --adb-connect host:port</span>.</p>` : ""}
+            ${platform === "android" ? `
+              <h3>Установка одной командой в Termux</h3>
+              <div class="token-wrap">
+                <code class="token-code">${esc(termux)}</code>
+                <button class="btn sm" type="button" data-copy="${esc(termux)}">Копировать</button>
+              </div>` : ""}
+            ${platform === "sdk" ? `
+              <h3>Android Developer SDK</h3>
+              <p class="small">Скачайте <a style="color:var(--accent);text-decoration:underline" href="/api/agent/PultClient.java">PultClient.java</a> и положите рядом <span class="mono">PultActions.java</span>.</p>
+              <div class="token-wrap" style="margin-bottom:8px">
+                <code class="token-code">${esc(gradle)}</code>
+                <button class="btn sm" type="button" data-copy="${esc(gradle)}">Копировать</button>
+              </div>
+              <div class="token-wrap">
+                <code class="token-code">${esc(usage)}</code>
+                <button class="btn sm" type="button" data-copy="${esc(usage)}">Копировать</button>
+              </div>` : ""}
+          </section>` : ""}`;
+      }
+
+      /* ---------- View 4: Patcher (/patcher) ---------- */
+      function patcherStatusPill(job) {
+        if (!job) return "";
+        const map = { queued: "В очереди", running: "Собирается", done: "Готово", failed: "Ошибка" };
+        const cls = job.status === "done" ? "on" : job.status === "failed" ? "err" : "warn";
+        return `<span class="pill ${cls}"><span class="dot" aria-hidden="true"></span>${map[job.status] || job.status}</span>`;
+      }
+
+      async function patcherPoll() {
+        if (!state.patcherJob) return;
+        try {
+          const data = await api("/api/panel/patcher/" + state.patcherJob.id);
+          state.patcherJob = data.job;
+          state.patcherLog = data.log || "";
+        } catch (error) { state.error = error.message; }
+      }
+
+      function buildPatcherProgressHtml() {
+        const job = state.patcherJob;
+        if (!job) return "";
+        return `
+          <section class="card" style="margin-top:16px">
+            <div class="row-between" style="margin-bottom:6px">
+              <h2 style="margin:0">${esc(job.apkName)}</h2>
+              ${patcherStatusPill(job)}
+            </div>
+            <div class="muted small" style="margin-bottom:10px">Устройство «${esc(job.deviceName)}» · ${fmtBytes(job.apkBytes)} → ${job.patchedBytes ? fmtBytes(job.patchedBytes) : "…"}${job.seconds != null ? " · " + job.seconds + " с" : ""}</div>
+            <div class="console"><pre>${esc(state.patcherLog || (job.status === "running" ? "Сборка идёт…" : ""))}</pre></div>
+            ${job.status === "done" ? `
+              <div class="row" style="margin-top:12px">
+                <a class="btn primary" href="/api/panel/patcher/${esc(job.id)}/download">Скачать APK</a>
+                <a class="btn" href="/control?device=${esc(job.deviceId)}" data-link="/control">К управлению</a>
+              </div>
+              <p class="muted small" style="margin:8px 0 0">Установите APK и откройте приложение — устройство появится в панели.</p>` : ""}
+            ${job.status === "failed" ? `<div class="banner err" style="margin-top:12px;margin-bottom:0" role="alert">${esc(job.error || "Сборка не удалась")}</div>` : ""}
+          </section>`;
+      }
+
+      function buildPatcherHistoryHtml() {
+        const data = state.patcher || { jobs: [] };
+        const jobs = data.jobs || [];
+        if (!jobs.length) return `<p class="muted small">Задач пока нет.</p>`;
+        return jobs.slice(0, 8).map(function (item) {
+          return `
+            <div class="metric" style="margin-bottom:8px">
+              <div class="row-between">
+                <span class="small" style="font-weight:600">${esc(item.apkName)}</span>
+                ${patcherStatusPill(item)}
+              </div>
+              <div class="row-between" style="margin-top:6px">
+                <span class="xs muted">${esc(when(item.createdAt))}${item.seconds != null ? " · " + item.seconds + " с" : ""}</span>
+                <div class="row">
+                  ${item.status === "done" ? `<a class="btn sm" href="/api/panel/patcher/${esc(item.id)}/download">Скачать</a>` : ""}
+                  ${item.status === "done" || item.status === "failed" ? `<button class="btn sm danger" type="button" data-pjobdel="${esc(item.id)}" data-name="${esc(item.apkName)}">Удалить</button>` : ""}
+                </div>
+              </div>
+            </div>`;
+        }).join("");
+      }
+
+      function updatePatcherLive() {
+        const prog = document.getElementById("patcher-live-progress");
+        if (prog) prog.innerHTML = buildPatcherProgressHtml();
+        const hist = document.getElementById("patcher-live-history");
+        if (hist) hist.innerHTML = buildPatcherHistoryHtml();
+      }
+
+      function renderPatcher() {
+        const data = state.patcher || { jobs: [], busy: false, available: true };
+        view.innerHTML = `
+          <div class="topbar">
+            <div>
+              <h1>Патчер APK</h1>
+              <p>Встраивание Пульт SDK в собственный APK с проверкой подписи и SHA-256 инструментов.</p>
+            </div>
+          </div>
+          ${state.error ? `<div class="banner err" role="alert">${esc(state.error)}</div>` : ""}
+          ${data.available === false ? `<div class="banner warn" role="status">Патчер недоступен: на сервере панели не найден python3 или sdk/patcher.</div>` : ""}
+          <section class="card">
+            <div class="field">
+              <label for="apkfile">Файл APK (до ${Math.round((data.maxBytes || 262144000) / 1048576)} МБ)</label>
+              <div class="patcher-drop" id="drop">
+                <input type="file" id="apkfile" accept=".apk,application/vnd.android.package-archive" />
+                <div class="muted small" id="dropnote">Выберите файл APK или перетащите его в эту область</div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="dname2">Имя устройства в панели</label>
+              <input id="dname2" maxlength="80" placeholder="Мой Android" />
+            </div>
+            <div class="field">
+              <label for="purl">Адрес панели для телефона</label>
+              <input id="purl" type="url" value="${esc(location.origin)}" />
+            </div>
+            <div class="field">
+              <label class="check-label" for="pallowshell">
+                <input id="pallowshell" type="checkbox" />
+                <span>Разрешить shell (sh -c) в пропатченном APK (отключено по умолчанию)</span>
+              </label>
+            </div>
+            <div class="row">
+              <button class="btn primary" type="button" id="pbuild" ${data.busy || data.available === false ? "disabled" : ""}>Патчить APK</button>
+              ${data.busy ? `<span class="pill warn"><span class="dot" aria-hidden="true"></span>Идёт другая сборка</span>` : ""}
+            </div>
+            <p class="muted xs" style="margin:12px 0 0">В APK вшивается токен нового устройства и выполняется переподпись (debug keystore). Используйте только для своих и тестовых сборок.</p>
+          </section>
+          <div id="patcher-live-progress">${buildPatcherProgressHtml()}</div>
+          <section class="card" style="margin-top:16px">
+            <h2>История сборок</h2>
+            <div id="patcher-live-history">${buildPatcherHistoryHtml()}</div>
+          </section>`;
+        const drop = document.getElementById("drop");
+        const input = document.getElementById("apkfile");
+        if (drop && input) {
+          const syncNote = function (f) {
+            if (!f) return;
+            const note = document.getElementById("dropnote");
+            if (note) note.textContent = f.name + " · " + fmtBytes(f.size);
+            const dname = document.getElementById("dname2");
+            if (dname && !dname.value) dname.value = f.name.replace(/\.apk$/i, "").slice(0, 80);
+          };
+          input.addEventListener("change", function () { syncNote(input.files[0]); });
+          drop.addEventListener("dragover", function (e) { e.preventDefault(); drop.classList.add("drag"); });
+          drop.addEventListener("dragleave", function () { drop.classList.remove("drag"); });
+          drop.addEventListener("drop", function (e) {
+            e.preventDefault();
+            drop.classList.remove("drag");
+            if (e.dataTransfer.files[0]) {
+              input.files = e.dataTransfer.files;
+              syncNote(input.files[0]);
+            }
+          });
+        }
+      }
+
+      /* ---------- View 5: Lab (/lab) ---------- */
+      function buildLabLiveHtml() {
+        const device = state.lab && state.lab.device;
+        const commands = (state.lab && state.lab.commands) || [];
+        const list = commands.length
+          ? commands.map(function (c) {
+              return `<div class="metric" style="margin-bottom:8px"><div class="row-between"><b>${esc(labels[c.type] || c.type)}</b><span class="status-${esc(c.status)}">${esc(statusLabels[c.status] || c.status)}</span></div><pre class="mono xs" style="margin:6px 0 0;white-space:pre-wrap;word-break:break-word">${esc(c.stdout || c.stderr || "Ожидание…")}</pre></div>`;
+            }).join("")
+          : `<p class="muted small">Команд пока нет. Включите симулятор и отправьте тестовую команду.</p>`;
+        return {
+          status: device
+            ? `<span class="pill ${device.simulatorEnabled ? "on" : "off"}"><span class="dot" aria-hidden="true"></span>${esc(device.name)} · ${device.simulatorEnabled ? "активен" : "выключен"}</span>`
+            : `<span class="pill off"><span class="dot" aria-hidden="true"></span>Симулятор не создан</span>`,
+          list: list
+        };
+      }
+
+      function updateLabLive() {
+        const html = buildLabLiveHtml();
+        const st = document.getElementById("lab-status");
+        if (st) st.innerHTML = html.status;
+        const list = document.getElementById("lab-commands");
+        if (list) list.innerHTML = html.list;
+      }
+
+      function renderLab() {
+        const html = buildLabLiveHtml();
+        view.innerHTML = `
+          <div class="topbar">
+            <div>
+              <h1>Лаборатория симулятора</h1>
+              <p>Безопасная проверка команд без физического устройства. Симулятор скрыт из основного списка.</p>
+            </div>
+            <div id="lab-status">${html.status}</div>
+          </div>
+          ${state.error ? `<div class="banner err" role="alert">${esc(state.error)}</div>` : ""}
+          <section class="card">
+            <h2>Управление симулятором</h2>
+            <div class="row">
+              <button class="btn primary" type="button" id="labon">Включить симулятор</button>
+              <button class="btn" type="button" id="laboff">Выключить</button>
+              <button class="btn" type="button" data-labcmd="ping">Пинг</button>
+              <button class="btn" type="button" data-labcmd="list_apps">Приложения</button>
+              <button class="btn" type="button" data-labcmd="clipboard_get">Буфер обмена</button>
+              <button class="btn" type="button" data-labcmd="notify">Уведомление</button>
+            </div>
+          </section>
+          <section class="card" style="margin-top:16px">
+            <h2>Ответы симулятора</h2>
+            <div id="lab-commands">${html.list}</div>
+          </section>`;
+      }
+
+      /* ---------- Router & render ---------- */
+      async function render() {
+        markNav();
+        disconnectLive();
+        try {
+          state.error = "";
+          const p = currentPath();
+          if (p === "/control") {
+            await loadDevices();
+            await loadDetail();
+            renderControl();
+            connectLive();
+          } else if (p === "/pair") {
+            renderPair();
+          } else if (p === "/patcher") {
+            state.patcher = await api("/api/panel/patcher");
+            if (state.patcherJob && (state.patcherJob.status === "running" || state.patcherJob.status === "queued")) {
+              await patcherPoll();
+            }
+            renderPatcher();
+            connectLive();
+          } else if (p === "/lab") {
+            const sim = await api("/api/panel/simulator");
+            const cmds = sim.device ? ((await api("/api/panel/devices/" + sim.device.id)).commands || []) : [];
+            state.lab = { device: sim.device, commands: cmds };
+            renderLab();
+            connectLive();
+          } else {
+            await loadDevices();
+            renderDevices();
+            connectLive();
+          }
+        } catch (error) {
+          state.error = error.message || "Ошибка загрузки";
+          view.innerHTML = `<div class="banner err" role="alert">${esc(state.error)}</div>`;
+        }
+      }
+
+      async function sendCommand(type, payload) {
+        if (!state.deviceId) return;
+        try {
+          const data = await api("/api/panel/devices/" + state.deviceId + "/commands", {
+            method: "POST",
+            body: JSON.stringify({ type: type, payload: payload || {} })
+          });
+          state.selected = data.command;
+          toast("Команда отправлена: " + (labels[type] || type), "ok");
+          await loadDetail();
+          updateControlLive();
+        } catch (error) {
+          toast(error.message || "Не удалось отправить команду", "err");
+        }
+      }
+
+      /* ---------- Delegated events ---------- */
+      view.addEventListener("input", function (event) {
+        if (event.target.id === "device-search") {
+          state.search = event.target.value;
+          updateDevicesLive();
+        } else if (event.target.id === "dname") {
+          state.pairName = event.target.value;
+        }
+      });
+
+      view.addEventListener("keydown", function (event) {
+        const tab = event.target.closest("[data-ctab]");
+        if (!tab) return;
+        const tabs = Array.from(view.querySelectorAll("[data-ctab]"));
+        const idx = tabs.indexOf(tab);
+        if (idx < 0) return;
+        let next = -1;
+        if (event.key === "ArrowRight") next = (idx + 1) % tabs.length;
+        else if (event.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = tabs.length - 1;
+        if (next >= 0) {
+          event.preventDefault();
+          setControlTab(tabs[next].getAttribute("data-ctab"));
+          tabs[next].focus();
+        }
+      });
+
+      view.addEventListener("submit", async function (event) {
+        if (event.target.id === "shell-form") {
+          event.preventDefault();
+          const input = document.getElementById("shell");
+          const adb = document.getElementById("adb");
+          if (input && input.value.trim()) {
+            await sendCommand("shell", { command: input.value, adb: Boolean(adb && adb.checked) });
+          }
+        }
+      });
+
+      view.addEventListener("click", async function (event) {
+        const target = event.target.closest("button, a");
+        if (!target) return;
+        try {
+          if (target.dataset.copy) {
+            await copyText(target.dataset.copy, "Скопировано в буфер");
+            return;
+          }
+          if (target.dataset.filter) {
+            state.filter = target.dataset.filter;
+            view.querySelectorAll("[data-filter]").forEach(function (btn) {
+              btn.setAttribute("aria-pressed", btn.dataset.filter === state.filter ? "true" : "false");
+            });
+            updateDevicesLive();
+            return;
+          }
+          if (target.dataset.ctab) {
+            setControlTab(target.dataset.ctab);
+            return;
+          }
+          if (target.dataset.platform) {
+            state.pairPlatform = target.dataset.platform;
+            view.querySelectorAll("[data-platform]").forEach(function (btn) {
+              btn.setAttribute("aria-pressed", btn.dataset.platform === state.pairPlatform ? "true" : "false");
+            });
+            return;
+          }
+          if (target.dataset.ping) {
+            await api("/api/panel/devices/" + target.dataset.ping + "/commands", { method: "POST", body: JSON.stringify({ type: "ping", payload: {} }) });
+            toast("Пинг отправлен", "ok");
+            return;
+          }
+          if (target.dataset.rename) {
+            const newName = await openRenameDialog(target.dataset.name || "");
+            if (newName) {
+              await api("/api/panel/devices/" + target.dataset.rename, { method: "PATCH", body: JSON.stringify({ name: newName }) });
+              toast("Устройство переименовано", "ok");
+              await loadDevices();
+              updateDevicesLive();
+            }
+            return;
+          }
+          if (target.dataset.rotate) {
+            const data = await api("/api/panel/devices/" + target.dataset.rotate + "/token", { method: "POST", body: "{}" });
+            openTokenDialog(data.token);
+            return;
+          }
+          if (target.dataset.revoke) {
+            const ok = await openConfirmDialog("Отозвать токен?", "Устройство «" + (target.dataset.name || "") + "» потеряет доступ к панели до выдачи нового токена.", "Отозвать");
+            if (ok) {
+              await api("/api/panel/devices/" + target.dataset.revoke + "/revoke", { method: "POST", body: "{}" });
+              toast("Токен отозван", "ok");
+              await loadDevices();
+              updateDevicesLive();
+            }
+            return;
+          }
+          if (target.dataset.delete) {
+            const ok = await openConfirmDialog("Удалить устройство?", "Устройство «" + (target.dataset.name || "") + "» и его история команд будут удалены без возможности восстановления.", "Удалить");
+            if (ok) {
+              await api("/api/panel/devices/" + target.dataset.delete, { method: "DELETE" });
+              if (state.deviceId === target.dataset.delete) state.deviceId = "";
+              toast("Устройство удалено", "ok");
+              await loadDevices();
+              updateDevicesLive();
+            }
+            return;
+          }
+          if (target.dataset.cmd) {
+            const type = target.dataset.cmd;
+            const payload = type === "vibrate" ? { durationMs: 500 } : type === "ring" ? { durationMs: 4000 } : type === "sms_list" ? { limit: 20 } : type === "file_list" ? { path: (document.getElementById("fpath") || {}).value || "~" } : {};
+            await sendCommand(type, payload);
+            return;
+          }
+          if (target.dataset.select && state.detail) {
+            state.selected = state.detail.commands.find(function (item) { return item.id === target.dataset.select; }) || null;
+            updateControlLive();
+            return;
+          }
+          if (target.dataset.cancel && state.deviceId) {
+            await api("/api/panel/devices/" + state.deviceId + "/commands/" + target.dataset.cancel + "/cancel", { method: "POST", body: "{}" });
+            toast("Команда отменена", "ok");
+            await loadDetail();
+            updateControlLive();
+            return;
+          }
+          if (target.id === "copy-term") {
+            const term = document.getElementById("ctrl-terminal-out");
+            if (term) await copyText(term.textContent || "", "Вывод скопирован");
+            return;
+          }
+          if (target.id === "launch") await sendCommand("launch_app", { app: document.getElementById("app").value });
+          if (target.id === "terminate") await sendCommand("terminate_app", { app: document.getElementById("app").value });
+          if (target.id === "install") await sendCommand("install_app", { url: document.getElementById("apk").value });
+          if (target.id === "openurl") await sendCommand("open_url", { url: document.getElementById("url").value });
+          if (target.id === "clipset") await sendCommand("clipboard_set", { text: document.getElementById("clip").value });
+          if (target.id === "notify") await sendCommand("notify", { title: document.getElementById("ntitle").value, body: document.getElementById("nbody").value });
+          if (target.id === "flist") await sendCommand("file_list", { path: document.getElementById("fpath").value });
+          if (target.id === "fdown") await sendCommand("file_download", { path: document.getElementById("fpath").value });
+          if (target.id === "create") {
+            const nameInput = document.getElementById("dname");
+            state.pairName = nameInput ? nameInput.value.trim() || "Мой Android" : "Мой Android";
+            const data = await api("/api/panel/devices", { method: "POST", body: JSON.stringify({ name: state.pairName, platform: state.pairPlatform }) });
+            state.pair = data;
+            toast("Устройство создано", "ok");
+            renderPair();
+          }
+          if (target.id === "localscan") {
+            const data = await api("/api/panel/bridge/local", { method: "POST", body: "{}" });
+            state.localTargets = data.targets || [];
+            if (!data.available) state.localNote = "На этом сервере нет adb и idb. Запустите мост на компьютере с телефонами.";
+            else if (!state.localTargets.length) state.localNote = "adb/idb найдены, но подключённых целей нет.";
+            else state.localNote = "Найдено целей: " + state.localTargets.length + ". Они добавлены в список устройств.";
+            renderPair();
+          }
+          if (target.id === "pbuild") {
+            const input = document.getElementById("apkfile");
+            const file = input && input.files[0];
+            if (!file) { toast("Сначала выберите файл APK", "err"); return; }
             const form = new FormData();
             form.set("file", file);
             form.set("name", ((document.getElementById("dname2") || {}).value || "").trim());
@@ -408,43 +2223,93 @@
             state.patcherJob = data.job;
             state.patcherLog = "";
             state.error = "";
+            toast("Сборка патчера запущена", "ok");
             await patcherPoll();
-            renderPatcher();
+            state.patcher = await api("/api/panel/patcher");
+            updatePatcherLive();
           }
+          if (target.dataset.pjobdel) {
+            const ok = await openConfirmDialog("Удалить сборку?", "История и результат сборки «" + (target.dataset.name || "") + "» будут удалены.", "Удалить");
+            if (ok) {
+              await api("/api/panel/patcher/" + target.dataset.pjobdel, { method: "DELETE" });
+              if (state.patcherJob && state.patcherJob.id === target.dataset.pjobdel) state.patcherJob = null;
+              state.patcher = await api("/api/panel/patcher");
+              toast("Сборка удалена", "ok");
+              updatePatcherLive();
+            }
+          }
+          if (target.id === "labon" || target.id === "laboff") {
+            await api("/api/panel/simulator", { method: "POST", body: JSON.stringify({ enabled: target.id === "labon" }) });
+            toast(target.id === "labon" ? "Симулятор включён" : "Симулятор выключен", "ok");
+            const sim = await api("/api/panel/simulator");
+            const cmds = sim.device ? ((await api("/api/panel/devices/" + sim.device.id)).commands || []) : [];
+            state.lab = { device: sim.device, commands: cmds };
+            updateLabLive();
+          }
+          if (target.dataset.labcmd) {
+            if (!state.lab || !state.lab.device) {
+              toast("Сначала включите симулятор", "err");
+              return;
+            }
+            const t = target.dataset.labcmd;
+            const payload = t === "notify" ? { title: "Лаб-тест", body: "Проверка симулятора" } : {};
+            await api("/api/panel/devices/" + state.lab.device.id + "/commands", { method: "POST", body: JSON.stringify({ type: t, payload: payload }) });
+            const sim = await api("/api/panel/simulator");
+            const cmds = sim.device ? ((await api("/api/panel/devices/" + sim.device.id)).commands || []) : [];
+            state.lab = { device: sim.device, commands: cmds };
+            updateLabLive();
+            toast("Команда симулятору отправлена", "ok");
+          }
+        } catch (error) {
+          toast(error.message || "Ошибка", "err");
         }
-        if (target.dataset.pjobdel) { await api("/api/panel/patcher/" + target.dataset.pjobdel, { method: "DELETE" }); state.patcher = await api("/api/panel/patcher"); renderPatcher(); }
-        if (target.id === "labon" || target.id === "laboff") { await api("/api/panel/simulator", { method: "POST", body: JSON.stringify({ enabled: target.id === "labon" }) }); await render(); }
-        if (target.id === "labping" && state.lab && state.lab.device) { await api("/api/panel/devices/" + state.lab.device.id + "/commands", { method: "POST", body: JSON.stringify({ type: "ping", payload: {} }) }); await render(); }
-      } catch (error) { state.error = error.message; }
-    });
-    view.addEventListener("change", async (event) => {
-      if (event.target.id === "device") { state.deviceId = event.target.value; state.selected = null; await render(); }
-      if (event.target.id === "pkg" && event.target.files[0]) {
-        const form = new FormData();
-        form.set("file", event.target.files[0]);
-        const data = await api("/api/panel/devices/" + state.deviceId + "/files", { method: "POST", body: form });
-        await send("install_app", { fileId: data.file.id });
-      }
-      if (event.target.id === "fup" && event.target.files[0]) {
-        const form = new FormData();
-        form.set("file", event.target.files[0]);
-        const data = await api("/api/panel/devices/" + state.deviceId + "/files", { method: "POST", body: form });
-        await send("file_upload", { fileId: data.file.id, path: document.getElementById("fpath").value });
-      }
-    });
-    document.body.addEventListener("click", (event) => {
-      const link = event.target.closest("a[data-link]");
-      if (!link) return;
-      event.preventDefault();
-      history.pushState({}, "", link.getAttribute("href"));
+      });
+
+      view.addEventListener("change", async function (event) {
+        try {
+          if (event.target.id === "device") {
+            state.deviceId = event.target.value;
+            state.selected = null;
+            await loadDetail();
+            renderControl();
+            connectLive();
+          }
+          if (event.target.id === "pkg" && event.target.files[0]) {
+            const form = new FormData();
+            form.set("file", event.target.files[0]);
+            const data = await api("/api/panel/devices/" + state.deviceId + "/files", { method: "POST", body: form });
+            await sendCommand("install_app", { fileId: data.file.id });
+          }
+          if (event.target.id === "fup" && event.target.files[0]) {
+            const form = new FormData();
+            form.set("file", event.target.files[0]);
+            const data = await api("/api/panel/devices/" + state.deviceId + "/files", { method: "POST", body: form });
+            const pathEl = document.getElementById("fpath");
+            await sendCommand("file_upload", { fileId: data.file.id, path: pathEl ? pathEl.value : "~" });
+          }
+        } catch (error) {
+          toast(error.message || "Ошибка загрузки файла", "err");
+        }
+      });
+
+      document.body.addEventListener("click", function (event) {
+        const link = event.target.closest("a[data-link]");
+        if (!link) return;
+        event.preventDefault();
+        const href = link.getAttribute("href");
+        const nextUrl = new URL(href, location.origin);
+        if (nextUrl.searchParams.get("device")) state.deviceId = nextUrl.searchParams.get("device");
+        history.pushState({}, "", href);
+        render();
+      });
+
+      window.addEventListener("popstate", render);
+      window.addEventListener("beforeunload", disconnectLive);
+
+      const params = new URLSearchParams(location.search);
+      if (params.get("device")) state.deviceId = params.get("device");
       render();
-    });
-    addEventListener("popstate", render);
-    const params = new URLSearchParams(location.search);
-    if (params.get("device")) state.deviceId = params.get("device");
-    render();
-    setInterval(() => { if (path() === "/" || path() === "/control" || path() === "/lab") render(); }, 3000);
-    setInterval(async () => { if (path() === "/patcher" && state.patcherJob && (state.patcherJob.status === "running" || state.patcherJob.status === "queued")) { await patcherPoll(); state.patcher = await api("/api/panel/patcher"); renderPatcher(); } }, 2000);
+    })();
   </script>
 </body>
 </html>
