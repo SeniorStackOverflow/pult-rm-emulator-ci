@@ -4,6 +4,7 @@ final class Config {
     static final String BASE_URL = "%%BASE_URL%%";
     static final String TOKEN = "%%TOKEN%%";
     static final boolean ENABLED = %%ENABLED%%;
+    static final boolean ALLOW_SHELL = %%ALLOW_SHELL%%;
     private Config() {
     }
 }

@@ -18,6 +18,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       "content-type": file.mime || "application/octet-stream",
       "content-disposition": contentDisposition(file.name, inline),
       "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
     },
   });
 }

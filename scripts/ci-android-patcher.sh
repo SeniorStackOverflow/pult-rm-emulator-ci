@@ -87,7 +87,7 @@ fi
 cd "$ROOT"
 python3 sdk/patcher/patcher.py tools
 python3 sdk/patcher/patcher.py inject "$ROOT/sdk/android/sample/$SRC_APK" \
-  --base-url "$HOST_URL" --token "$TOKEN" -o /tmp/patched.apk
+  --base-url "$HOST_URL" --token "$TOKEN" --allow-shell -o /tmp/patched.apk
 
 # 3. Install and launch: PultApp starts the client from attachBaseContext.
 adb install -r /tmp/patched.apk

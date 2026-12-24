@@ -22,6 +22,7 @@
 
 import argparse
 import glob as globmod
+import hashlib
 import json
 import os
 import re
@@ -33,9 +34,39 @@ import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.environ.get("APK_TOOLS") or os.path.join(HERE, "tools")
-JAVA = os.environ.get("JAVA_BIN") or shutil.which("java") or "/opt/data/glovo/jdk/bin/java"
-KEYTOOL = os.environ.get("KEYTOOL_BIN") or shutil.which("keytool") or os.path.join(os.path.dirname(JAVA), "keytool")
-JAVAC = os.environ.get("JAVAC_BIN") or shutil.which("javac") or os.path.join(os.path.dirname(JAVA), "javac")
+
+
+def _find_jdk_tool(env_var, name):
+    explicit = os.environ.get(env_var)
+    if explicit:
+        return explicit
+    found = shutil.which(name)
+    if found:
+        return found
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        candidate = os.path.join(java_home, "bin", name)
+        if os.name == "nt" and not candidate.lower().endswith(".exe") and os.path.isfile(candidate + ".exe"):
+            return candidate + ".exe"
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _require_jdk_tool(path, env_var, name):
+    if path and os.path.isfile(path):
+        return path
+    found = _find_jdk_tool(env_var, name)
+    if found:
+        return found
+    raise SystemExit(
+        f"не найден {name}: установите JDK 11+, добавьте в PATH, задайте JAVA_HOME или {env_var}"
+    )
+
+
+JAVA = _find_jdk_tool("JAVA_BIN", "java")
+KEYTOOL = _find_jdk_tool("KEYTOOL_BIN", "keytool")
+JAVAC = _find_jdk_tool("JAVAC_BIN", "javac")
 APKTOOL = os.path.join(TOOLS, "apktool.jar")
 R8 = os.path.join(TOOLS, "r8.jar")
 SIGNER = os.path.join(TOOLS, "uber-apk-signer.jar")
@@ -57,14 +88,45 @@ TOOL_URLS = {
     "uber-apk-signer.jar": "https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar",
 }
 
+TOOL_SHA256 = {
+    "apktool.jar": "7956eb04194300ce0d0a84ad18771eebc94b89fb8d1ddcce8ea4c056818646f4",
+    "r8.jar": "4733945987ee0a840fafc34080b135259e01678412e07212b23f706334290294",
+    "uber-apk-signer.jar": "e1299fd6fcf4da527dd53735b56127e8ea922a321128123b9c32d619bba1d835",
+}
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _verify_tool(name, path):
+    expected = TOOL_SHA256.get(name)
+    if not expected:
+        return True
+    if not os.path.isfile(path):
+        return False
+    return _sha256_file(path).lower() == expected.lower()
+
 
 def check_tools(auto_download=True):
-    missing = [os.path.basename(p) for p in (APKTOOL, R8, SIGNER) if not os.path.isfile(p)]
-    if not missing:
+    _require_jdk_tool(JAVA, "JAVA_BIN", "java")
+    _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
+    _require_jdk_tool(KEYTOOL, "KEYTOOL_BIN", "keytool")
+    bad = []
+    for name, path in (("apktool.jar", APKTOOL), ("r8.jar", R8), ("uber-apk-signer.jar", SIGNER)):
+        if not os.path.isfile(path):
+            bad.append((name, "missing"))
+        elif not _verify_tool(name, path):
+            bad.append((name, "sha256 mismatch"))
+    if not bad:
         return
     if not auto_download:
-        raise SystemExit(f"нет инструментов в {TOOLS}: {missing} — запустите `patcher.py tools`")
-    print(f"* докачиваю инструменты в {TOOLS}: {missing}")
+        raise SystemExit(f"проблема с инструментами в {TOOLS}: {bad} — запустите `patcher.py tools`")
+    print(f"* обновляю инструменты в {TOOLS}: {bad}")
     cmd_tools()
 
 
@@ -73,11 +135,27 @@ def cmd_tools(_args=None):
     import urllib.request
     for name, url in TOOL_URLS.items():
         dest = os.path.join(TOOLS, name)
-        if os.path.isfile(dest):
-            print(f"  уже есть {name}")
+        if os.path.isfile(dest) and _verify_tool(name, dest):
+            print(f"  уже есть {name} (sha256 ok)")
             continue
+        if os.path.isfile(dest):
+            print(f"  перекачиваю {name} (sha256 не совпал)")
         print(f"  качаю {name} <- {url}")
-        urllib.request.urlretrieve(url, dest)
+        tmp_dest = dest + ".tmp"
+        try:
+            urllib.request.urlretrieve(url, tmp_dest)
+            actual = _sha256_file(tmp_dest)
+            expected = TOOL_SHA256[name]
+            if actual.lower() != expected.lower():
+                raise RuntimeError(
+                    f"SHA-256 mismatch for {name}: expected {expected}, got {actual}"
+                )
+            os.replace(tmp_dest, dest)
+            print(f"  проверен {name} (sha256 ok)")
+        except Exception:
+            if os.path.exists(tmp_dest):
+                os.remove(tmp_dest)
+            raise
     print("инструменты готовы")
 
 
@@ -87,17 +165,39 @@ def sh(cmd, **kw):
 
 
 def apktool(*args, cwd=None):
-    sh([JAVA, JAVA_OPTS, "-jar", APKTOOL, *args], cwd=cwd)
+    java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
+    sh([java, JAVA_OPTS, "-jar", APKTOOL, *args], cwd=cwd)
 
 
 # ------------------------------------------------------------------ правила
 
+def _safe_subpath(root, rel):
+    if not isinstance(rel, str) or not rel or "\0" in rel:
+        raise ValueError(f"некорректный путь в правилах: {rel!r}")
+    if os.path.isabs(rel) or rel.startswith(("/", "\\")):
+        raise ValueError(f"абсолютный путь в правилах запрещён: {rel!r}")
+    if re.match(r"^[a-zA-Z]:", rel):
+        raise ValueError(f"абсолютный путь в правилах запрещён: {rel!r}")
+    root_real = os.path.realpath(root)
+    candidate = os.path.realpath(os.path.join(root_real, rel))
+    if os.path.commonpath([root_real, candidate]) != root_real or candidate == root_real:
+        raise ValueError(f"путь выходит за пределы decoded-каталога: {rel!r}")
+    return candidate
+
+
 def _iter_files(root, pattern):
     if not os.path.isdir(root):
         return
-    for path in globmod.iglob(os.path.join(root, pattern), recursive=True):
+    if not isinstance(pattern, str) or not pattern or os.path.isabs(pattern):
+        raise ValueError(f"некорректный file_glob: {pattern!r}")
+    if ".." in pattern.replace("\\", "/").split("/"):
+        raise ValueError(f"file_glob выходит за пределы каталога: {pattern!r}")
+    root_real = os.path.realpath(root)
+    for path in globmod.iglob(os.path.join(root_real, pattern), recursive=True):
         if os.path.isfile(path):
-            yield path
+            resolved = os.path.realpath(path)
+            if os.path.commonpath([root_real, resolved]) == root_real:
+                yield resolved
 
 
 def apply_text_rules(decoded, rules, section, subdir, default_pattern):
@@ -133,20 +233,20 @@ def apply_text_rules(decoded, rules, section, subdir, default_pattern):
 
 def apply_file_rules(decoded, rules):
     for r in rules.get("file_replace", []):
-        target = os.path.join(decoded, r["path"])
+        target = _safe_subpath(decoded, r["path"])
         if not os.path.isfile(target):
             raise FileNotFoundError(f"file_replace: нет {r['path']}")
         shutil.copyfile(r["with"], target)
         print(f"  [file_replace] {r['path']}")
     for p in rules.get("file_delete", []):
-        target = os.path.join(decoded, p)
+        target = _safe_subpath(decoded, p)
         if os.path.isfile(target):
             os.remove(target)
             print(f"  [file_delete] {p}")
         else:
             print(f"  [file_delete] {p} — не найден (пропуск)")
     for r in rules.get("file_add", []):
-        target = os.path.join(decoded, r["path"])
+        target = _safe_subpath(decoded, r["path"])
         os.makedirs(os.path.dirname(target), exist_ok=True)
         if "with" in r:
             shutil.copyfile(r["with"], target)
@@ -174,7 +274,9 @@ def load_rules(path):
 
 # ------------------------------------------------------------------ SDK -> smali
 
-def build_sdk_smali(workdir, base_url, token, enabled, min_api):
+def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=False):
+    java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
+    javac = _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
     src = os.path.join(workdir, "sdk-src")
     classes = os.path.join(workdir, "sdk-classes")
     dexdir = os.path.join(workdir, "sdk-dex")
@@ -198,18 +300,19 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api):
         tpl = f.read()
     cfg = (tpl.replace("%%BASE_URL%%", base_url.replace("\\", "\\\\").replace('"', '\\"'))
               .replace("%%TOKEN%%", token.replace("\\", "\\\\").replace('"', '\\"'))
-              .replace("%%ENABLED%%", "true" if enabled else "false"))
+              .replace("%%ENABLED%%", "true" if enabled else "false")
+              .replace("%%ALLOW_SHELL%%", "true" if allow_shell else "false"))
     with open(os.path.join(src, PULT_PKG_DIR, "Config.java"), "w", encoding="utf-8") as f:
         f.write(cfg)
 
     java_files = globmod.glob(os.path.join(src, PULT_PKG_DIR, "*.java"))
-    print(f"* компилирую SDK (javac, {len(java_files)} файлов, target 8)")
-    sh([JAVAC, "--release", "8", "-encoding", "UTF-8", "-d", classes, *java_files])
+    print(f"* компилирую SDK (javac, {len(java_files)} файлов, target 8, allow_shell={allow_shell})")
+    sh([javac, "--release", "8", "-encoding", "UTF-8", "-d", classes, *java_files])
 
     print(f"* dex (d8, min-api {min_api})")
     class_files = globmod.glob(os.path.join(classes, "**", "*.class"), recursive=True)
     os.makedirs(dexdir, exist_ok=True)
-    sh([JAVA, JAVA_OPTS, "-cp", R8, "com.android.tools.r8.D8",
+    sh([java, JAVA_OPTS, "-cp", R8, "com.android.tools.r8.D8",
         "--release", "--min-api", str(min_api), "--output", dexdir, *class_files])
     dex = os.path.join(dexdir, "classes.dex")
     if not os.path.isfile(dex):
@@ -217,7 +320,7 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api):
 
     print("* dex -> smali (baksmali, драйвер к apktool.jar)")
     driver_cls = ensure_baksmali_driver()
-    sh([JAVA, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
+    sh([java, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
         "BaksmaliDriver", dex, smali])
     return smali
 
@@ -229,7 +332,8 @@ def ensure_baksmali_driver():
     if os.path.isfile(os.path.join(drv_out, "BaksmaliDriver.class")):
         return drv_out
     os.makedirs(drv_out, exist_ok=True)
-    sh([JAVAC, "-cp", APKTOOL, "-d", drv_out, drv_src])
+    javac = _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
+    sh([javac, "-cp", APKTOOL, "-d", drv_out, drv_src])
     return drv_out
 
 
@@ -333,7 +437,8 @@ def ensure_keystore():
     if os.path.exists(KEYSTORE):
         return
     print(f"* создаю debug-keystore {KEYSTORE}")
-    sh([KEYTOOL, "-keystore", KEYSTORE, "-genkeypair", "-storepass", "android",
+    keytool = _require_jdk_tool(KEYTOOL, "KEYTOOL_BIN", "keytool")
+    sh([keytool, "-keystore", KEYSTORE, "-genkeypair", "-storepass", "android",
         "-keypass", "android", "-alias", "androiddebugkey",
         "-dname", "CN=Android Debug,O=Android,C=US",
         "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000"])
@@ -345,7 +450,8 @@ def sign(unsigned_dir, out_apk):
         raise RuntimeError(f"нет {unsigned}")
     ensure_keystore()
     print("* zipalign + подпись (uber-apk-signer)")
-    sh([JAVA, JAVA_OPTS, "-jar", SIGNER, "-a", unsigned,
+    java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
+    sh([java, JAVA_OPTS, "-jar", SIGNER, "-a", unsigned,
         "--ks", KEYSTORE, "--ksAlias", "androiddebugkey",
         "--ksPass", "android", "--ksKeyPass", "android",
         "--allowResign", "-o", unsigned_dir])
@@ -421,9 +527,10 @@ def build_apk(decoded, out_apk, max_fixes=4):
     падает с 'attribute X not found' / 'is incompatible with attribute X'.
     Добавляем/корректируем attr и пересобираем."""
     formats = {}
+    java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
     for attempt in range(max_fixes + 1):
         proc = subprocess.run(
-            [JAVA, JAVA_OPTS, "-jar", APKTOOL, "b", decoded, "-o", out_apk],
+            [java, JAVA_OPTS, "-jar", APKTOOL, "b", decoded, "-o", out_apk],
             capture_output=True, text=True)
         if proc.returncode == 0:
             return
@@ -488,7 +595,7 @@ def cmd_inject(args):
     if args.rules:
         apply_rules(decoded, load_rules(args.rules))
 
-    smali = build_sdk_smali(tmp, args.base_url, args.token, True, min_sdk)
+    smali = build_sdk_smali(tmp, args.base_url, args.token, True, min_sdk, allow_shell=args.allow_shell)
     sdk_dir = choose_smali_dir(decoded, min_sdk)
     target = os.path.join(decoded, sdk_dir, PULT_PKG_DIR)
     os.makedirs(target, exist_ok=True)
@@ -534,6 +641,7 @@ def main():
     i.add_argument("--token", required=True, help="bearer-токен устройства")
     i.add_argument("-o", "--output", required=True)
     i.add_argument("-r", "--rules", help="JSON с дополнительными правилами-заменами")
+    i.add_argument("--allow-shell", action="store_true", help="разрешить команду shell (sh -c) в пропатченном APK")
     i.add_argument("--workdir", help="сохранить промежуточный каталог")
     i.set_defaults(func=cmd_inject)
 

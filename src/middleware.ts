@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { hasSessionCookie } from "./lib/panel-http";
 
-const PANEL_PAGES = new Set(["/", "/control", "/pair", "/lab"]);
+const PANEL_PAGES = new Set(["/", "/control", "/pair", "/lab", "/patcher"]);
 
 function isPublic(pathname: string): boolean {
   if (pathname === "/login" || pathname === "/favicon.ico") return true;
@@ -12,28 +12,37 @@ function isPublic(pathname: string): boolean {
   return false;
 }
 
+function withSecurityHeaders(response: NextResponse): NextResponse {
+  response.headers.set("X-Content-Type-Options", "nosniff");
+  response.headers.set("X-Frame-Options", "DENY");
+  response.headers.set("Referrer-Policy", "no-referrer");
+  return response;
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  if (isPublic(pathname)) return NextResponse.next();
+  if (isPublic(pathname)) return withSecurityHeaders(NextResponse.next());
 
   const signedIn = hasSessionCookie(request);
   if (pathname.startsWith("/api/panel/")) {
     if (!signedIn) {
-      return NextResponse.json(
-        { error: "Нужен вход в Пульт" },
-        { status: 401, headers: { "cache-control": "private, no-store" } },
+      return withSecurityHeaders(
+        NextResponse.json(
+          { error: "Нужен вход в Пульт" },
+          { status: 401, headers: { "cache-control": "private, no-store" } },
+        ),
       );
     }
-    return NextResponse.next();
+    return withSecurityHeaders(NextResponse.next());
   }
 
   if (PANEL_PAGES.has(pathname) && !signedIn) {
     const host = request.headers.get("host") || request.nextUrl.host;
     const proto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || request.nextUrl.protocol.replace(":", "");
-    return NextResponse.redirect(`${proto}://${host}/login`, 302);
+    return withSecurityHeaders(NextResponse.redirect(`${proto}://${host}/login`, 302));
   }
 
-  return NextResponse.next();
+  return withSecurityHeaders(NextResponse.next());
 }
 
 export const config = {

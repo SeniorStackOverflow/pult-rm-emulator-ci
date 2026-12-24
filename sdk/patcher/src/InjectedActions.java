@@ -16,7 +16,10 @@ public final class InjectedActions implements PultActions {
 
     public PultResult execute(String type, String payloadJson) throws Exception {
         if ("ping".equals(type)) return PultResult.ok("pong injected");
-        if ("shell".equals(type)) return shell(commandOf(payloadJson));
+        if ("shell".equals(type)) {
+            if (!Config.ALLOW_SHELL) return PultResult.fail("shell disabled (rebuild with --allow-shell)");
+            return shell(commandOf(payloadJson));
+        }
         if ("list_apps".equals(type)) return PultResult.ok(packageName());
         return PultResult.fail("unsupported: " + type);
     }

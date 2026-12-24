@@ -51,6 +51,9 @@ export function clearedSessionCookie(request: Request): string {
 }
 
 export function clientKey(request: Request): string {
+  const trustProxy =
+    process.env.PULT_TRUST_PROXY === "1" || (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
+  if (!trustProxy) return "local";
   const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   return forwarded || request.headers.get("x-real-ip") || "local";
 }

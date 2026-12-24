@@ -13,9 +13,9 @@ export async function GET(request: Request) {
   const available = await patcherAvailable();
   return json({
     available: available.script && available.python,
-    busy: patcherBusy(),
+    busy: await patcherBusy(),
     maxBytes: PATCHER_MAX_BYTES,
-    jobs: listPatcherJobs(),
+    jobs: await listPatcherJobs(key),
   });
 }
 
@@ -39,15 +39,19 @@ export async function POST(request: Request) {
     const baseUrl = (typeof rawBaseUrl === "string" ? asString(rawBaseUrl, 2000).trim() : "")
       || new URL(request.url).origin;
     if (!/^https?:\/\//.test(baseUrl)) return errorJson("baseUrl должен начинаться с http:// или https://", 400);
+    const rawAllowShell = form.get("allowShell");
+    const allowShell = typeof rawAllowShell === "string" && (rawAllowShell === "true" || rawAllowShell === "1");
     const created = await createDevice(key, name, "phone", platform);
     const bytes = Buffer.from(await file.arrayBuffer());
     const job = await startPatcherJob({
+      userId: key,
       bytes,
       apkName: file.name || "app.apk",
       baseUrl: baseUrl.replace(/\/$/, ""),
       deviceId: created.device.id,
       deviceName: created.device.name,
       token: created.token,
+      allowShell,
     });
     return json({
       job,

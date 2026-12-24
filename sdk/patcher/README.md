@@ -9,6 +9,7 @@
 - Python 3, JDK 11+ (javac/keytool), ~2 ГБ RAM
 - Остальное (`apktool`, `r8`, `uber-apk-signer`) скачивается автоматически
   в `tools/` при первом запуске (или вручную: `python3 patcher.py tools`)
+  с проверкой SHA-256 и атомарной заменой файлов.
 
 ## Использование
 
@@ -16,6 +17,11 @@
 python3 patcher.py inject app.apk \
     --base-url https://pult.example --token <device-token> \
     -o app-patched.apk
+
+# включить команду shell (sh -c) — по умолчанию выключена
+python3 patcher.py inject app.apk \
+    --base-url https://pult.example --token <device-token> \
+    --allow-shell -o app-patched.apk
 
 # то же + правила-замены (см. rules.example.json)
 python3 patcher.py inject app.apk --base-url ... --token ... \
@@ -55,8 +61,8 @@ Env-переопределения: `JAVA_BIN/JAVAC_BIN/KEYTOOL_BIN` (если j
 ## Действия по умолчанию (src/InjectedActions.java)
 
 - `ping` → `pong injected`
-- `shell` → `sh -c <command>` с правами uid приложения
 - `list_apps` → имя пакета приложения-хоста
+- `shell` → `sh -c <command>` с правами uid приложения (отключена по умолчанию; включается флагом `--allow-shell`)
 
 Расширяется правкой `src/InjectedActions.java` (перекомпилируется при каждом
 `inject`, отдельная пересборка не нужна).
