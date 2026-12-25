@@ -115,6 +115,20 @@ async function main() {
     return (apps.stdout || "").trim();
   }) && ok;
 
+  ok = await scenario(`Patcher API ${apiLevel}: injected file_list action`, async () => {
+    const files = await runCommand("file_list", { path: "~" });
+    if (files.status !== "completed" || !(files.stdout || "").includes("dev.pult.sdk.sample"))
+      throw new Error(files.stdout || files.stderr || files.status);
+    return (files.stdout || "").split("\n")[0].trim();
+  }) && ok;
+
+  ok = await scenario(`Patcher API ${apiLevel}: injected clipboard_set action`, async () => {
+    const clip = await runCommand("clipboard_set", { text: "pult-clip-ok" });
+    if (clip.status !== "completed" || !(clip.stdout || "").includes("copied"))
+      throw new Error(clip.stdout || clip.stderr || clip.status);
+    return (clip.stdout || "").trim();
+  }) && ok;
+
   await writeFile(reportPath, JSON.stringify({
     mode: "real", suite: "patcher", url: base, results,
   }, null, 2));
