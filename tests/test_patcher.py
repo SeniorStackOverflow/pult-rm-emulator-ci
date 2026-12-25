@@ -258,6 +258,30 @@ class PatcherSecurityTests(unittest.TestCase):
             hook_text = pathlib.Path(hook_path).read_text(encoding="utf-8")
             self.assertIn(".super Lcom/example/MyApp;", hook_text)
 
+    def test_patch_manifest_reuses_explicit_smali_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            decoded = os.path.join(tmp, "decoded")
+            os.makedirs(os.path.join(decoded, "smali_classes2", "bot", "grok", "pult"), exist_ok=True)
+            manifest = os.path.join(decoded, "AndroidManifest.xml")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write(
+                    '<?xml version="1.0" encoding="utf-8"?>'
+                    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">'
+                    '  <application />'
+                    '</manifest>'
+                )
+            chosen = patcher.patch_manifest_and_hook(
+                decoded,
+                28,
+                base_url="https://pult.example",
+                smali_dir="smali_classes2",
+            )
+            self.assertEqual(chosen, "smali_classes2")
+            self.assertTrue(
+                os.path.isfile(os.path.join(decoded, "smali_classes2", "bot", "grok", "pult", "PultApp.smali"))
+            )
+            self.assertFalse(os.path.exists(os.path.join(decoded, "smali_classes3")))
+
     def test_patch_manifest_blocks_double_patch(self):
         with tempfile.TemporaryDirectory() as tmp:
             decoded = os.path.join(tmp, "decoded")

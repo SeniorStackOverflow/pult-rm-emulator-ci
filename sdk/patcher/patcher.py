@@ -73,6 +73,7 @@ JAVA = _find_jdk_tool("JAVA_BIN", "java")
 KEYTOOL = _find_jdk_tool("KEYTOOL_BIN", "keytool")
 JAVAC = _find_jdk_tool("JAVAC_BIN", "javac")
 APKTOOL = os.path.join(TOOLS, "apktool.jar")
+FRAMEWORK_DIR = os.path.join(TOOLS, "framework-2.12.1")
 R8 = os.path.join(TOOLS, "r8.jar")
 SIGNER = os.path.join(TOOLS, "uber-apk-signer.jar")
 KEYSTORE = os.environ.get("APK_KEYSTORE", os.path.join(TOOLS, "debug.keystore"))
@@ -92,13 +93,13 @@ RULE_SECTIONS = {"smali_replace", "text_replace", "file_replace", "file_delete",
 
 
 TOOL_URLS = {
-    "apktool.jar": "https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar",
+    "apktool.jar": "https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar",
     "r8.jar": "https://dl.google.com/android/maven2/com/android/tools/r8/8.5.35/r8-8.5.35.jar",
     "uber-apk-signer.jar": "https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar",
 }
 
 TOOL_SHA256 = {
-    "apktool.jar": "7956eb04194300ce0d0a84ad18771eebc94b89fb8d1ddcce8ea4c056818646f4",
+    "apktool.jar": "66cf4524a4a45a7f56567d08b2c9b6ec237bcdd78cee69fd4a59c8a0243aeafa",
     "r8.jar": "4733945987ee0a840fafc34080b135259e01678412e07212b23f706334290294",
     "uber-apk-signer.jar": "e1299fd6fcf4da527dd53735b56127e8ea922a321128123b9c32d619bba1d835",
 }
@@ -424,7 +425,11 @@ def sh(cmd, **kw):
 
 def apktool(*args, cwd=None):
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
-    sh([java, JAVA_OPTS, "-jar", APKTOOL, *args], cwd=cwd)
+    if args and args[0] in ("d", "b"):
+        os.makedirs(FRAMEWORK_DIR, exist_ok=True)
+        sh([java, JAVA_OPTS, "-jar", APKTOOL, args[0], "-p", FRAMEWORK_DIR, *args[1:]], cwd=cwd)
+    else:
+        sh([java, JAVA_OPTS, "-jar", APKTOOL, *args], cwd=cwd)
 
 
 # ------------------------------------------------------------------ правила
@@ -581,11 +586,16 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=Fals
 
 
 def ensure_baksmali_driver():
-    """Компилирует (или перекомпилирует при изменении исходника) Java-драйвер к baksmali."""
+    """Компилирует (или перекомпилирует при изменении исходника или apktool.jar) Java-драйвер к baksmali."""
     drv_src = os.path.join(HERE, "drv", "BaksmaliDriver.java")
     drv_out = os.path.join(HERE, "drv-classes")
     drv_cls = os.path.join(drv_out, "BaksmaliDriver.class")
-    if os.path.isfile(drv_cls) and os.path.getmtime(drv_src) <= os.path.getmtime(drv_cls):
+    up_to_date = (
+        os.path.isfile(drv_cls)
+        and os.path.getmtime(drv_src) <= os.path.getmtime(drv_cls)
+        and (not os.path.isfile(APKTOOL) or os.path.getmtime(APKTOOL) <= os.path.getmtime(drv_cls))
+    )
+    if up_to_date:
         return drv_out
     os.makedirs(drv_out, exist_ok=True)
     javac = _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
@@ -655,7 +665,7 @@ def _strip_final_from_class(decoded, full_class_name):
     return False
 
 
-def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_label=None):
+def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_label=None, smali_dir=None):
     manifest = os.path.join(decoded, "AndroidManifest.xml")
     tree = ET.parse(manifest)
     root = tree.getroot()
@@ -716,7 +726,7 @@ def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_l
 
     # PultApp.smali
     super_s = "L" + super_cls.replace(".", "/") + ";"
-    smali_dir = choose_smali_dir(decoded, min_sdk)
+    smali_dir = smali_dir or choose_smali_dir(decoded, min_sdk)
     target_dir = os.path.join(decoded, smali_dir, PULT_PKG_DIR)
     os.makedirs(target_dir, exist_ok=True)
     with open(os.path.join(target_dir, "PultApp.smali"), "w", encoding="utf-8") as f:
@@ -840,9 +850,10 @@ def build_apk(decoded, out_apk, max_fixes=4):
     Добавляем/корректируем attr и пересобираем."""
     formats = {}
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
+    os.makedirs(FRAMEWORK_DIR, exist_ok=True)
     for attempt in range(max_fixes + 1):
         proc = subprocess.run(
-            [java, JAVA_OPTS, "-jar", APKTOOL, "b", decoded, "-o", out_apk],
+            [java, JAVA_OPTS, "-jar", APKTOOL, "b", "-p", FRAMEWORK_DIR, decoded, "-o", out_apk],
             capture_output=True, text=True)
         if proc.returncode == 0:
             return
@@ -980,6 +991,7 @@ def cmd_inject(args):
         base_url=args.base_url,
         cleartext=args.cleartext,
         app_label=args.app_label,
+        smali_dir=sdk_dir,
     )
 
     emit_stage("build", 75, "собираю APK")

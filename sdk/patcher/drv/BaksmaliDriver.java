@@ -2,7 +2,6 @@ import com.android.tools.smali.baksmali.Baksmali;
 import com.android.tools.smali.baksmali.BaksmaliOptions;
 import com.android.tools.smali.dexlib2.Opcodes;
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile;
-import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Paths;
@@ -18,9 +17,8 @@ public class BaksmaliDriver {
                 api = 28;
             }
         }
-        DexBackedDexFile dex = DexBackedDexFile.fromInputStream(
-                Opcodes.forApi(api), new ByteArrayInputStream(data));
+        DexBackedDexFile dex = new DexBackedDexFile(new Opcodes(api, -1), data, 0);
         Baksmali.disassembleDexFile(dex, new File(args[1]), 1, new BaksmaliOptions());
-        System.out.println("baksmali ok: " + dex.getClasses().size() + " classes (api " + api + ")");
+        System.out.println("baksmali ok: " + dex.classCount + " classes (api " + api + ")");
     }
 }

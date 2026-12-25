@@ -715,7 +715,7 @@ export async function startPatcherJob(input: {
         }
       }
       if (visible.length) {
-        appendLog(id, `[out] ${visible.join("\n")}\n`).catch(() => {});
+        appendLog(id, visible.map((line) => `[out] ${line}`).join("\n") + "\n").catch(() => {});
       }
     });
   }
