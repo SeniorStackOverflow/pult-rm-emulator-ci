@@ -1,10 +1,14 @@
 import argparse
 import hashlib
+import io
+import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -312,7 +316,11 @@ class PatcherSecurityTests(unittest.TestCase):
             hook_path = os.path.join(decoded, "smali_classes2", "com", "acme", "agent", "PultApp.smali")
             hook_text = pathlib.Path(hook_path).read_text(encoding="utf-8")
             self.assertIn(".class public Lcom/acme/agent/PultApp;", hook_text)
-            self.assertIn("Lcom/acme/agent/Injected;->start()V", hook_text)
+            super_call = "invoke-super {p0, p1}, Landroid/app/Application;->attachBaseContext(Landroid/content/Context;)V"
+            start_call = "invoke-static {p1}, Lcom/acme/agent/Injected;->start(Landroid/content/Context;)V"
+            self.assertIn(super_call, hook_text)
+            self.assertIn(start_call, hook_text)
+            self.assertLess(hook_text.index(super_call), hook_text.index(start_call))
 
     def test_patch_manifest_blocks_double_patch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -434,6 +442,532 @@ class PatcherSecurityTests(unittest.TestCase):
             perms = [c.get(patcher.NAME_ATTR) for c in root.findall("uses-permission")]
             self.assertNotIn("moe.shizuku.manager.permission.API_V23", perms)
             self.assertEqual(len(root.find("application").findall("provider")), 0)
+
+    def test_pultapp_smali_calls_super_attach_base_context_before_injected_start(self):
+        rendered = patcher.PULTAPP_SMALI.format(
+            pkg_slash="dev/pult/sdk",
+            super_s="Lcom/host/OrigApp;",
+        )
+        super_call = "invoke-super {p0, p1}, Lcom/host/OrigApp;->attachBaseContext(Landroid/content/Context;)V"
+        start_call = "invoke-static {p1}, Ldev/pult/sdk/Injected;->start(Landroid/content/Context;)V"
+        self.assertIn(super_call, rendered)
+        self.assertIn(start_call, rendered)
+        self.assertLess(rendered.index(super_call), rendered.index(start_call))
+
+    def test_config_template_non_final_fields_and_foreground_placeholder(self):
+        cfg = (PATCHER_DIR / "src" / "Config.template").read_text(encoding="utf-8")
+        self.assertIn("%%FOREGROUND_SERVICE%%", cfg)
+        for field in ("BASE_URL", "TOKEN", "ENABLED", "ALLOW_SHELL", "FOREGROUND_SERVICE"):
+            self.assertIn(field, cfg)
+            for line in cfg.splitlines():
+                if field in line:
+                    self.assertNotIn("final ", line, f"{field} must not be final so SDK cache stays valid")
+
+    def test_patch_manifest_network_state_foreground_and_autostart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            decoded = os.path.join(tmp, "decoded")
+            os.makedirs(os.path.join(decoded, "smali_classes2", "dev", "pult", "sdk"), exist_ok=True)
+            manifest = os.path.join(decoded, "AndroidManifest.xml")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write(
+                    '<?xml version="1.0" encoding="utf-8"?>'
+                    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">'
+                    '  <application />'
+                    '</manifest>'
+                )
+            patcher.patch_manifest_and_hook(
+                decoded,
+                34,
+                base_url="https://pult.example",
+                smali_dir="smali_classes2",
+                foreground_service=True,
+                autostart=True,
+            )
+            root = ET.parse(manifest).getroot()
+            app = root.find("application")
+            perms = [c.get(patcher.NAME_ATTR) for c in root.findall("uses-permission")]
+            for required_perm in (
+                "android.permission.INTERNET",
+                "android.permission.VIBRATE",
+                "android.permission.ACCESS_NETWORK_STATE",
+                "android.permission.FOREGROUND_SERVICE",
+                "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+                "android.permission.POST_NOTIFICATIONS",
+                "android.permission.RECEIVE_BOOT_COMPLETED",
+            ):
+                self.assertIn(required_perm, perms)
+
+            services = app.findall("service")
+            self.assertEqual(len(services), 1)
+            svc = services[0]
+            self.assertEqual(svc.get(patcher.NAME_ATTR), "dev.pult.sdk.PultForegroundService")
+            self.assertEqual(svc.get(f"{{{patcher.ANDROID_NS}}}exported"), "false")
+            self.assertEqual(svc.get(f"{{{patcher.ANDROID_NS}}}foregroundServiceType"), "dataSync")
+
+            receivers = app.findall("receiver")
+            self.assertEqual(len(receivers), 1)
+            rcv = receivers[0]
+            self.assertEqual(rcv.get(patcher.NAME_ATTR), "dev.pult.sdk.PultBootReceiver")
+            self.assertEqual(rcv.get(f"{{{patcher.ANDROID_NS}}}exported"), "true")
+            actions = [
+                a.get(patcher.NAME_ATTR)
+                for a in rcv.findall("intent-filter/action")
+            ]
+            self.assertEqual(
+                set(actions),
+                {
+                    "android.intent.action.BOOT_COMPLETED",
+                    "android.intent.action.QUICKBOOT_POWERON",
+                    "android.intent.action.MY_PACKAGE_REPLACED",
+                },
+            )
+
+    def test_inspect_apk_bundle_extractable_xapk_and_apks(self):
+        inner_base = io.BytesIO()
+        with zipfile.ZipFile(inner_base, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"manifest")
+            zf.writestr("classes.dex", b"dex\n035\x00")
+        inner_split = io.BytesIO()
+        with zipfile.ZipFile(inner_split, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"split-manifest")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            xapk = os.path.join(tmp, "app.xapk")
+            manifest_json = json.dumps({
+                "package_name": "com.demo",
+                "split_apks": [
+                    {"file": "com.demo.apk", "id": "base"},
+                    {"file": "config.arm64_v8a.apk", "id": "config.arm64_v8a"},
+                ],
+            }).encode("utf-8")
+            _make_zip(
+                xapk,
+                {
+                    "manifest.json": manifest_json,
+                    "com.demo.apk": inner_base.getvalue(),
+                    "config.arm64_v8a.apk": inner_split.getvalue(),
+                },
+            )
+            info = patcher.inspect_apk(xapk)
+            self.assertFalse(info["valid"])
+            self.assertTrue(info["isSplitOrBundle"])
+            self.assertTrue(info["bundleExtractable"])
+            self.assertEqual(info["baseApkEntry"], "com.demo.apk")
+            self.assertEqual(info["splitCount"], 2)
+
+            apks = os.path.join(tmp, "app.apks")
+            _make_zip(
+                apks,
+                {
+                    "splits/base-master.apk": inner_base.getvalue(),
+                    "splits/base-hdpi.apk": inner_split.getvalue(),
+                },
+            )
+            info_apks = patcher.inspect_apk(apks)
+            self.assertFalse(info_apks["valid"])
+            self.assertTrue(info_apks["isSplitOrBundle"])
+            self.assertTrue(info_apks["bundleExtractable"])
+            self.assertEqual(info_apks["baseApkEntry"], "splits/base-master.apk")
+            self.assertEqual(info_apks["splitCount"], 2)
+
+    def test_extract_bundle_base_rejects_zip_slip(self):
+        inner_base = io.BytesIO()
+        with zipfile.ZipFile(inner_base, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"manifest")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            evil_xapk = os.path.join(tmp, "evil.xapk")
+            _make_zip(
+                evil_xapk,
+                {
+                    "base.apk": inner_base.getvalue(),
+                    "../../escape.txt": b"pwned",
+                },
+            )
+            dest = os.path.join(tmp, "out", "bundle-base.apk")
+            with self.assertRaises(ValueError):
+                patcher.extract_bundle_base(evil_xapk, dest)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "escape.txt")))
+
+            abs_xapk = os.path.join(tmp, "abs.xapk")
+            _make_zip(abs_xapk, {"/tmp/base.apk": inner_base.getvalue()})
+            with self.assertRaises(ValueError):
+                patcher.extract_bundle_base(abs_xapk, dest)
+
+    def test_cmd_inject_extracts_bundle_and_repackages(self):
+        inner_base = io.BytesIO()
+        with zipfile.ZipFile(inner_base, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"manifest")
+            zf.writestr("classes.dex", b"dex\n035\x00")
+        inner_split = io.BytesIO()
+        with zipfile.ZipFile(inner_split, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"split")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            xapk = os.path.join(tmp, "app.xapk")
+            _make_zip(
+                xapk,
+                {
+                    "base.apk": inner_base.getvalue(),
+                    "config.arm64_v8a.apk": inner_split.getvalue(),
+                    "manifest.json": b'{"package_name":"com.demo"}',
+                },
+            )
+            ks_file = os.path.join(tmp, "release.keystore")
+            with open(ks_file, "wb") as f:
+                f.write(b"fake-ks")
+
+            def fake_apktool(*args, **_kw):
+                if args[0] == "d":
+                    decoded = args[3]
+                    os.makedirs(os.path.join(decoded, "smali"), exist_ok=True)
+                    with open(os.path.join(decoded, "AndroidManifest.xml"), "w", encoding="utf-8") as mf:
+                        mf.write(
+                            '<?xml version="1.0" encoding="utf-8"?>'
+                            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.demo">'
+                            '  <application />'
+                            '</manifest>'
+                        )
+
+            def fake_build_sdk(workdir, *_a, **_kw):
+                smali = os.path.join(workdir, "sdk-smali")
+                pkg_dir = os.path.join(smali, "dev", "pult", "sdk")
+                os.makedirs(pkg_dir, exist_ok=True)
+                with open(os.path.join(pkg_dir, "Config.smali"), "w", encoding="utf-8") as f:
+                    f.write(".class Ldev/pult/sdk/Config;\n")
+                return smali
+
+            def fake_build_apk(_decoded, out_apk, **_kw):
+                _make_zip(out_apk, {"AndroidManifest.xml": b"patched-unsigned"})
+
+            sign_calls = []
+
+            def fake_sign(_unsigned_dir, out_apk, keystore=None, ks_alias=None, ks_pass=None, key_pass=None, input_apk=None):
+                sign_calls.append((keystore, ks_alias, ks_pass, key_pass, bool(input_apk)))
+                _make_zip(out_apk, {"AndroidManifest.xml": b"signed", "META-INF/CERT.RSA": b"sig"})
+
+            # 1) .xapk -> .apk output
+            out_apk = os.path.join(tmp, "patched.apk")
+            args_apk = argparse.Namespace(
+                apk=xapk,
+                base_url="https://pult.example",
+                token="tok-1",
+                output=out_apk,
+                rules=None,
+                allow_shell=False,
+                foreground=False,
+                autostart=False,
+                no_cache=False,
+                keystore=ks_file,
+                ks_alias="myalias",
+                ks_pass="pass1",
+                key_pass="pass2",
+                cleartext=None,
+                app_label=None,
+                package="dev.pult.sdk",
+                shizuku=True,
+                skip_verify=True,
+                workdir=os.path.join(tmp, "work1"),
+            )
+            with mock.patch.object(patcher, "apktool", side_effect=fake_apktool), \
+                 mock.patch.object(patcher, "build_sdk_smali", side_effect=fake_build_sdk), \
+                 mock.patch.object(patcher, "build_apk", side_effect=fake_build_apk), \
+                 mock.patch.object(patcher, "sign", side_effect=fake_sign):
+                patcher.cmd_inject(args_apk)
+            self.assertTrue(os.path.isfile(out_apk))
+            self.assertEqual(len(sign_calls), 1)
+            self.assertEqual(sign_calls[0][:4], (ks_file, "myalias", "pass1", "pass2"))
+
+            # 2) .xapk -> .xapk repackaged bundle with re-signed splits
+            sign_calls.clear()
+            out_xapk = os.path.join(tmp, "patched.xapk")
+            args_bundle = argparse.Namespace(**vars(args_apk))
+            args_bundle.output = out_xapk
+            args_bundle.workdir = os.path.join(tmp, "work2")
+            with mock.patch.object(patcher, "apktool", side_effect=fake_apktool), \
+                 mock.patch.object(patcher, "build_sdk_smali", side_effect=fake_build_sdk), \
+                 mock.patch.object(patcher, "build_apk", side_effect=fake_build_apk), \
+                 mock.patch.object(patcher, "sign", side_effect=fake_sign):
+                patcher.cmd_inject(args_bundle)
+            self.assertTrue(os.path.isfile(out_xapk))
+            self.assertEqual(len(sign_calls), 2)
+            for call in sign_calls:
+                self.assertEqual(call[:4], (ks_file, "myalias", "pass1", "pass2"))
+            with zipfile.ZipFile(out_xapk, "r") as zf:
+                self.assertEqual(set(zf.namelist()), {"base.apk", "config.arm64_v8a.apk", "manifest.json"})
+
+    def test_sdk_cache_hit_rebuilds_only_config_smali(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk_java_dir = os.path.join(tmp, "sdk-android")
+            extra_src_dir = os.path.join(tmp, "sdk-src")
+            stubs_dir = os.path.join(tmp, "android-stubs")
+            cache_dir = os.path.join(tmp, "sdk-cache")
+            os.makedirs(os.path.join(extra_src_dir, "moe", "shizuku", "api"), exist_ok=True)
+            os.makedirs(sdk_java_dir, exist_ok=True)
+            os.makedirs(os.path.join(stubs_dir, "android", "app"), exist_ok=True)
+
+            for name in ("PultClient.java", "PultActions.java"):
+                with open(os.path.join(sdk_java_dir, name), "w", encoding="utf-8") as f:
+                    f.write("package dev.pult.sdk;\npublic class " + name[:-5] + " {}\n")
+            for name in (
+                "Injected.java",
+                "InjectedActions.java",
+                "ShizukuBridge.java",
+                "ShizukuAppBinder.java",
+                "PultNetworkMonitor.java",
+                "PultForegroundService.java",
+                "PultBootReceiver.java",
+                "PultShizukuProvider.java",
+            ):
+                with open(os.path.join(extra_src_dir, name), "w", encoding="utf-8") as f:
+                    f.write("package dev.pult.sdk;\npublic class " + name[:-5] + " {}\n")
+            with open(os.path.join(extra_src_dir, "moe", "shizuku", "api", "BinderContainer.java"), "w", encoding="utf-8") as f:
+                f.write("package moe.shizuku.api;\npublic class BinderContainer {}\n")
+            with open(os.path.join(stubs_dir, "android", "app", "Service.java"), "w", encoding="utf-8") as f:
+                f.write("package android.app;\npublic class Service {}\n")
+            with open(os.path.join(extra_src_dir, "Config.template"), "w", encoding="utf-8") as f:
+                f.write(
+                    'package %%PACKAGE%%;\nclass Config {\n'
+                    '  static String BASE_URL = "%%BASE_URL%%";\n'
+                    '  static String TOKEN = "%%TOKEN%%";\n'
+                    '  static boolean ENABLED = %%ENABLED%%;\n'
+                    '  static boolean ALLOW_SHELL = %%ALLOW_SHELL%%;\n'
+                    '  static boolean FOREGROUND_SERVICE = %%FOREGROUND_SERVICE%%;\n'
+                    '}\n'
+                )
+
+            invocations = []
+
+            def fake_sh(cmd, **_kw):
+                invocations.append(cmd)
+                if "com.android.tools.r8.D8" in cmd:
+                    out_dir = cmd[cmd.index("--output") + 1]
+                    os.makedirs(out_dir, exist_ok=True)
+                    with open(os.path.join(out_dir, "classes.dex"), "wb") as df:
+                        df.write(b"dex")
+                elif "BaksmaliDriver" in cmd:
+                    idx = cmd.index("BaksmaliDriver")
+                    dex_in = cmd[idx + 1]
+                    smali_out = cmd[idx + 2]
+                    pkg_smali = os.path.join(smali_out, "dev", "pult", "sdk")
+                    os.makedirs(pkg_smali, exist_ok=True)
+                    if "sdk-config-dex" in dex_in:
+                        cfg_java = pathlib.Path(work_dirs[-1], "sdk-src", "dev", "pult", "sdk", "Config.java").read_text(encoding="utf-8")
+                        with open(os.path.join(pkg_smali, "Config.smali"), "w", encoding="utf-8") as sf:
+                            sf.write(cfg_java)
+                    else:
+                        with open(os.path.join(pkg_smali, "Injected.smali"), "w", encoding="utf-8") as sf:
+                            sf.write(".class Ldev/pult/sdk/Injected;\n")
+                        with open(os.path.join(pkg_smali, "Config.smali"), "w", encoding="utf-8") as sf:
+                            sf.write("OLD_CONFIG\n")
+                else:
+                    # javac
+                    out_dir = cmd[cmd.index("-d") + 1]
+                    os.makedirs(os.path.join(out_dir, "dev", "pult", "sdk"), exist_ok=True)
+                    for arg in cmd:
+                        if arg.endswith("Config.java"):
+                            with open(os.path.join(out_dir, "dev", "pult", "sdk", "Config.class"), "wb") as cf:
+                                cf.write(b"cfg")
+                        elif arg.endswith("Injected.java"):
+                            with open(os.path.join(out_dir, "dev", "pult", "sdk", "Injected.class"), "wb") as cf:
+                                cf.write(b"inj")
+
+            work_dirs = []
+            fake_java = os.path.join(tmp, "java")
+            fake_javac = os.path.join(tmp, "javac")
+            fake_r8 = os.path.join(tmp, "r8.jar")
+            for fp in (fake_java, fake_javac, fake_r8):
+                with open(fp, "wb") as f:
+                    f.write(b"stub")
+
+            with mock.patch.dict(os.environ, {"PULT_SDK_CACHE": cache_dir}), \
+                 mock.patch.object(patcher, "SDK_JAVA_DIR", sdk_java_dir), \
+                 mock.patch.object(patcher, "SDK_EXTRA_SRC", extra_src_dir), \
+                 mock.patch.object(patcher, "ANDROID_STUBS_DIR", stubs_dir), \
+                 mock.patch.object(patcher, "JAVA", fake_java), \
+                 mock.patch.object(patcher, "JAVAC", fake_javac), \
+                 mock.patch.object(patcher, "R8", fake_r8), \
+                 mock.patch.object(patcher, "_probe_cmd_version", return_value={"ok": True, "version": "javac 17"}), \
+                 mock.patch.object(patcher, "ensure_baksmali_driver", return_value=tmp), \
+                 mock.patch.object(patcher, "sh", side_effect=fake_sh):
+                # 1. Cache miss
+                w1 = os.path.join(tmp, "w1")
+                work_dirs.append(w1)
+                s1 = patcher.build_sdk_smali(w1, "https://one.test", "tok1", True, 28, use_cache=True)
+                self.assertTrue(os.path.isfile(os.path.join(s1, "dev", "pult", "sdk", "Injected.smali")))
+
+                # 2. Cache hit -> compiles ONLY Config.java and runs d8 ONLY on Config*.class
+                invocations.clear()
+                w2 = os.path.join(tmp, "w2")
+                work_dirs.append(w2)
+                s2 = patcher.build_sdk_smali(w2, "https://two.test", "tok2", True, 28, use_cache=True)
+                javac_cmds = [c for c in invocations if c[0] == fake_javac]
+                d8_cmds = [c for c in invocations if "com.android.tools.r8.D8" in c]
+                self.assertEqual(len(javac_cmds), 1)
+                java_inputs = [a for a in javac_cmds[0] if a.endswith(".java")]
+                self.assertEqual([os.path.basename(x) for x in java_inputs], ["Config.java"])
+                self.assertEqual(len(d8_cmds), 1)
+                class_inputs = [a for a in d8_cmds[0] if a.endswith(".class")]
+                self.assertEqual([os.path.basename(x) for x in class_inputs], ["Config.class"])
+                merged_cfg = pathlib.Path(s2, "dev", "pult", "sdk", "Config.smali").read_text(encoding="utf-8")
+                self.assertIn("https://two.test", merged_cfg)
+                self.assertIn("tok2", merged_cfg)
+                self.assertNotIn("OLD_CONFIG", merged_cfg)
+                self.assertTrue(os.path.isfile(os.path.join(s2, "dev", "pult", "sdk", "Injected.smali")))
+
+                # 3. --no-cache bypasses cache
+                invocations.clear()
+                w3 = os.path.join(tmp, "w3")
+                work_dirs.append(w3)
+                patcher.build_sdk_smali(w3, "https://three.test", "tok3", True, 28, use_cache=False)
+                javac_cmds_nocache = [c for c in invocations if c[0] == fake_javac]
+                self.assertEqual(len(javac_cmds_nocache), 2)  # stubs + full SDK
+
+    def test_build_sdk_smali_rejects_android_stubs_leak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk_java_dir = os.path.join(tmp, "sdk-android")
+            extra_src_dir = os.path.join(tmp, "sdk-src")
+            stubs_dir = os.path.join(tmp, "android-stubs")
+            os.makedirs(os.path.join(extra_src_dir, "moe", "shizuku", "api"), exist_ok=True)
+            os.makedirs(sdk_java_dir, exist_ok=True)
+            os.makedirs(os.path.join(stubs_dir, "android", "app"), exist_ok=True)
+            for name in ("PultClient.java", "PultActions.java"):
+                with open(os.path.join(sdk_java_dir, name), "w", encoding="utf-8") as f:
+                    f.write("package dev.pult.sdk;\npublic class " + name[:-5] + " {}\n")
+            for name in (
+                "Injected.java", "InjectedActions.java", "ShizukuBridge.java", "ShizukuAppBinder.java",
+                "PultNetworkMonitor.java", "PultForegroundService.java", "PultBootReceiver.java", "PultShizukuProvider.java",
+            ):
+                with open(os.path.join(extra_src_dir, name), "w", encoding="utf-8") as f:
+                    f.write("package dev.pult.sdk;\npublic class " + name[:-5] + " {}\n")
+            with open(os.path.join(extra_src_dir, "moe", "shizuku", "api", "BinderContainer.java"), "w", encoding="utf-8") as f:
+                f.write("package moe.shizuku.api;\npublic class BinderContainer {}\n")
+            with open(os.path.join(stubs_dir, "android", "app", "Service.java"), "w", encoding="utf-8") as f:
+                f.write("package android.app;\npublic class Service {}\n")
+            with open(os.path.join(extra_src_dir, "Config.template"), "w", encoding="utf-8") as f:
+                f.write("package %%PACKAGE%%;\nclass Config {}\n")
+
+            def leaky_sh(cmd, **_kw):
+                if "com.android.tools.r8.D8" in cmd:
+                    out_dir = cmd[cmd.index("--output") + 1]
+                    os.makedirs(out_dir, exist_ok=True)
+                    with open(os.path.join(out_dir, "classes.dex"), "wb") as df:
+                        df.write(b"dex")
+                elif "BaksmaliDriver" in cmd:
+                    idx = cmd.index("BaksmaliDriver")
+                    smali_out = cmd[idx + 2]
+                    leaked_dir = os.path.join(smali_out, "android", "app")
+                    os.makedirs(leaked_dir, exist_ok=True)
+                    with open(os.path.join(leaked_dir, "Service.smali"), "w", encoding="utf-8") as sf:
+                        sf.write(".class Landroid/app/Service;\n")
+
+            fake_java = os.path.join(tmp, "java")
+            fake_javac = os.path.join(tmp, "javac")
+            for fp in (fake_java, fake_javac):
+                with open(fp, "wb") as f:
+                    f.write(b"stub")
+
+            with mock.patch.object(patcher, "SDK_JAVA_DIR", sdk_java_dir), \
+                 mock.patch.object(patcher, "SDK_EXTRA_SRC", extra_src_dir), \
+                 mock.patch.object(patcher, "ANDROID_STUBS_DIR", stubs_dir), \
+                 mock.patch.object(patcher, "JAVA", fake_java), \
+                 mock.patch.object(patcher, "JAVAC", fake_javac), \
+                 mock.patch.object(patcher, "ensure_baksmali_driver", return_value=tmp), \
+                 mock.patch.object(patcher, "sh", side_effect=leaky_sh):
+                with self.assertRaises(RuntimeError) as ctx:
+                    patcher.build_sdk_smali(os.path.join(tmp, "w"), "https://x", "t", True, 28, use_cache=False)
+                self.assertIn("android-stubs", str(ctx.exception))
+
+    def test_custom_keystore_env_vars_no_ensure_keystore_and_secret_redaction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_ks = os.path.join(tmp, "missing.keystore")
+            with self.assertRaises(SystemExit):
+                patcher.resolve_keystore_config(keystore=missing_ks, ks_alias="a", ks_pass="p")
+
+            ks = os.path.join(tmp, "custom.keystore")
+            with open(ks, "wb") as f:
+                f.write(b"ks-bytes")
+
+            with mock.patch.dict(os.environ, {"PULT_KS_PASS": "EnvStoreSecret!", "PULT_KEY_PASS": "EnvKeySecret!"}):
+                cfg = patcher.resolve_keystore_config(keystore=ks, ks_alias="release")
+                self.assertTrue(cfg["custom"])
+                self.assertEqual(cfg["ks_pass"], "EnvStoreSecret!")
+                self.assertEqual(cfg["key_pass"], "EnvKeySecret!")
+
+                unsigned_dir = os.path.join(tmp, "unsigned")
+                os.makedirs(unsigned_dir, exist_ok=True)
+                with open(os.path.join(unsigned_dir, "unsigned.apk"), "wb") as f:
+                    f.write(b"apk")
+
+                fake_java = os.path.join(tmp, "java")
+                with open(fake_java, "wb") as f:
+                    f.write(b"java")
+
+                def failing_run(cmd, **_kw):
+                    raise subprocess.CalledProcessError(
+                        2,
+                        cmd,
+                        output="signing failed for --ksPass EnvStoreSecret!",
+                        stderr="bad --ksKeyPass EnvKeySecret!",
+                    )
+
+                with mock.patch.object(patcher, "JAVA", fake_java), \
+                     mock.patch.object(patcher, "ensure_keystore") as mock_ensure, \
+                     mock.patch.object(patcher.subprocess, "run", side_effect=failing_run):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        patcher.sign(
+                            unsigned_dir,
+                            os.path.join(tmp, "out.apk"),
+                            keystore=ks,
+                            ks_alias="release",
+                        )
+                    mock_ensure.assert_not_called()
+                    msg = str(ctx.exception)
+                    self.assertNotIn("EnvStoreSecret!", msg)
+                    self.assertNotIn("EnvKeySecret!", msg)
+                    self.assertIn("***", msg)
+
+    def test_inject_cli_flags_accepted_by_parser(self):
+        captured = {}
+
+        def fake_inject(args):
+            captured["args"] = args
+
+        argv = [
+            "patcher.py",
+            "inject",
+            "in.apk",
+            "--base-url",
+            "https://pult.example",
+            "--token",
+            "tok",
+            "-o",
+            "out.apk",
+            "--foreground",
+            "--autostart",
+            "--no-cache",
+            "--keystore",
+            "my.jks",
+            "--ks-alias",
+            "rel",
+            "--ks-pass",
+            "p1",
+            "--key-pass",
+            "p2",
+        ]
+        with mock.patch.object(sys, "argv", argv), \
+             mock.patch.object(patcher, "check_tools"), \
+             mock.patch.object(patcher, "cmd_inject", side_effect=fake_inject):
+            patcher.main()
+
+        args = captured["args"]
+        self.assertTrue(args.foreground)
+        self.assertTrue(args.autostart)
+        self.assertTrue(args.no_cache)
+        self.assertEqual(args.keystore, "my.jks")
+        self.assertEqual(args.ks_alias, "rel")
+        self.assertEqual(args.ks_pass, "p1")
+        self.assertEqual(args.key_pass, "p2")
 
 
 if __name__ == "__main__":

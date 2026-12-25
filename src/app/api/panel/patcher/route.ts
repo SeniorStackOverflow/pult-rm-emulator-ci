@@ -4,11 +4,13 @@ import { requirePanel } from "@/lib/panel-auth";
 import { errorJson, json } from "@/lib/viewer";
 import {
   PATCHER_MAX_BYTES,
+  isSupportedPackageFilename,
   listPatcherJobs,
   patcherAvailable,
   patcherBusy,
   startPatcherJob,
   validateApkBuffer,
+  validateKeystoreOptions,
   validateRulesJson,
   validateSdkPackage,
   type PatcherCleartextMode,
@@ -50,13 +52,16 @@ export async function POST(request: Request) {
   try {
     const form = await request.formData();
     const file = form.get("file");
-    if (!(file instanceof File)) return errorJson("Нужен файл APK", 400);
+    if (!(file instanceof File)) return errorJson("Нужен файл APK, XAPK или APKS", 400);
+    if (file.name && !isSupportedPackageFilename(file.name)) {
+      return errorJson("Поддерживаются только файлы .apk, .xapk и .apks", 400);
+    }
     if (file.size <= 0 || file.size > PATCHER_MAX_BYTES) {
       return errorJson(`Размер APK должен быть от 1 байта до ${Math.round(PATCHER_MAX_BYTES / 1024 / 1024)} МБ`, 413);
     }
     const rawName = form.get("name");
     const name = (typeof rawName === "string" ? asString(rawName, 80).trim() : "")
-      || (file.name || "app").replace(/\.apk$/i, "").slice(0, 80)
+      || (file.name || "app").replace(/\.(apk|xapk|apks)$/i, "").slice(0, 80)
       || "Пропатченное приложение";
     const rawPlatform = form.get("platform");
     const platform = typeof rawPlatform === "string" && asString(rawPlatform, 20) === "sdk" ? "sdk" : "android";
@@ -69,6 +74,10 @@ export async function POST(request: Request) {
     const allowShell = typeof rawAllowShell === "string" && (rawAllowShell === "true" || rawAllowShell === "1");
     const rawShizuku = form.get("enableShizuku");
     const enableShizuku = !(typeof rawShizuku === "string" && (rawShizuku === "false" || rawShizuku === "0"));
+    const rawForeground = form.get("foregroundService");
+    const foregroundService = typeof rawForeground === "string" && (rawForeground === "true" || rawForeground === "1");
+    const rawAutostart = form.get("autostart");
+    const autostart = typeof rawAutostart === "string" && (rawAutostart === "true" || rawAutostart === "1");
     const appLabel = cleanAppLabel(form.get("appLabel"));
     const cleartext = parseCleartext(form.get("cleartext"));
 
@@ -88,9 +97,27 @@ export async function POST(request: Request) {
       rulesJson = checkedRules.normalized;
     }
 
+    const rawKeystore = form.get("keystore");
+    const keystoreFile =
+      rawKeystore instanceof File && (rawKeystore.size > 0 || rawKeystore.name !== "")
+        ? rawKeystore
+        : null;
+    const rawKsAlias = form.get("ksAlias");
+    const rawKsPass = form.get("ksPass");
+    const rawKeyPass = form.get("keyPass");
+    const checkedKs = validateKeystoreOptions({
+      file: keystoreFile,
+      ksAlias: typeof rawKsAlias === "string" ? rawKsAlias : "",
+      ksPass: typeof rawKsPass === "string" ? rawKsPass : "",
+      keyPass: typeof rawKeyPass === "string" ? rawKeyPass : "",
+    });
+    if (!checkedKs.ok) return errorJson(checkedKs.error, 400);
+
     const bytes = Buffer.from(await file.arrayBuffer());
     const apkCheck = validateApkBuffer(bytes);
     if (!apkCheck.ok) return errorJson(apkCheck.error, 400);
+
+    const keystoreBytes = keystoreFile ? Buffer.from(await keystoreFile.arrayBuffer()) : undefined;
 
     if (await patcherBusy()) {
       return errorJson("Уже идёт другая сборка — дождитесь завершения", 429);
@@ -113,6 +140,12 @@ export async function POST(request: Request) {
       rulesJson,
       sdkPackage,
       enableShizuku,
+      foregroundService,
+      autostart,
+      keystoreBytes,
+      ksAlias: checkedKs.ksAlias,
+      ksPass: checkedKs.ksPass,
+      keyPass: checkedKs.keyPass,
     });
     return json({
       job,

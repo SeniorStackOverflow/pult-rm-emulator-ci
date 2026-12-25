@@ -15,6 +15,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -74,10 +75,19 @@ public final class InjectedActions implements PultActions {
         if ("list_apps".equals(type)) return listApps();
         if ("launch_app".equals(type)) return launchApp(strOf(payloadJson, "app"));
         if ("terminate_app".equals(type)) return terminateApp(strOf(payloadJson, "app"));
-        if ("screenshot".equals(type)) return screenshot();
+        if ("clear_app_data".equals(type)) {
+            return clearAppData(firstNonEmpty(strOf(payloadJson, "app"), strOf(payloadJson, "package")));
+        }
+        if ("uninstall_app".equals(type)) {
+            return uninstallApp(firstNonEmpty(strOf(payloadJson, "app"), strOf(payloadJson, "package")));
+        }
+        if ("screenshot".equals(type)) return screenshot(payloadJson);
+        if ("input".equals(type)) return inputCmd(payloadJson);
         if ("install_app".equals(type)) return installApp(payloadJson);
         if ("vibrate".equals(type)) return vibrate(PultClient.jsonInt(payloadJson, "durationMs", 400));
+        if ("ring".equals(type)) return ring(PultClient.jsonInt(payloadJson, "durationMs", 4000));
         if ("notify".equals(type)) return notifyUser(strOf(payloadJson, "title"), strOf(payloadJson, "body"));
+        if ("notifications_list".equals(type)) return notificationsList();
         if ("open_url".equals(type)) return openUrl(strOf(payloadJson, "url"));
         if ("clipboard_get".equals(type)) return clipboardGet();
         if ("clipboard_set".equals(type)) return clipboardSet(strOf(payloadJson, "text"));
@@ -85,6 +95,17 @@ public final class InjectedActions implements PultActions {
         if ("file_download".equals(type)) return fileDownload(strOf(payloadJson, "path"));
         if ("file_upload".equals(type)) return fileUpload(strOf(payloadJson, "fileId"), strOf(payloadJson, "path"));
         return PultResult.fail("unsupported: " + type);
+    }
+
+    private static String firstNonEmpty(String a, String b) {
+        if (a != null && !a.trim().isEmpty()) return a;
+        return b;
+    }
+
+    private static int clamp(int val, int min, int max) {
+        if (val < min) return min;
+        if (val > max) return max;
+        return val;
     }
 
     private static String strOf(String payloadJson, String key) {
@@ -166,6 +187,18 @@ public final class InjectedActions implements PultActions {
         return thread;
     }
 
+    private static String appsPayloadJson(List<String> pkgs, int limit) {
+        int max = Math.min(pkgs.size(), limit);
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"count\":").append(max).append(",\"apps\":[");
+        for (int i = 0; i < max; i++) {
+            if (i > 0) sb.append(',');
+            sb.append('"').append(PultClient.escape(pkgs.get(i))).append('"');
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
     private static PultResult listApps() {
         String self = packageName();
         if (ShizukuBridge.isReady()) {
@@ -193,7 +226,9 @@ public final class InjectedActions implements PultActions {
                     for (int i = 0; i < pkgs.size(); i++) {
                         sb.append(pkgs.get(i)).append('\n');
                     }
-                    if (sb.length() > 0) return PultResult.ok(sb.toString().trim());
+                    if (sb.length() > 0) {
+                        return new PultResult(0, sb.toString().trim(), "", appsPayloadJson(pkgs, pkgs.size()));
+                    }
                 }
             } catch (Throwable ignored) {
             }
@@ -227,13 +262,16 @@ public final class InjectedActions implements PultActions {
                         for (int i = 0; i < max; i++) {
                             sb.append(pkgs.get(i)).append('\n');
                         }
-                        if (sb.length() > 0) return PultResult.ok(sb.toString().trim());
+                        if (sb.length() > 0) {
+                            return new PultResult(0, sb.toString().trim(), "", appsPayloadJson(pkgs, max));
+                        }
                     }
                 }
             }
         } catch (Throwable ignored) {
         }
-        return PultResult.ok(self);
+        List<String> fallback = Collections.singletonList(self);
+        return new PultResult(0, self, "", appsPayloadJson(fallback, 1));
     }
 
     private static PultResult launchApp(String appPkg) {
@@ -284,9 +322,125 @@ public final class InjectedActions implements PultActions {
         }
     }
 
-    private PultResult screenshot() {
+    private static PultResult clearAppData(String appPkg) {
+        if (appPkg == null || appPkg.trim().isEmpty()) return PultResult.fail("empty app package");
+        String pkg = appPkg.trim();
+        if (!SAFE_PKG.matcher(pkg).matches()) return PultResult.fail("invalid package name");
+        if (!ShizukuBridge.isReady()) {
+            return PultResult.fail("Очистка данных приложения требует Shizuku (uid 2000). Запустите Shizuku и выдайте доступ.");
+        }
+        try {
+            ShizukuBridge.ExecResult res = ShizukuBridge.execText(new String[]{"pm", "clear", pkg}, 15);
+            if (res.exitCode == 0) {
+                String out = res.stdoutText().trim();
+                return PultResult.ok(out.isEmpty() ? ("cleared " + pkg) : ("cleared " + pkg + ": " + out));
+            }
+            return new PultResult(res.exitCode, res.stdoutText(), res.stderr, "{}");
+        } catch (Throwable error) {
+            return PultResult.fail(String.valueOf(error));
+        }
+    }
+
+    private static PultResult uninstallApp(String appPkg) {
+        if (appPkg == null || appPkg.trim().isEmpty()) return PultResult.fail("empty app package");
+        String pkg = appPkg.trim();
+        if (!SAFE_PKG.matcher(pkg).matches()) return PultResult.fail("invalid package name");
+        if (pkg.equals(packageName())) {
+            return PultResult.fail("Нельзя удалить текущее приложение с Пультом");
+        }
+        if (!ShizukuBridge.isReady()) {
+            return PultResult.fail("Удаление приложения требует Shizuku (uid 2000). Запустите Shizuku и выдайте доступ.");
+        }
+        try {
+            ShizukuBridge.ExecResult res = ShizukuBridge.execText(new String[]{"pm", "uninstall", pkg}, 30);
+            if (res.exitCode == 0) {
+                String out = res.stdoutText().trim();
+                return PultResult.ok(out.isEmpty() ? ("uninstalled " + pkg) : ("uninstalled " + pkg + ": " + out));
+            }
+            return new PultResult(res.exitCode, res.stdoutText(), res.stderr, "{}");
+        } catch (Throwable error) {
+            return PultResult.fail(String.valueOf(error));
+        }
+    }
+
+    private static PultResult inputCmd(String payloadJson) {
+        if (!ShizukuBridge.isReady()) {
+            return PultResult.fail("Интерактивный ввод (input) требует Shizuku (уровень ADB без root)");
+        }
+        String rawMode = firstNonEmpty(strOf(payloadJson, "mode"), strOf(payloadJson, "action"));
+        String mode = rawMode == null ? "" : rawMode.trim().toLowerCase(Locale.US);
+        try {
+            String[] argv;
+            if ("tap".equals(mode)) {
+                int x = PultClient.jsonInt(payloadJson, "x", -1);
+                int y = PultClient.jsonInt(payloadJson, "y", -1);
+                if (x < 0 || x > 10000 || y < 0 || y > 10000) {
+                    return PultResult.fail("input tap requires x and y in [0..10000]");
+                }
+                argv = new String[]{"input", "tap", String.valueOf(x), String.valueOf(y)};
+            } else if ("swipe".equals(mode)) {
+                int x1 = PultClient.jsonInt(payloadJson, "x1", -1);
+                int y1 = PultClient.jsonInt(payloadJson, "y1", -1);
+                int x2 = PultClient.jsonInt(payloadJson, "x2", -1);
+                int y2 = PultClient.jsonInt(payloadJson, "y2", -1);
+                if (x1 < 0 || x1 > 10000 || y1 < 0 || y1 > 10000 || x2 < 0 || x2 > 10000 || y2 < 0 || y2 > 10000) {
+                    return PultResult.fail("input swipe requires x1,y1,x2,y2 in [0..10000]");
+                }
+                int durationMs = clamp(PultClient.jsonInt(payloadJson, "durationMs", 300), 50, 5000);
+                argv = new String[]{
+                        "input", "swipe",
+                        String.valueOf(x1), String.valueOf(y1),
+                        String.valueOf(x2), String.valueOf(y2),
+                        String.valueOf(durationMs)
+                };
+            } else if ("text".equals(mode)) {
+                String text = strOf(payloadJson, "text");
+                if (text == null || text.isEmpty() || text.length() > 500) {
+                    return PultResult.fail("input text requires 1..500 characters");
+                }
+                for (int i = 0; i < text.length(); i++) {
+                    char ch = text.charAt(i);
+                    if (ch < 0x20 || ch > 0x7e) {
+                        return PultResult.fail("Для input text поддерживаются только печатные ASCII-символы");
+                    }
+                }
+                String encoded = text.replace(" ", "%s");
+                argv = new String[]{"input", "text", encoded};
+            } else if ("keyevent".equals(mode)) {
+                String rawKey = strOf(payloadJson, "key");
+                String key = rawKey == null ? "" : rawKey.trim().toUpperCase(Locale.US);
+                String code;
+                if ("BACK".equals(key)) code = "4";
+                else if ("HOME".equals(key)) code = "3";
+                else if ("RECENTS".equals(key)) code = "187";
+                else if ("POWER".equals(key)) code = "26";
+                else if ("VOLUME_UP".equals(key)) code = "24";
+                else if ("VOLUME_DOWN".equals(key)) code = "25";
+                else return PultResult.fail("Unsupported keyevent: " + key);
+                argv = new String[]{"input", "keyevent", code};
+            } else {
+                return PultResult.fail("Unsupported input mode: " + mode);
+            }
+
+            ShizukuBridge.ExecResult res = ShizukuBridge.execText(argv, 10);
+            if (res.exitCode == 0) {
+                String out = res.stdoutText().trim();
+                return PultResult.ok(out.isEmpty() ? ("input " + mode + " ok") : out);
+            }
+            return new PultResult(res.exitCode, res.stdoutText(), res.stderr, "{}");
+        } catch (Throwable error) {
+            return PultResult.fail(String.valueOf(error));
+        }
+    }
+
+    private PultResult screenshot(String payloadJson) {
         PultClient c = this.client;
         if (c == null) return PultResult.fail("client not initialized");
+
+        String fmtParam = strOf(payloadJson, "format");
+        final String wantedFormat = "png".equalsIgnoreCase(fmtParam) ? "png" : "jpeg";
+        final int quality = clamp(PultClient.jsonInt(payloadJson, "quality", 65), 30, 95);
+        final int maxWidth = clamp(PultClient.jsonInt(payloadJson, "maxWidth", 720), 240, 1440);
 
         // Primary: full system screenshot via Shizuku screencap -p
         if (ShizukuBridge.isReady()) {
@@ -294,9 +448,31 @@ public final class InjectedActions implements PultActions {
                 ShizukuBridge.ExecResult res = ShizukuBridge.execBytes(new String[]{"screencap", "-p"}, 15);
                 byte[] png = res.stdout;
                 if (res.exitCode == 0 && isPng(png)) {
+                    if ("jpeg".equals(wantedFormat)) {
+                        Object[] compressed = compressPngToJpeg(png, quality, maxWidth);
+                        if (compressed != null) {
+                            byte[] jpeg = (byte[]) compressed[0];
+                            int origW = ((Integer) compressed[1]).intValue();
+                            int origH = ((Integer) compressed[2]).intValue();
+                            String fileId = c.uploadFile("screen.jpg", "image/jpeg", jpeg);
+                            return new PultResult(0,
+                                    "screenshot (shizuku, " + jpeg.length + " B)",
+                                    "",
+                                    "{\"fileId\":\"" + PultClient.escape(fileId)
+                                            + "\",\"width\":" + origW
+                                            + ",\"height\":" + origH
+                                            + ",\"format\":\"jpeg\"}");
+                        }
+                    }
+                    int[] dims = probePngDimensions(png);
                     String fileId = c.uploadFile("screen.png", "image/png", png);
-                    return new PultResult(0, "screenshot (shizuku, " + png.length + " B)", "",
-                            "{\"fileId\":\"" + PultClient.escape(fileId) + "\"}");
+                    return new PultResult(0,
+                            "screenshot (shizuku, " + png.length + " B)",
+                            "",
+                            "{\"fileId\":\"" + PultClient.escape(fileId)
+                                    + "\",\"width\":" + dims[0]
+                                    + ",\"height\":" + dims[1]
+                                    + ",\"format\":\"png\"}");
                 }
             } catch (Throwable error) {
                 // fall through to in-app fallback
@@ -304,10 +480,14 @@ public final class InjectedActions implements PultActions {
         }
 
         // Fallback: in-app DecorView capture when the host Activity is in foreground
-        final AtomicReference<byte[]> pngRef = new AtomicReference<byte[]>(null);
+        final AtomicReference<byte[]> imgRef = new AtomicReference<byte[]>(null);
         final AtomicReference<String> errRef = new AtomicReference<String>(null);
+        final AtomicReference<String> actualFmtRef = new AtomicReference<String>(wantedFormat);
+        final int[] dimsRef = new int[]{0, 0};
         PultResult mainRes = runOnMain(new Runnable() {
             public void run() {
+                Object bitmap = null;
+                Object scaled = null;
                 try {
                     Object activity = currentResumedActivity();
                     if (activity == null) {
@@ -322,38 +502,144 @@ public final class InjectedActions implements PultActions {
                         errRef.set("window size unavailable");
                         return;
                     }
+                    dimsRef[0] = w;
+                    dimsRef[1] = h;
                     Class<?> bmpClass = Class.forName("android.graphics.Bitmap");
                     Class<?> cfgClass = Class.forName("android.graphics.Bitmap$Config");
                     @SuppressWarnings({"unchecked", "rawtypes"})
                     Object argb = Enum.valueOf((Class<Enum>) cfgClass, "ARGB_8888");
-                    Object bitmap = bmpClass.getMethod("createBitmap", int.class, int.class, cfgClass)
+                    bitmap = bmpClass.getMethod("createBitmap", int.class, int.class, cfgClass)
                             .invoke(null, Integer.valueOf(w), Integer.valueOf(h), argb);
                     Class<?> canvasClass = Class.forName("android.graphics.Canvas");
                     Object canvas = canvasClass.getConstructor(bmpClass).newInstance(bitmap);
                     decor.getClass().getMethod("draw", canvasClass).invoke(decor, canvas);
+
+                    Object target = bitmap;
+                    if ("jpeg".equals(wantedFormat) && w > maxWidth) {
+                        int targetH = Math.max(1, (int) Math.round((double) h * maxWidth / (double) w));
+                        scaled = bmpClass.getMethod("createScaledBitmap", bmpClass, int.class, int.class, boolean.class)
+                                .invoke(null, bitmap, Integer.valueOf(maxWidth), Integer.valueOf(targetH), Boolean.TRUE);
+                        if (scaled != null) target = scaled;
+                    }
                     Class<?> fmtClass = Class.forName("android.graphics.Bitmap$CompressFormat");
-                    @SuppressWarnings({"unchecked", "rawtypes"})
-                    Object pngFmt = Enum.valueOf((Class<Enum>) fmtClass, "PNG");
-                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                    bmpClass.getMethod("compress", fmtClass, int.class, java.io.OutputStream.class)
-                            .invoke(bitmap, pngFmt, Integer.valueOf(90), bos);
-                    bmpClass.getMethod("recycle").invoke(bitmap);
-                    pngRef.set(bos.toByteArray());
+                    if ("jpeg".equals(wantedFormat)) {
+                        @SuppressWarnings({"unchecked", "rawtypes"})
+                        Object jpgFmt = Enum.valueOf((Class<Enum>) fmtClass, "JPEG");
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        bmpClass.getMethod("compress", fmtClass, int.class, java.io.OutputStream.class)
+                                .invoke(target, jpgFmt, Integer.valueOf(quality), bos);
+                        byte[] out = bos.toByteArray();
+                        if (out.length > 120 * 1024 && quality > 50) {
+                            ByteArrayOutputStream bos2 = new ByteArrayOutputStream();
+                            bmpClass.getMethod("compress", fmtClass, int.class, java.io.OutputStream.class)
+                                    .invoke(target, jpgFmt, Integer.valueOf(50), bos2);
+                            out = bos2.toByteArray();
+                        }
+                        imgRef.set(out);
+                        actualFmtRef.set("jpeg");
+                    } else {
+                        @SuppressWarnings({"unchecked", "rawtypes"})
+                        Object pngFmt = Enum.valueOf((Class<Enum>) fmtClass, "PNG");
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        bmpClass.getMethod("compress", fmtClass, int.class, java.io.OutputStream.class)
+                                .invoke(target, pngFmt, Integer.valueOf(90), bos);
+                        imgRef.set(bos.toByteArray());
+                        actualFmtRef.set("png");
+                    }
                 } catch (Throwable t) {
                     errRef.set(String.valueOf(t));
+                } finally {
+                    recycleBitmapQuietly(scaled, bitmap);
+                    recycleBitmapQuietly(bitmap, null);
                 }
             }
         });
         if (mainRes.exitCode != 0) return mainRes;
         if (errRef.get() != null) return PultResult.fail(errRef.get());
-        byte[] png = pngRef.get();
-        if (png == null || png.length == 0) return PultResult.fail("empty screenshot");
+        byte[] bytes = imgRef.get();
+        if (bytes == null || bytes.length == 0) return PultResult.fail("empty screenshot");
+        String actualFmt = actualFmtRef.get();
+        String fname = "jpeg".equals(actualFmt) ? "screen-app.jpg" : "screen-app.png";
+        String mime = "jpeg".equals(actualFmt) ? "image/jpeg" : "image/png";
         try {
-            String fileId = c.uploadFile("screen-app.png", "image/png", png);
-            return new PultResult(0, "screenshot (app window, " + png.length + " B)", "",
-                    "{\"fileId\":\"" + PultClient.escape(fileId) + "\"}");
+            String fileId = c.uploadFile(fname, mime, bytes);
+            return new PultResult(0,
+                    "screenshot (app window, " + bytes.length + " B)",
+                    "",
+                    "{\"fileId\":\"" + PultClient.escape(fileId)
+                            + "\",\"width\":" + dimsRef[0]
+                            + ",\"height\":" + dimsRef[1]
+                            + ",\"format\":\"" + actualFmt + "\"}");
         } catch (Throwable error) {
             return PultResult.fail(String.valueOf(error));
+        }
+    }
+
+    private static Object[] compressPngToJpeg(byte[] png, int quality, int maxWidth) {
+        Object bitmap = null;
+        Object scaled = null;
+        try {
+            Class<?> bfClass = Class.forName("android.graphics.BitmapFactory");
+            bitmap = bfClass.getMethod("decodeByteArray", byte[].class, int.class, int.class)
+                    .invoke(null, png, Integer.valueOf(0), Integer.valueOf(png.length));
+            if (bitmap == null) return null;
+
+            Class<?> bmpClass = Class.forName("android.graphics.Bitmap");
+            int origW = ((Integer) bmpClass.getMethod("getWidth").invoke(bitmap)).intValue();
+            int origH = ((Integer) bmpClass.getMethod("getHeight").invoke(bitmap)).intValue();
+            if (origW <= 0 || origH <= 0) return null;
+
+            Object target = bitmap;
+            if (origW > maxWidth) {
+                int targetH = Math.max(1, (int) Math.round((double) origH * maxWidth / (double) origW));
+                scaled = bmpClass.getMethod("createScaledBitmap", bmpClass, int.class, int.class, boolean.class)
+                        .invoke(null, bitmap, Integer.valueOf(maxWidth), Integer.valueOf(targetH), Boolean.TRUE);
+                if (scaled != null) target = scaled;
+            }
+
+            Class<?> fmtClass = Class.forName("android.graphics.Bitmap$CompressFormat");
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            Object jpgFmt = Enum.valueOf((Class<Enum>) fmtClass, "JPEG");
+            Method compress = bmpClass.getMethod("compress", fmtClass, int.class, java.io.OutputStream.class);
+
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            compress.invoke(target, jpgFmt, Integer.valueOf(quality), bos);
+            byte[] jpeg = bos.toByteArray();
+            if (jpeg.length > 120 * 1024 && quality > 50) {
+                ByteArrayOutputStream bos2 = new ByteArrayOutputStream();
+                compress.invoke(target, jpgFmt, Integer.valueOf(50), bos2);
+                jpeg = bos2.toByteArray();
+            }
+            if (jpeg.length == 0) return null;
+            return new Object[]{jpeg, Integer.valueOf(origW), Integer.valueOf(origH)};
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            recycleBitmapQuietly(scaled, bitmap);
+            recycleBitmapQuietly(bitmap, null);
+        }
+    }
+
+    private static int[] probePngDimensions(byte[] png) {
+        if (png != null && png.length >= 24 && isPng(png)) {
+            int w = ((png[16] & 0xff) << 24)
+                    | ((png[17] & 0xff) << 16)
+                    | ((png[18] & 0xff) << 8)
+                    | (png[19] & 0xff);
+            int h = ((png[20] & 0xff) << 24)
+                    | ((png[21] & 0xff) << 16)
+                    | ((png[22] & 0xff) << 8)
+                    | (png[23] & 0xff);
+            if (w > 0 && h > 0) return new int[]{w, h};
+        }
+        return new int[]{0, 0};
+    }
+
+    private static void recycleBitmapQuietly(Object bmp, Object skipIfSame) {
+        if (bmp == null || bmp == skipIfSame) return;
+        try {
+            bmp.getClass().getMethod("recycle").invoke(bmp);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -468,6 +754,175 @@ public final class InjectedActions implements PultActions {
         } catch (Throwable error) {
             return PultResult.fail(String.valueOf(error));
         }
+    }
+
+    private static PultResult ring(int durationMs) {
+        final int ms = clamp(durationMs, 500, 15000);
+        try {
+            Object app = currentApplication();
+            if (app == null) return PultResult.fail("application context unavailable");
+            try {
+                Object am = app.getClass().getMethod("getSystemService", String.class).invoke(app, "audio");
+                if (am != null) {
+                    am.getClass().getMethod("getStreamVolume", int.class).invoke(am, Integer.valueOf(2));
+                }
+            } catch (Throwable ignored) {
+            }
+            Class<?> rmClass = Class.forName("android.media.RingtoneManager");
+            Class<?> ctxClass = Class.forName("android.content.Context");
+            Class<?> uriClass = Class.forName("android.net.Uri");
+            Object uri = null;
+            try {
+                uri = rmClass.getMethod("getActualDefaultRingtoneUri", ctxClass, int.class)
+                        .invoke(null, app, Integer.valueOf(1));
+            } catch (Throwable ignored) {
+            }
+            if (uri == null) {
+                uri = rmClass.getMethod("getDefaultUri", int.class).invoke(null, Integer.valueOf(1));
+            }
+            if (uri == null) {
+                uri = rmClass.getMethod("getDefaultUri", int.class).invoke(null, Integer.valueOf(2));
+            }
+            if (uri == null) return PultResult.fail("ringtone uri unavailable");
+            final Object rt = rmClass.getMethod("getRingtone", ctxClass, uriClass).invoke(null, app, uri);
+            if (rt == null) return PultResult.fail("ringtone unavailable");
+            rt.getClass().getMethod("play").invoke(rt);
+            Thread stopper = new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        Thread.sleep(ms);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    try {
+                        rt.getClass().getMethod("stop").invoke(rt);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "pult-ring-stop");
+            stopper.setDaemon(true);
+            stopper.start();
+            return PultResult.ok("ringing " + ms + "ms");
+        } catch (Throwable error) {
+            return PultResult.fail(String.valueOf(error));
+        }
+    }
+
+    private static PultResult notificationsList() {
+        if (!ShizukuBridge.isReady()) {
+            return PultResult.fail("Чтение уведомлений требует Shizuku (uid 2000)");
+        }
+        try {
+            ShizukuBridge.ExecResult res = ShizukuBridge.execText(
+                    new String[]{"dumpsys", "notification", "--noredact"}, 15);
+            String dump = res.stdoutText();
+            if (res.exitCode != 0 || dump.trim().isEmpty()) {
+                res = ShizukuBridge.execText(new String[]{"dumpsys", "notification"}, 15);
+                dump = res.stdoutText();
+            }
+            if (res.exitCode != 0 && dump.trim().isEmpty()) {
+                return new PultResult(res.exitCode, "", res.stderr, "{}");
+            }
+            List<String[]> items = parseNotificationsDump(dump);
+            StringBuilder stdout = new StringBuilder();
+            StringBuilder json = new StringBuilder();
+            json.append("{\"count\":").append(items.size()).append(",\"notifications\":[");
+            for (int i = 0; i < items.size(); i++) {
+                String[] it = items.get(i);
+                if (i > 0) {
+                    stdout.append('\n');
+                    json.append(',');
+                }
+                stdout.append(it[0]).append(" | ").append(it[1]).append(" | ").append(it[2]);
+                json.append("{\"packageName\":\"").append(PultClient.escape(it[0]))
+                        .append("\",\"title\":\"").append(PultClient.escape(it[1]))
+                        .append("\",\"text\":\"").append(PultClient.escape(it[2]))
+                        .append("\"}");
+            }
+            json.append("]}");
+            String text = items.isEmpty() ? "(нет активных уведомлений)" : stdout.toString();
+            return new PultResult(0, text, "", json.toString());
+        } catch (Throwable error) {
+            return PultResult.fail(String.valueOf(error));
+        }
+    }
+
+    private static List<String[]> parseNotificationsDump(String dump) {
+        List<String[]> out = new ArrayList<String[]>();
+        if (dump == null || dump.isEmpty()) return out;
+        String[] lines = dump.split("\\r?\\n");
+        String curPkg = null;
+        String curTitle = "";
+        String curText = "";
+        String curBigText = "";
+        boolean inRecord = false;
+        for (int i = 0; i < lines.length; i++) {
+            String raw = lines[i];
+            String trimmed = raw.trim();
+            if (trimmed.startsWith("Snoozed notifications")
+                    || trimmed.startsWith("Historical notifications")
+                    || trimmed.startsWith("Notification History")
+                    || trimmed.startsWith("AggregatedStats")) {
+                break;
+            }
+            if (trimmed.startsWith("NotificationRecord(")) {
+                if (inRecord && curPkg != null && !curPkg.isEmpty()) {
+                    out.add(new String[]{curPkg, curTitle, curText.isEmpty() ? curBigText : curText});
+                    if (out.size() >= 50) return out;
+                }
+                inRecord = true;
+                curPkg = extractDumpField(trimmed, "pkg=");
+                curTitle = "";
+                curText = "";
+                curBigText = "";
+                continue;
+            }
+            if (!inRecord) continue;
+            if ((curPkg == null || curPkg.isEmpty()) && trimmed.startsWith("pkg=")) {
+                curPkg = extractDumpField(trimmed, "pkg=");
+            }
+            if (curTitle.isEmpty() && trimmed.contains("android.title=")) {
+                curTitle = extractExtraValue(trimmed, "android.title=");
+            }
+            if (curText.isEmpty() && trimmed.contains("android.text=")) {
+                curText = extractExtraValue(trimmed, "android.text=");
+            }
+            if (curBigText.isEmpty() && trimmed.contains("android.bigText=")) {
+                curBigText = extractExtraValue(trimmed, "android.bigText=");
+            }
+        }
+        if (inRecord && curPkg != null && !curPkg.isEmpty() && out.size() < 50) {
+            out.add(new String[]{curPkg, curTitle, curText.isEmpty() ? curBigText : curText});
+        }
+        return out;
+    }
+
+    private static String extractDumpField(String line, String key) {
+        int pos = line.indexOf(key);
+        if (pos < 0) return "";
+        int start = pos + key.length();
+        int end = start;
+        while (end < line.length()) {
+            char ch = line.charAt(end);
+            if (ch == ' ' || ch == '\t' || ch == ')' || ch == ',') break;
+            end++;
+        }
+        return line.substring(start, end).trim();
+    }
+
+    private static String extractExtraValue(String line, String key) {
+        int pos = line.indexOf(key);
+        if (pos < 0) return "";
+        String val = line.substring(pos + key.length()).trim();
+        if ("null".equals(val)) return "";
+        int parenOpen = val.indexOf('(');
+        if (parenOpen > 0 && parenOpen <= 24 && val.endsWith(")")) {
+            String prefix = val.substring(0, parenOpen).trim();
+            if ("String".equals(prefix) || "SpannableString".equals(prefix) || "CharSequence".equals(prefix)) {
+                return val.substring(parenOpen + 1, val.length() - 1).trim();
+            }
+        }
+        return val;
     }
 
     private static PultResult notifyUser(String title, String body) {
@@ -673,28 +1128,91 @@ public final class InjectedActions implements PultActions {
                         }
                     });
                     StringBuilder sb = new StringBuilder();
+                    StringBuilder json = new StringBuilder();
+                    json.append("{\"path\":\"").append(PultClient.escape(target.getPath())).append("\",\"entries\":[");
                     sb.append(target.getPath()).append(" (").append(entries.length).append(")\n");
                     int limit = Math.min(entries.length, FILE_LIST_LIMIT);
                     for (int i = 0; i < limit; i++) {
                         File f = entries[i];
-                        if (f.isDirectory()) sb.append("[dir] ").append(f.getName()).append("\n");
-                        else sb.append("[file ").append(f.length()).append(" B] ").append(f.getName()).append("\n");
+                        boolean isDir = f.isDirectory();
+                        long size = isDir ? 0L : f.length();
+                        if (isDir) sb.append("[dir] ").append(f.getName()).append("\n");
+                        else sb.append("[file ").append(size).append(" B] ").append(f.getName()).append("\n");
+                        if (i > 0) json.append(',');
+                        json.append("{\"name\":\"").append(PultClient.escape(f.getName()))
+                                .append("\",\"dir\":").append(isDir)
+                                .append(",\"size\":").append(size).append('}');
                     }
+                    json.append("]}");
                     if (entries.length > limit) sb.append("... ещё ").append(entries.length - limit).append("\n");
-                    return PultResult.ok(sb.toString());
+                    return new PultResult(0, sb.toString(), "", json.toString());
                 }
             } else if (target.exists()) {
-                return PultResult.ok("[file " + target.length() + " B] " + target.getName());
+                String json = "{\"path\":\"" + PultClient.escape(target.getPath())
+                        + "\",\"entries\":[{\"name\":\"" + PultClient.escape(target.getName())
+                        + "\",\"dir\":false,\"size\":" + target.length() + "}]}";
+                return new PultResult(0, "[file " + target.length() + " B] " + target.getName(), "", json);
             }
             if (ShizukuBridge.isReady()) {
                 ShizukuBridge.ExecResult res = ShizukuBridge.execText(
                         new String[]{"ls", "-la", target.getPath()}, 15);
-                return new PultResult(res.exitCode, res.stdoutText(), res.stderr, "{}");
+                String out = res.stdoutText();
+                String payload = res.exitCode == 0 ? parseLsEntriesJson(target.getPath(), out) : "{}";
+                return new PultResult(res.exitCode, out, res.stderr, payload);
             }
             return PultResult.fail(target.exists() ? "cannot read directory: " + target.getPath() : "not found: " + target.getPath());
         } catch (Throwable error) {
             return PultResult.fail(String.valueOf(error));
         }
+    }
+
+    private static String parseLsEntriesJson(String dirPath, String lsOutput) {
+        StringBuilder json = new StringBuilder();
+        json.append("{\"path\":\"").append(PultClient.escape(dirPath)).append("\",\"entries\":[");
+        if (lsOutput != null && !lsOutput.isEmpty()) {
+            String[] lines = lsOutput.split("\\r?\\n");
+            int count = 0;
+            for (int i = 0; i < lines.length && count < FILE_LIST_LIMIT; i++) {
+                String line = lines[i].trim();
+                if (line.isEmpty() || line.startsWith("total ")) continue;
+                char kind = line.charAt(0);
+                if (kind != 'd' && kind != '-' && kind != 'l') continue;
+                String[] cols = line.split("\\s+", 8);
+                if (cols.length < 7) continue;
+                String namePart = cols.length >= 8 ? cols[7] : cols[6];
+                long size = 0L;
+                for (int c = 3; c < cols.length - 1; c++) {
+                    if (cols[c].matches("\\d+")) {
+                        try {
+                            size = Long.parseLong(cols[c]);
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                    if (cols[c].matches("\\d{4}-\\d{2}-\\d{2}") && c + 2 < cols.length) {
+                        StringBuilder nb = new StringBuilder();
+                        for (int k = c + 2; k < cols.length; k++) {
+                            if (k > c + 2) nb.append(' ');
+                            nb.append(cols[k]);
+                        }
+                        namePart = nb.toString();
+                        break;
+                    }
+                }
+                if (kind == 'l') {
+                    int arrow = namePart.indexOf(" -> ");
+                    if (arrow > 0) namePart = namePart.substring(0, arrow);
+                }
+                if (".".equals(namePart) || "..".equals(namePart) || namePart.isEmpty()) continue;
+                boolean isDir = (kind == 'd' || kind == 'l');
+                if (count > 0) json.append(',');
+                json.append("{\"name\":\"").append(PultClient.escape(namePart))
+                        .append("\",\"dir\":").append(isDir)
+                        .append(",\"size\":").append(isDir ? 0L : size).append('}');
+                count++;
+            }
+        }
+        json.append("]}");
+        return json.toString();
     }
 
     private PultResult fileDownload(String rawPath) {

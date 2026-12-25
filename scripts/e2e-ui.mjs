@@ -194,6 +194,7 @@ const cookie = (loginAttempt.headers.get("set-cookie") || "").split(";")[0];
 
 const me = await jsonApi("/api/panel/me", cookie);
 assert(me.response.status === 200 && me.data.name === "owner", `GET /api/panel/me failed: ${JSON.stringify(me.data)}`);
+assert(me.data.isOwner === true, `GET /api/panel/me missing isOwner=true for owner: ${JSON.stringify(me.data)}`);
 
 let appHtml = "";
 for (const page of ["/", "/control", "/pair", "/patcher", "/lab"]) {
@@ -224,6 +225,7 @@ assert(appHtml.includes("overscroll-behavior: contain"), "panel missing dialog s
 assert(appHtml.includes("EventSource"), "panel missing live SSE EventSource integration");
 checkScriptsSyntax("panel", appHtml);
 const rawAppSource = await readFile(path.join(process.cwd(), "src", "panel", "app.html"), "utf8");
+checkScriptsSyntax("panel-source", rawAppSource);
 checkFormLabels("panel", rawAppSource);
 checkContrastPairs("panel", rawAppSource, [
   ["--ink", "--bg"],
@@ -234,6 +236,24 @@ checkContrastPairs("panel", rawAppSource, [
   ["--ok", "--bg-elev"],
   ["--warn", "--bg-elev"],
 ]);
+
+// 3b. M4 UI feature & strict CSP checks
+assert(!/<script\b[^>]*\bsrc=["']https?:\/\//i.test(rawAppSource), "panel must not load external scripts (CSP)");
+assert(!/<link\b[^>]*\bhref=["']https?:\/\//i.test(rawAppSource), "panel must not load external stylesheets (CSP)");
+assert(rawAppSource.includes("screenWidth") && rawAppSource.includes("ramFreeMb") && rawAppSource.includes("batteryTempC") && rawAppSource.includes("activeApp"), "panel missing R1.5 extended telemetry display");
+assert(rawAppSource.includes('draggable="false"') && rawAppSource.includes("touch-action: none") && rawAppSource.includes("user-select: none") && rawAppSource.includes("cursor: crosshair"), "panel missing interactive screenshot CSS/attrs");
+for (const keyName of ["BACK", "HOME", "RECENTS", "VOLUME_DOWN", "VOLUME_UP", "POWER"]) {
+  assert(rawAppSource.includes(`data-keyevent="${keyName}"`), `panel missing Android nav button ${keyName}`);
+}
+assert(rawAppSource.includes('id="ctrl-input-text"') && rawAppSource.includes('id="live-screen-toggle"') && rawAppSource.includes("liveScreenInFlightCmdId"), "panel missing interactive text input or live screen toggle");
+assert(rawAppSource.includes('id="ctrl-file-browser"') && rawAppSource.includes('id="ctrl-fb-dropzone"') && rawAppSource.includes("data-fb-cd=") && rawAppSource.includes("data-fb-download="), "panel missing visual file manager");
+assert(rawAppSource.includes('id="ctrl-app-manager"') && rawAppSource.includes('id="app-list-search"') && rawAppSource.includes("clear_app_data") && rawAppSource.includes("uninstall_app"), "panel missing visual app manager");
+assert(rawAppSource.includes("function qrSvg(") && rawAppSource.includes('shape-rendering="crispEdges"') && rawAppSource.includes("#ffffff") && rawAppSource.includes("#000000"), "panel missing pure inline SVG QR code generator");
+assert(rawAppSource.includes("data-dev-select=") && rawAppSource.includes("Проверить связь на всех") && rawAppSource.includes("Установить APK на выбранные") && rawAppSource.includes("Отправить уведомление"), "panel missing bulk device selection toolbar");
+assert(rawAppSource.includes('id="dlg-bulk-install"') && rawAppSource.includes('id="dlg-bulk-notify"') && rawAppSource.includes('id="dlg-user-pass"'), "panel missing native <dialog> modals for bulk actions / accounts");
+assert(rawAppSource.includes("Аккаунты") && rawAppSource.includes("/api/panel/users"), "panel missing owner Accounts management UI");
+assert(rawAppSource.includes('accept=".apk,.xapk,.apks') && rawAppSource.includes("bundleExtractable"), "panel missing .xapk/.apks bundle inspect UI");
+assert(rawAppSource.includes('id="p-foreground"') && rawAppSource.includes('id="p-autostart"') && rawAppSource.includes('id="p-keystore"') && rawAppSource.includes('id="p-ks-alias"') && rawAppSource.includes('id="p-ks-pass"') && rawAppSource.includes('id="p-key-pass"'), "panel missing foreground/autostart/keystore UI options");
 
 // 4. Live SSE wakeup check (/api/panel/live)
 {
@@ -308,6 +328,19 @@ try {
     body: "{}",
   });
   assert(cancelled.response.status === 200 && cancelled.data.command?.status === "failed", "command cancel failed");
+
+  // Interactive input command validation (tap/swipe/keyevent/text)
+  const tapCmd = await jsonApi(`/api/panel/devices/${devId}/commands`, cookie, {
+    method: "POST",
+    body: JSON.stringify({ type: "input", payload: { mode: "tap", x: 120, y: 340 } }),
+  });
+  assert(tapCmd.response.status === 201 && tapCmd.data.command?.type === "input", `input tap queue failed: ${JSON.stringify(tapCmd.data)}`);
+
+  const badKey = await jsonApi(`/api/panel/devices/${devId}/commands`, cookie, {
+    method: "POST",
+    body: JSON.stringify({ type: "input", payload: { mode: "keyevent", key: "INVALID_KEY" } }),
+  });
+  assert(badKey.response.status === 400, `invalid keyevent must return 400, got ${badKey.response.status}`);
 
   const revoked = await jsonApi(`/api/panel/devices/${devId}/revoke`, cookie, { method: "POST", body: "{}" });
   assert(revoked.response.status === 200, "revoke failed");
@@ -438,4 +471,40 @@ assert(
   "rejected patcher rules must not leave orphan device",
 );
 
-console.log("ui e2e ok (pages, a11y, contrast, SSE, device/file lifecycle, simulator, patcher v2 validation)");
+// 7b. XAPK bundle inspect check
+const xapkBytes = makeMinimalApk({ "base.apk": validApkBytes, "split_config.arm64_v8a.apk": validApkBytes });
+const inspXapkForm = new FormData();
+inspXapkForm.set("file", new Blob([xapkBytes], { type: "application/octet-stream" }), "sample.xapk");
+const inspXapk = await jsonApi("/api/panel/patcher/inspect", cookie, { method: "POST", body: inspXapkForm });
+assert(
+  inspXapk.response.status === 200 &&
+    inspXapk.data.inspect?.valid === false &&
+    inspXapk.data.inspect?.bundleExtractable === true &&
+    inspXapk.data.inspect?.baseApkEntry === "base.apk",
+  `xapk inspect failed: ${JSON.stringify(inspXapk.data)}`,
+);
+
+// 8. Owner Accounts API check (/api/panel/users GET/POST/PATCH/DELETE)
+const usersList = await jsonApi("/api/panel/users", cookie);
+assert(usersList.response.status === 200 && Array.isArray(usersList.data.users), "GET /api/panel/users failed");
+const tmpUserName = `ui_tmp_${Date.now().toString(36)}`;
+const createdUser = await jsonApi("/api/panel/users", cookie, {
+  method: "POST",
+  body: JSON.stringify({ username: tmpUserName, password: "ui-test-password-123" }),
+});
+assert(createdUser.response.status === 201 && createdUser.data.userId, `POST /api/panel/users failed: ${JSON.stringify(createdUser.data)}`);
+try {
+  const patchedUser = await jsonApi("/api/panel/users", cookie, {
+    method: "PATCH",
+    body: JSON.stringify({ userId: createdUser.data.userId, password: "ui-test-password-456" }),
+  });
+  assert(patchedUser.response.status === 200, "PATCH /api/panel/users failed");
+} finally {
+  const deletedUser = await jsonApi("/api/panel/users", cookie, {
+    method: "DELETE",
+    body: JSON.stringify({ userId: createdUser.data.userId }),
+  });
+  assert(deletedUser.response.status === 200, "DELETE /api/panel/users failed");
+}
+
+console.log("ui e2e ok (pages, a11y, contrast, SSE, device/file lifecycle, simulator, patcher v2 + bundle + accounts)");

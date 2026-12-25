@@ -178,6 +178,9 @@ def _sdk_sources_ok():
             "ShizukuBridge.java",
             "ShizukuAppBinder.java",
             "PultShizukuProvider.java",
+            "PultNetworkMonitor.java",
+            "PultForegroundService.java",
+            "PultBootReceiver.java",
             os.path.join("moe", "shizuku", "api", "BinderContainer.java"),
         )
     ]
@@ -293,6 +296,124 @@ def _zip_entry_contains(zf, name, needle, max_bytes=32 * 1024 * 1024):
     return False
 
 
+def _validate_zip_entry(entry_name, allow_dir=False):
+    if not isinstance(entry_name, str) or not entry_name or "\0" in entry_name:
+        raise ValueError(f"некорректное имя записи в архиве: {entry_name!r}")
+    norm = entry_name.replace("\\", "/")
+    if norm.startswith("/") or re.match(r"^[a-zA-Z]:", norm):
+        raise ValueError(f"абсолютный путь в архиве запрещён: {entry_name!r}")
+    if norm.endswith("/"):
+        if not allow_dir:
+            raise ValueError(f"ожидался файл, а не каталог в архиве: {entry_name!r}")
+        norm = norm.rstrip("/")
+        if not norm:
+            raise ValueError(f"некорректный путь в архиве: {entry_name!r}")
+    parts = norm.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"path traversal (Zip Slip) в архиве запрещён: {entry_name!r}")
+    return norm
+
+
+def _safe_zip_extract_file(zf, entry_name, dest_path, max_bytes=512 * 1024 * 1024):
+    _validate_zip_entry(entry_name, allow_dir=False)
+    zi = zf.getinfo(entry_name)
+    if zi.is_dir():
+        raise ValueError(f"запись {entry_name!r} является каталогом")
+    unix_mode = (zi.external_attr >> 16) & 0o170000
+    if unix_mode == 0o120000:
+        raise ValueError(f"символическая ссылка в архиве запрещена: {entry_name!r}")
+    dest_dir = os.path.realpath(os.path.dirname(os.path.abspath(dest_path)))
+    dest_real = os.path.realpath(dest_path)
+    if os.path.commonpath([dest_dir, dest_real]) != dest_dir or dest_real == dest_dir:
+        raise ValueError(f"целевой путь выходит за пределы каталога: {dest_path!r}")
+    os.makedirs(dest_dir, exist_ok=True)
+    tmp_path = dest_real + ".part"
+    written = 0
+    try:
+        with zf.open(zi, "r") as src, open(tmp_path, "wb") as dst:
+            while True:
+                chunk = src.read(262144)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_bytes:
+                    raise ValueError(f"запись {entry_name!r} превышает допустимый размер ({max_bytes} байт)")
+                dst.write(chunk)
+        os.replace(tmp_path, dest_real)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+    return dest_real
+
+
+def _find_bundle_base_entry(zf, names):
+    apk_entries = [n for n in names if not n.endswith("/") and n.lower().endswith(".apk")]
+    split_count = len(apk_entries)
+    if not apk_entries:
+        return "", 0, False
+
+    apk_set = set(apk_entries)
+    candidates = []
+
+    if "manifest.json" in set(names):
+        try:
+            _validate_zip_entry("manifest.json", allow_dir=False)
+            with zf.open("manifest.json", "r") as mf:
+                raw = mf.read(2 * 1024 * 1024)
+            manifest_data = json.loads(raw.decode("utf-8"))
+            if isinstance(manifest_data, dict):
+                split_apks = manifest_data.get("split_apks")
+                if isinstance(split_apks, list):
+                    for item in split_apks:
+                        if isinstance(item, dict) and item.get("id") in ("base", "base-master"):
+                            f_entry = item.get("file")
+                            if isinstance(f_entry, str) and f_entry in apk_set and f_entry not in candidates:
+                                candidates.append(f_entry)
+        except Exception:
+            pass
+
+    for preferred in ("base.apk", "splits/base-master.apk", "base-master.apk"):
+        if preferred in apk_set and preferred not in candidates:
+            candidates.append(preferred)
+
+    non_config = [
+        n for n in apk_entries
+        if n not in candidates and not os.path.basename(n).lower().startswith(("config.", "split_config."))
+    ]
+    rest = [n for n in apk_entries if n not in candidates and n not in non_config]
+    candidates.extend(non_config)
+    candidates.extend(rest)
+
+    for entry in candidates:
+        try:
+            _validate_zip_entry(entry, allow_dir=False)
+            zi = zf.getinfo(entry)
+            if ((zi.external_attr >> 16) & 0o170000) == 0o120000:
+                continue
+            with zf.open(zi, "r") as inner_stream:
+                with zipfile.ZipFile(inner_stream, "r") as inner_zf:
+                    if "AndroidManifest.xml" in inner_zf.namelist():
+                        return entry, split_count, True
+        except Exception:
+            continue
+
+    return "", split_count, False
+
+
+def extract_bundle_base(bundle_path, dest_apk_path):
+    """Безопасно извлекает base.apk из .xapk/.apks архива (с проверкой Zip Slip)."""
+    with zipfile.ZipFile(bundle_path, "r") as zf:
+        names = zf.namelist()
+        for name in names:
+            _validate_zip_entry(name, allow_dir=name.endswith("/"))
+        base_entry, _split_count, extractable = _find_bundle_base_entry(zf, names)
+        if not extractable or not base_entry:
+            raise SystemExit("в XAPK/APKS-архиве не найден извлекаемый base.apk с AndroidManifest.xml")
+        _safe_zip_extract_file(zf, base_entry, dest_apk_path)
+        return base_entry
+
+
 def inspect_apk(apk_path):
     """Быстрая проверка APK на чистом Python (без JDK и apktool)."""
     info = {
@@ -306,6 +427,9 @@ def inspect_apk(apk_path):
         "dexCount": 0,
         "abis": [],
         "isSplitOrBundle": False,
+        "baseApkEntry": "",
+        "splitCount": 0,
+        "bundleExtractable": False,
         "signatureSchemes": [],
         "alreadyPatched": False,
         "warnings": [],
@@ -355,6 +479,12 @@ def inspect_apk(apk_path):
             info["dexCount"] = len(dex_names)
             info["abis"] = sorted(abis)
 
+            if not info["hasManifest"] and info["isSplitOrBundle"]:
+                base_entry, split_count, extractable = _find_bundle_base_entry(zf, names)
+                info["baseApkEntry"] = base_entry
+                info["splitCount"] = split_count
+                info["bundleExtractable"] = extractable
+
             for dex_name in dex_names:
                 try:
                     if _zip_entry_contains(zf, dex_name, PULT_MARKER_BYTES):
@@ -378,7 +508,13 @@ def inspect_apk(apk_path):
 
     if not info["hasManifest"]:
         if info["isSplitOrBundle"]:
-            info["error"] = "Обнаружен AAB/XAPK/сплит-архив без корневого AndroidManifest.xml — сначала извлеките base.apk"
+            if info["bundleExtractable"]:
+                info["error"] = (
+                    f"Обнаружен XAPK/APKS-архив (base: {info['baseApkEntry']}, сплитов: {info['splitCount']}) — "
+                    "будет автоматически извлечён base.apk"
+                )
+            else:
+                info["error"] = "Обнаружен AAB/XAPK/сплит-архив без корневого AndroidManifest.xml — сначала извлеките base.apk"
         else:
             info["error"] = "В архиве отсутствует AndroidManifest.xml — это не APK"
         return info
@@ -563,9 +699,70 @@ def load_rules(path):
 
 # ------------------------------------------------------------------ SDK -> smali
 
-def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=False, pult_pkg=DEFAULT_PULT_PKG, enable_shizuku=True):
+def _get_sdk_cache_dir():
+    return os.environ.get("PULT_SDK_CACHE") or os.path.join(TOOLS, "sdk-cache")
+
+
+def _assert_no_android_smali(smali_dir):
+    leaked = globmod.glob(os.path.join(smali_dir, "android", "**", "*.smali"), recursive=True)
+    if leaked:
+        raise RuntimeError(f"обнаружена утечка классов android-stubs в sdk-smali: {leaked[:5]}")
+
+
+def _compute_sdk_cache_key(source_files, tpl_path, stub_files, min_api, pult_pkg, enable_shizuku, javac_bin):
+    h = hashlib.sha256()
+    h.update(b"pult-sdk-cache-v1\0")
+    h.update(f"{min_api}\0{pult_pkg}\0{bool(enable_shizuku)}\0".encode("utf-8"))
+    javac_ver = _probe_cmd_version(javac_bin, ["-version"]).get("version", "")
+    r8_sha = _sha256_file(R8) if os.path.isfile(R8) else "missing"
+    h.update(f"{javac_ver}\0{r8_sha}\0".encode("utf-8"))
+    for path in sorted(source_files):
+        rel = os.path.relpath(path, HERE).replace(os.sep, "/")
+        h.update(rel.encode("utf-8") + b"\0")
+        with open(path, "rb") as f:
+            h.update(f.read())
+        h.update(b"\0")
+    h.update(b"Config.template\0")
+    with open(tpl_path, "rb") as f:
+        h.update(f.read())
+    h.update(b"\0")
+    for path in sorted(stub_files):
+        rel = os.path.relpath(path, ANDROID_STUBS_DIR).replace(os.sep, "/")
+        h.update(rel.encode("utf-8") + b"\0")
+        with open(path, "rb") as f:
+            h.update(f.read())
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _copy_tree(src_dir, dst_dir, skip_rel=None):
+    for root, _dirs, files in os.walk(src_dir):
+        rel_root = os.path.relpath(root, src_dir)
+        for name in files:
+            rel = name if rel_root == "." else os.path.join(rel_root, name)
+            rel_posix = rel.replace(os.sep, "/")
+            if skip_rel and skip_rel(rel_posix):
+                continue
+            dst_path = os.path.join(dst_dir, rel)
+            os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+            shutil.copyfile(os.path.join(root, name), dst_path)
+
+
+def build_sdk_smali(
+    workdir,
+    base_url,
+    token,
+    enabled,
+    min_api,
+    allow_shell=False,
+    pult_pkg=DEFAULT_PULT_PKG,
+    enable_shizuku=True,
+    foreground_service=False,
+    use_cache=True,
+):
     pult_pkg = validate_pult_package(pult_pkg)
     pkg_dir = os.path.join(*pult_pkg.split("."))
+    pkg_slash = pult_pkg.replace(".", "/")
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
     javac = _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
     src = os.path.join(workdir, "sdk-src")
@@ -575,25 +772,100 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=Fals
     smali = os.path.join(workdir, "sdk-smali")
     os.makedirs(os.path.join(src, pkg_dir), exist_ok=True)
 
-    # 1. Compile minimal compile-time-only Android stubs (never passed to d8)
-    stub_files = globmod.glob(os.path.join(ANDROID_STUBS_DIR, "**", "*.java"), recursive=True)
+    stub_files = sorted(globmod.glob(os.path.join(ANDROID_STUBS_DIR, "**", "*.java"), recursive=True))
     if not stub_files:
         raise FileNotFoundError(f"нет android-stubs в {ANDROID_STUBS_DIR}")
-    os.makedirs(stubs_classes, exist_ok=True)
-    sh([javac, "--release", "8", "-encoding", "UTF-8", "-d", stubs_classes, *stub_files])
 
-    # 2. Copy SDK + bridge sources (rewriting package dev.pult.sdk -> pult_pkg if customized)
     sdk_java = [os.path.join(SDK_JAVA_DIR, n) for n in ("PultClient.java", "PultActions.java")]
     for p in sdk_java:
         if not os.path.isfile(p):
             raise FileNotFoundError(f"нет {p} (задайте PULT_SDK_JAVA)")
-    extra_names = ["Injected.java", "InjectedActions.java", "ShizukuBridge.java", "ShizukuAppBinder.java"]
+    extra_names = [
+        "Injected.java",
+        "InjectedActions.java",
+        "ShizukuBridge.java",
+        "ShizukuAppBinder.java",
+        "PultNetworkMonitor.java",
+        "PultForegroundService.java",
+        "PultBootReceiver.java",
+    ]
     if enable_shizuku:
         extra_names.append("PultShizukuProvider.java")
     extra = [os.path.join(SDK_EXTRA_SRC, n) for n in extra_names]
     for p in extra:
         if not os.path.isfile(p):
             raise FileNotFoundError(f"нет {p} (задайте PULT_PATCHER_SRC)")
+
+    all_non_config = [*sdk_java, *extra]
+    bc_src = os.path.join(SDK_EXTRA_SRC, "moe", "shizuku", "api", "BinderContainer.java")
+    if enable_shizuku:
+        if not os.path.isfile(bc_src):
+            raise FileNotFoundError(f"нет {bc_src}")
+        all_non_config.append(bc_src)
+
+    tpl_path = os.path.join(SDK_EXTRA_SRC, "Config.template")
+    with open(tpl_path, encoding="utf-8") as f:
+        tpl = f.read()
+    cfg = (
+        tpl.replace("%%PACKAGE%%", pult_pkg)
+           .replace("%%BASE_URL%%", base_url.replace("\\", "\\\\").replace('"', '\\"'))
+           .replace("%%TOKEN%%", token.replace("\\", "\\\\").replace('"', '\\"'))
+           .replace("%%ENABLED%%", "true" if enabled else "false")
+           .replace("%%ALLOW_SHELL%%", "true" if allow_shell else "false")
+           .replace("%%FOREGROUND_SERVICE%%", "true" if foreground_service else "false")
+    )
+    cfg_java = os.path.join(src, pkg_dir, "Config.java")
+    with open(cfg_java, "w", encoding="utf-8") as f:
+        f.write(cfg)
+
+    cache_root = _get_sdk_cache_dir()
+    cache_key = None
+    cache_entry = None
+    if use_cache:
+        cache_key = _compute_sdk_cache_key(
+            all_non_config, tpl_path, stub_files, min_api, pult_pkg, enable_shizuku, javac
+        )
+        cache_entry = os.path.join(cache_root, cache_key)
+        cache_classes = os.path.join(cache_entry, "sdk-classes")
+        cache_smali = os.path.join(cache_entry, "sdk-smali")
+        cache_ready = os.path.join(cache_entry, ".ready")
+        if os.path.isfile(cache_ready) and os.path.isdir(cache_classes) and os.path.isdir(cache_smali):
+            print(f"* SDK cache hit ({cache_key[:12]}): пересобираю только Config.smali", flush=True)
+            cfg_classes = os.path.join(workdir, "sdk-config-classes")
+            cfg_dexdir = os.path.join(workdir, "sdk-config-dex")
+            cfg_smali = os.path.join(workdir, "sdk-config-smali")
+            os.makedirs(cfg_classes, exist_ok=True)
+            os.makedirs(cfg_dexdir, exist_ok=True)
+            os.makedirs(cfg_smali, exist_ok=True)
+            sh([javac, "--release", "8", "-encoding", "UTF-8", "-cp", cache_classes, "-d", cfg_classes, cfg_java])
+            cfg_class_files = globmod.glob(os.path.join(cfg_classes, "**", "Config*.class"), recursive=True)
+            if not cfg_class_files:
+                raise RuntimeError("javac не создал Config.class")
+            sh([java, JAVA_OPTS, "-cp", R8, "com.android.tools.r8.D8",
+                "--release", "--min-api", str(min_api), "--output", cfg_dexdir, *cfg_class_files])
+            cfg_dex = os.path.join(cfg_dexdir, "classes.dex")
+            if not os.path.isfile(cfg_dex):
+                raise RuntimeError("d8 не создал classes.dex для Config")
+            driver_cls = ensure_baksmali_driver()
+            sh([java, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
+                "BaksmaliDriver", cfg_dex, cfg_smali, str(min_api)])
+
+            cfg_prefix = f"{pkg_slash}/Config"
+            os.makedirs(smali, exist_ok=True)
+            _copy_tree(
+                cache_smali,
+                smali,
+                skip_rel=lambda rel: rel == f"{cfg_prefix}.smali" or rel.startswith(f"{cfg_prefix}$"),
+            )
+            _copy_tree(cfg_smali, smali)
+            _assert_no_android_smali(smali)
+            return smali
+
+    # Cache miss (or --no-cache): compile android-stubs (compile-time ONLY, never passed to d8)
+    os.makedirs(stubs_classes, exist_ok=True)
+    sh([javac, "--release", "8", "-encoding", "UTF-8", "-d", stubs_classes, *stub_files])
+
+    # Copy SDK + bridge sources (rewriting package dev.pult.sdk -> pult_pkg if customized)
     for p in (*sdk_java, *extra):
         with open(p, encoding="utf-8") as f:
             java_src = f.read()
@@ -610,25 +882,12 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=Fals
 
     # Shizuku wire-compatible BinderContainer must ALWAYS keep package moe.shizuku.api
     if enable_shizuku:
-        bc_src = os.path.join(SDK_EXTRA_SRC, "moe", "shizuku", "api", "BinderContainer.java")
-        if not os.path.isfile(bc_src):
-            raise FileNotFoundError(f"нет {bc_src}")
         bc_dst_dir = os.path.join(src, "moe", "shizuku", "api")
         os.makedirs(bc_dst_dir, exist_ok=True)
         shutil.copyfile(bc_src, os.path.join(bc_dst_dir, "BinderContainer.java"))
 
-    with open(os.path.join(SDK_EXTRA_SRC, "Config.template"), encoding="utf-8") as f:
-        tpl = f.read()
-    cfg = (tpl.replace("%%PACKAGE%%", pult_pkg)
-              .replace("%%BASE_URL%%", base_url.replace("\\", "\\\\").replace('"', '\\"'))
-              .replace("%%TOKEN%%", token.replace("\\", "\\\\").replace('"', '\\"'))
-              .replace("%%ENABLED%%", "true" if enabled else "false")
-              .replace("%%ALLOW_SHELL%%", "true" if allow_shell else "false"))
-    with open(os.path.join(src, pkg_dir, "Config.java"), "w", encoding="utf-8") as f:
-        f.write(cfg)
-
     java_files = globmod.glob(os.path.join(src, "**", "*.java"), recursive=True)
-    print(f"* компилирую SDK (javac, {len(java_files)} файлов, target 8, pkg={pult_pkg}, shizuku={enable_shizuku}, allow_shell={allow_shell})", flush=True)
+    print(f"* компилирую SDK (javac, {len(java_files)} файлов, target 8, pkg={pult_pkg}, shizuku={enable_shizuku}, allow_shell={allow_shell}, fg={foreground_service})", flush=True)
     os.makedirs(classes, exist_ok=True)
     sh([javac, "--release", "8", "-encoding", "UTF-8", "-cp", stubs_classes, "-d", classes, *java_files])
 
@@ -645,6 +904,27 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=Fals
     driver_cls = ensure_baksmali_driver()
     sh([java, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
         "BaksmaliDriver", dex, smali, str(min_api)])
+    _assert_no_android_smali(smali)
+
+    if use_cache and cache_entry:
+        os.makedirs(cache_root, exist_ok=True)
+        tmp_entry = os.path.join(cache_root, f".tmp-{cache_key}-{os.getpid()}")
+        try:
+            shutil.rmtree(tmp_entry, ignore_errors=True)
+            os.makedirs(tmp_entry, exist_ok=True)
+            shutil.copytree(classes, os.path.join(tmp_entry, "sdk-classes"))
+            shutil.copytree(smali, os.path.join(tmp_entry, "sdk-smali"))
+            with open(os.path.join(tmp_entry, ".ready"), "w", encoding="utf-8") as f:
+                f.write("ok\n")
+            if not os.path.exists(cache_entry):
+                try:
+                    os.replace(tmp_entry, cache_entry)
+                    print(f"* SDK сохранён в кэш ({cache_key[:12]})", flush=True)
+                except OSError:
+                    pass
+        finally:
+            shutil.rmtree(tmp_entry, ignore_errors=True)
+
     return smali
 
 
@@ -728,7 +1008,18 @@ def _strip_final_from_class(decoded, full_class_name):
     return False
 
 
-def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_label=None, smali_dir=None, pult_pkg=DEFAULT_PULT_PKG, enable_shizuku=True):
+def patch_manifest_and_hook(
+    decoded,
+    min_sdk,
+    base_url="",
+    cleartext=None,
+    app_label=None,
+    smali_dir=None,
+    pult_pkg=DEFAULT_PULT_PKG,
+    enable_shizuku=True,
+    foreground_service=False,
+    autostart=False,
+):
     pult_pkg = validate_pult_package(pult_pkg)
     pult_class = f"{pult_pkg}.PultApp"
     pkg_slash = pult_pkg.replace(".", "/")
@@ -753,10 +1044,22 @@ def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_l
     else:
         resolved_orig = None
 
-    # INTERNET и VIBRATE, если нет
-    wanted_perms = ["android.permission.INTERNET", "android.permission.VIBRATE"]
+    # INTERNET, VIBRATE и ACCESS_NETWORK_STATE, если нет
+    wanted_perms = [
+        "android.permission.INTERNET",
+        "android.permission.VIBRATE",
+        "android.permission.ACCESS_NETWORK_STATE",
+    ]
     if enable_shizuku:
         wanted_perms.append("moe.shizuku.manager.permission.API_V23")
+    if foreground_service:
+        wanted_perms.extend([
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+            "android.permission.POST_NOTIFICATIONS",
+        ])
+    if autostart:
+        wanted_perms.append("android.permission.RECEIVE_BOOT_COMPLETED")
     existing_perms = {c.get(NAME_ATTR) for c in root.findall("uses-permission")}
     for perm_name in wanted_perms:
         if perm_name not in existing_perms:
@@ -766,10 +1069,11 @@ def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_l
             existing_perms.add(perm_name)
             print(f"  [manifest] добавлено {perm_name.rsplit('.', 1)[-1]}", flush=True)
 
+    exported_attr = "{%s}exported" % ANDROID_NS
+
     # Shizuku ContentProvider (получение IBinder уровня ADB uid 2000 без root)
     if enable_shizuku and pkg:
         auth_attr = "{%s}authorities" % ANDROID_NS
-        exported_attr = "{%s}exported" % ANDROID_NS
         multiprocess_attr = "{%s}multiprocess" % ANDROID_NS
         perm_attr = "{%s}permission" % ANDROID_NS
         shizuku_auth = f"{pkg}.shizuku"
@@ -786,6 +1090,38 @@ def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_l
             provider.set(perm_attr, "android.permission.INTERACT_ACROSS_USERS_FULL")
             app.append(provider)
             print(f"  [manifest] добавлен Shizuku provider ({shizuku_auth})", flush=True)
+
+    # Foreground service для фоновой работы (опционально --foreground)
+    if foreground_service:
+        fgs_name = f"{pult_pkg}.PultForegroundService"
+        fgs_type_attr = "{%s}foregroundServiceType" % ANDROID_NS
+        has_fgs = any((s.get(NAME_ATTR) or "") == fgs_name for s in app.findall("service"))
+        if not has_fgs:
+            svc = ET.Element("service")
+            svc.set(NAME_ATTR, fgs_name)
+            svc.set(exported_attr, "false")
+            svc.set(fgs_type_attr, "dataSync")
+            app.append(svc)
+            print(f"  [manifest] добавлен сервис {fgs_name}", flush=True)
+
+    # Boot receiver для автозапуска (опционально --autostart)
+    if autostart:
+        rcv_name = f"{pult_pkg}.PultBootReceiver"
+        has_rcv = any((r.get(NAME_ATTR) or "") == rcv_name for r in app.findall("receiver"))
+        if not has_rcv:
+            rcv = ET.Element("receiver")
+            rcv.set(NAME_ATTR, rcv_name)
+            rcv.set(exported_attr, "true")
+            flt = ET.SubElement(rcv, "intent-filter")
+            for act_name in (
+                "android.intent.action.BOOT_COMPLETED",
+                "android.intent.action.QUICKBOOT_POWERON",
+                "android.intent.action.MY_PACKAGE_REPLACED",
+            ):
+                act = ET.SubElement(flt, "action")
+                act.set(NAME_ATTR, act_name)
+            app.append(rcv)
+            print(f"  [manifest] добавлен receiver {rcv_name}", flush=True)
 
     # usesCleartextTraffic для локальных/тестовых http:// URL на Android 9+
     enable_cleartext = (cleartext is True) or (
@@ -840,8 +1176,8 @@ PULTAPP_SMALI = """.class public L{pkg_slash}/PultApp;
 
 .method public attachBaseContext(Landroid/content/Context;)V
     .locals 0
-    invoke-static {{}}, L{pkg_slash}/Injected;->start()V
     invoke-super {{p0, p1}}, {super_s}->attachBaseContext(Landroid/content/Context;)V
+    invoke-static {{p1}}, L{pkg_slash}/Injected;->start(Landroid/content/Context;)V
     return-void
 .end method
 """
@@ -860,17 +1196,72 @@ def ensure_keystore():
         "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000"])
 
 
-def sign(unsigned_dir, out_apk):
-    unsigned = os.path.join(unsigned_dir, "unsigned.apk")
+def _redact_secrets(text, secrets):
+    if not text:
+        return text
+    out = str(text)
+    out = re.sub(r"(--ksPass|--ksKeyPass|-storepass|-keypass)(\s+|=)(\S+)", r"\1\2***", out)
+    for secret in secrets:
+        if secret:
+            out = out.replace(secret, "***")
+    return out
+
+
+def resolve_keystore_config(keystore=None, ks_alias=None, ks_pass=None, key_pass=None):
+    if keystore:
+        if not os.path.isfile(keystore):
+            raise SystemExit(f"файл keystore не найден: {keystore}")
+        resolved_ks_pass = ks_pass if ks_pass is not None else os.environ.get("PULT_KS_PASS")
+        resolved_key_pass = key_pass if key_pass is not None else os.environ.get("PULT_KEY_PASS")
+        if not ks_alias:
+            raise SystemExit("при использовании --keystore необходимо указать --ks-alias")
+        if resolved_ks_pass is None:
+            raise SystemExit("при использовании --keystore необходимо указать --ks-pass или PULT_KS_PASS")
+        if resolved_key_pass is None:
+            resolved_key_pass = resolved_ks_pass
+        return {
+            "custom": True,
+            "keystore": keystore,
+            "ks_alias": ks_alias,
+            "ks_pass": resolved_ks_pass,
+            "key_pass": resolved_key_pass,
+        }
+    return {
+        "custom": False,
+        "keystore": KEYSTORE,
+        "ks_alias": "androiddebugkey",
+        "ks_pass": "android",
+        "key_pass": "android",
+    }
+
+
+def sign(unsigned_dir, out_apk, keystore=None, ks_alias=None, ks_pass=None, key_pass=None, input_apk=None):
+    unsigned = input_apk or os.path.join(unsigned_dir, "unsigned.apk")
     if not os.path.isfile(unsigned):
         raise RuntimeError(f"нет {unsigned}")
-    ensure_keystore()
+    cfg = resolve_keystore_config(keystore=keystore, ks_alias=ks_alias, ks_pass=ks_pass, key_pass=key_pass)
+    if not cfg["custom"]:
+        ensure_keystore()
     print("* zipalign + подпись (uber-apk-signer)", flush=True)
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
-    sh([java, JAVA_OPTS, "-jar", SIGNER, "-a", unsigned,
-        "--ks", KEYSTORE, "--ksAlias", "androiddebugkey",
-        "--ksPass", "android", "--ksKeyPass", "android",
-        "--allowResign", "-o", unsigned_dir])
+    os.makedirs(unsigned_dir, exist_ok=True)
+    cmd = [
+        java, JAVA_OPTS, "-jar", SIGNER, "-a", unsigned,
+        "--ks", cfg["keystore"], "--ksAlias", cfg["ks_alias"],
+        "--ksPass", cfg["ks_pass"], "--ksKeyPass", cfg["key_pass"],
+        "--allowResign", "-o", unsigned_dir,
+    ]
+    secrets = [s for s in (cfg["ks_pass"], cfg["key_pass"]) if s]
+    safe_preview = " ".join(_redact_secrets(arg, secrets) for arg in cmd[:6])
+    print("  $", safe_preview, "...", file=sys.stderr, flush=True)
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    except subprocess.CalledProcessError as exc:
+        combined = _redact_secrets(((exc.stdout or "") + "\n" + (exc.stderr or "")).strip(), secrets)
+        cmd_str = " ".join(_redact_secrets(a, secrets) for a in (exc.cmd or cmd))
+        raise RuntimeError(
+            f"uber-apk-signer завершился с ошибкой (код {exc.returncode}) [{cmd_str}]: {combined[-2000:]}"
+        ) from None
     built = globmod.glob(os.path.join(unsigned_dir, "*-aligned-signed.apk"))
     if not built:
         raise RuntimeError("uber-apk-signer не вернул подписанный APK")
@@ -879,7 +1270,16 @@ def sign(unsigned_dir, out_apk):
 
 # ------------------------------------------------------------------ самопроверка
 
-def verify_output(out_apk, workdir, base_url, token, pult_pkg=DEFAULT_PULT_PKG, enable_shizuku=True):
+def verify_output(
+    out_apk,
+    workdir,
+    base_url,
+    token,
+    pult_pkg=DEFAULT_PULT_PKG,
+    enable_shizuku=True,
+    foreground_service=False,
+    autostart=False,
+):
     pult_pkg = validate_pult_package(pult_pkg)
     pult_class = f"{pult_pkg}.PultApp"
     pkg_dir = os.path.join(*pult_pkg.split("."))
@@ -890,12 +1290,22 @@ def verify_output(out_apk, workdir, base_url, token, pult_pkg=DEFAULT_PULT_PKG, 
         text = f.read()
     assert pult_class in text, f"{pult_class} отсутствует в манифесте результата"
     assert "android.permission.INTERNET" in text, "INTERNET отсутствует в манифесте результата"
+    assert "android.permission.ACCESS_NETWORK_STATE" in text, "ACCESS_NETWORK_STATE отсутствует в манифесте результата"
+    if foreground_service:
+        assert f"{pult_pkg}.PultForegroundService" in text, "PultForegroundService отсутствует в манифесте результата"
+        assert "android.permission.FOREGROUND_SERVICE" in text, "FOREGROUND_SERVICE отсутствует в манифесте результата"
+    if autostart:
+        assert f"{pult_pkg}.PultBootReceiver" in text, "PultBootReceiver отсутствует в манифесте результата"
+        assert "android.permission.RECEIVE_BOOT_COMPLETED" in text, "RECEIVE_BOOT_COMPLETED отсутствует в манифесте результата"
     found = globmod.glob(os.path.join(check, "smali*", pkg_dir, "*.smali"))
     names = sorted(os.path.basename(p) for p in found)
-    expected = {"PultApp.smali", "Injected.smali", "InjectedActions.smali",
-                "PultClient.smali", "PultActions.smali", "Config.smali",
-                "ShizukuBridge.smali", "ShizukuAppBinder.smali",
-                "PultClient$Response.smali", "PultActions$PultResult.smali"}
+    expected = {
+        "PultApp.smali", "Injected.smali", "InjectedActions.smali",
+        "PultClient.smali", "PultActions.smali", "Config.smali",
+        "ShizukuBridge.smali", "ShizukuAppBinder.smali",
+        "PultNetworkMonitor.smali", "PultForegroundService.smali", "PultBootReceiver.smali",
+        "PultClient$Response.smali", "PultActions$PultResult.smali",
+    }
     if enable_shizuku:
         expected.add("PultShizukuProvider.smali")
     missing = expected - set(names)
@@ -1046,17 +1456,83 @@ def cmd_apply(args):
     emit_stage("done", 100, f"готово: {args.output}")
 
 
+def _repackage_bundle(orig_bundle, base_entry, patched_base_apk, out_bundle_path, tmp_dir, ks_cfg):
+    print(f"* перепаковываю бандл {os.path.basename(out_bundle_path)} (переподпись сплитов)", flush=True)
+    out_tmp = os.path.join(tmp_dir, "repackaged-bundle.zip")
+    splits_work = os.path.join(tmp_dir, "bundle-splits")
+    os.makedirs(splits_work, exist_ok=True)
+
+    with zipfile.ZipFile(orig_bundle, "r") as in_zf, zipfile.ZipFile(out_tmp, "w") as out_zf:
+        for idx, zi in enumerate(in_zf.infolist()):
+            entry = zi.filename
+            _validate_zip_entry(entry, allow_dir=entry.endswith("/"))
+            if entry.endswith("/") or zi.is_dir():
+                continue
+            if entry == base_entry:
+                out_zf.write(patched_base_apk, arcname=entry, compress_type=zipfile.ZIP_STORED)
+                continue
+            if entry.lower().endswith(".apk"):
+                split_dir = os.path.join(splits_work, f"s{idx}")
+                os.makedirs(split_dir, exist_ok=True)
+                split_in = os.path.join(split_dir, "split-in.apk")
+                split_signed = os.path.join(split_dir, "split-signed.apk")
+                _safe_zip_extract_file(in_zf, entry, split_in)
+                sign(
+                    split_dir,
+                    split_signed,
+                    keystore=ks_cfg["keystore"] if ks_cfg["custom"] else None,
+                    ks_alias=ks_cfg["ks_alias"] if ks_cfg["custom"] else None,
+                    ks_pass=ks_cfg["ks_pass"] if ks_cfg["custom"] else None,
+                    key_pass=ks_cfg["key_pass"] if ks_cfg["custom"] else None,
+                    input_apk=split_in,
+                )
+                out_zf.write(split_signed, arcname=entry, compress_type=zipfile.ZIP_STORED)
+                continue
+            raw = in_zf.read(zi)
+            out_zf.writestr(entry, raw, compress_type=zipfile.ZIP_DEFLATED)
+
+    out_dir = os.path.dirname(os.path.abspath(out_bundle_path))
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    shutil.copyfile(out_tmp, out_bundle_path)
+
+
 def cmd_inject(args):
     try:
         pult_pkg = validate_pult_package(getattr(args, "package", None) or DEFAULT_PULT_PKG)
     except ValueError as exc:
         raise SystemExit(str(exc))
-    pkg_dir = os.path.join(*pult_pkg.split("."))
+
+    ks_cfg = resolve_keystore_config(
+        keystore=getattr(args, "keystore", None),
+        ks_alias=getattr(args, "ks_alias", None),
+        ks_pass=getattr(args, "ks_pass", None),
+        key_pass=getattr(args, "key_pass", None),
+    )
 
     emit_stage("validate", 5, f"проверяю входной APK {args.apk}")
     insp = inspect_apk(args.apk)
+
+    tmp = args.workdir or tempfile.mkdtemp(prefix="apkpatch_")
+    os.makedirs(tmp, exist_ok=True)
+
+    bundle_base_entry = ""
+    target_apk = args.apk
     if not insp["valid"]:
-        raise SystemExit(f"некорректный APK: {insp['error']}")
+        if insp.get("bundleExtractable") and insp.get("baseApkEntry"):
+            extracted_base = os.path.join(tmp, "bundle-base.apk")
+            try:
+                bundle_base_entry = extract_bundle_base(args.apk, extracted_base)
+            except ValueError as exc:
+                raise SystemExit(f"небезопасный архив: {exc}")
+            print(f"  [bundle] извлечён {bundle_base_entry} -> {extracted_base}", flush=True)
+            target_apk = extracted_base
+            insp = inspect_apk(target_apk)
+            if not insp["valid"]:
+                raise SystemExit(f"некорректный base.apk в архиве: {insp['error']}")
+        else:
+            raise SystemExit(f"некорректный APK: {insp['error']}")
+
     if insp["alreadyPatched"]:
         raise SystemExit(
             f"APK уже содержит Пульт SDK ({DEFAULT_PULT_PKG}.PultApp) — возьмите исходный непатченный APK"
@@ -1064,12 +1540,10 @@ def cmd_inject(args):
     for warn in insp["warnings"]:
         print(f"  [warn] {warn}", flush=True)
 
-    tmp = args.workdir or tempfile.mkdtemp(prefix="apkpatch_")
-    os.makedirs(tmp, exist_ok=True)
     decoded = os.path.join(tmp, "decoded")
 
-    emit_stage("decode", 15, f"декодирую {args.apk}")
-    apktool("d", "-f", "-o", decoded, args.apk)
+    emit_stage("decode", 15, f"декодирую {target_apk}")
+    apktool("d", "-f", "-o", decoded, target_apk)
     min_sdk = read_min_sdk(decoded)
     print(f"  minSdk: {min_sdk}", flush=True)
 
@@ -1078,6 +1552,10 @@ def cmd_inject(args):
         apply_rules(decoded, load_rules(args.rules))
 
     enable_shizuku = getattr(args, "shizuku", True)
+    foreground_service = getattr(args, "foreground", False)
+    autostart = getattr(args, "autostart", False)
+    use_cache = not getattr(args, "no_cache", False)
+
     emit_stage("sdk", 45, "собираю Пульт SDK в smali")
     smali = build_sdk_smali(
         tmp,
@@ -1088,6 +1566,8 @@ def cmd_inject(args):
         allow_shell=args.allow_shell,
         pult_pkg=pult_pkg,
         enable_shizuku=enable_shizuku,
+        foreground_service=foreground_service,
+        use_cache=use_cache,
     )
     sdk_dir = choose_smali_dir(decoded, min_sdk)
     has_binder_container = bool(
@@ -1115,19 +1595,43 @@ def cmd_inject(args):
         smali_dir=sdk_dir,
         pult_pkg=pult_pkg,
         enable_shizuku=enable_shizuku,
+        foreground_service=foreground_service,
+        autostart=autostart,
     )
 
     emit_stage("build", 75, "собираю APK")
     build_apk(decoded, os.path.join(tmp, "unsigned.apk"))
 
+    out_is_bundle = bool(bundle_base_entry) and args.output.lower().endswith((".xapk", ".apks"))
+    patched_base_out = os.path.join(tmp, "patched-base.apk") if out_is_bundle else args.output
+
     emit_stage("sign", 88, "выравниваю и подписываю APK")
-    sign(tmp, args.output)
+    sign(
+        tmp,
+        patched_base_out,
+        keystore=ks_cfg["keystore"] if ks_cfg["custom"] else None,
+        ks_alias=ks_cfg["ks_alias"] if ks_cfg["custom"] else None,
+        ks_pass=ks_cfg["ks_pass"] if ks_cfg["custom"] else None,
+        key_pass=ks_cfg["key_pass"] if ks_cfg["custom"] else None,
+    )
 
     if not args.skip_verify:
         emit_stage("verify", 95, "выполняю самопроверку результата")
-        verify_output(args.output, tmp, args.base_url, args.token, pult_pkg=pult_pkg, enable_shizuku=enable_shizuku)
+        verify_output(
+            patched_base_out,
+            tmp,
+            args.base_url,
+            args.token,
+            pult_pkg=pult_pkg,
+            enable_shizuku=enable_shizuku,
+            foreground_service=foreground_service,
+            autostart=autostart,
+        )
     else:
         print("* самопроверка пропущена (--skip-verify)", flush=True)
+
+    if out_is_bundle:
+        _repackage_bundle(args.apk, bundle_base_entry, patched_base_out, args.output, tmp, ks_cfg)
 
     if not args.workdir:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1167,6 +1671,13 @@ def main():
     i.add_argument("-o", "--output", required=True)
     i.add_argument("-r", "--rules", help="JSON с дополнительными правилами-заменами")
     i.add_argument("--allow-shell", action="store_true", help="разрешить команду shell (sh -c) в пропатченном APK")
+    i.add_argument("--foreground", action="store_true", help="включить ForegroundService (dataSync) для устойчивой работы в фоне")
+    i.add_argument("--autostart", action="store_true", help="добавить BroadcastReceiver для автозапуска после загрузки/обновления")
+    i.add_argument("--no-cache", dest="no_cache", action="store_true", help="отключить кэш скомпилированного SDK")
+    i.add_argument("--keystore", help="путь к кастомному keystore (.keystore/.jks/.p12)")
+    i.add_argument("--ks-alias", help="alias ключа в кастомном keystore")
+    i.add_argument("--ks-pass", help="пароль keystore (или переменная PULT_KS_PASS)")
+    i.add_argument("--key-pass", help="пароль ключа (или переменная PULT_KEY_PASS)")
     i.add_argument("--cleartext", dest="cleartext", action="store_true", default=None,
                    help="принудительно включить android:usesCleartextTraffic=true")
     i.add_argument("--no-cleartext", dest="cleartext", action="store_false",

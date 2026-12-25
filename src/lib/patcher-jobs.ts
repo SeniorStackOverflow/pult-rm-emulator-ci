@@ -15,6 +15,7 @@ import { iso } from "./validate";
 
 export const PATCHER_MAX_BYTES = 250 * 1024 * 1024;
 export const PATCHER_MAX_RULES_BYTES = 100 * 1024;
+export const PATCHER_MAX_KEYSTORE_BYTES = 1024 * 1024;
 
 export type PatcherJobStatus = "queued" | "running" | "done" | "failed";
 export type PatcherCleartextMode = "auto" | "on" | "off";
@@ -25,6 +26,10 @@ export type PatcherJobOptions = {
   hasRules?: boolean;
   sdkPackage?: string;
   enableShizuku?: boolean;
+  foregroundService?: boolean;
+  autostart?: boolean;
+  customKeystore?: boolean;
+  ksAlias?: string;
 };
 
 export type PatcherDoctorTool = {
@@ -63,6 +68,9 @@ export type ApkInspectResult = {
   signatureSchemes: string[];
   alreadyPatched: boolean;
   warnings: string[];
+  baseApkEntry?: string;
+  splitCount?: number;
+  bundleExtractable?: boolean;
 };
 
 export type PatcherJob = {
@@ -247,9 +255,54 @@ export function validateApkBuffer(bytes: Buffer): { ok: true } | { ok: false; er
     return { ok: false, error: "Файл пуст или слишком мал — это не APK" };
   }
   if (bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
-    return { ok: false, error: "Файл не является ZIP/APK-архивом (неверная сигнатура)" };
+    return { ok: false, error: "Файл не является ZIP/APK/XAPK-архивом (неверная сигнатура)" };
   }
   return { ok: true };
+}
+
+export function isSupportedPackageFilename(filename: string): boolean {
+  return /\.(apk|xapk|apks)$/i.test(filename.trim());
+}
+
+const ALLOWED_KEYSTORE_EXT_RE = /\.(keystore|jks|p12|bks)$/i;
+
+export function validateKeystoreOptions(input: {
+  file?: File | null;
+  ksAlias?: string;
+  ksPass?: string;
+  keyPass?: string;
+}): { ok: true; ksAlias: string; ksPass: string; keyPass: string } | { ok: false; error: string } {
+  const ksAlias = (input.ksAlias ?? "").trim();
+  const ksPass = input.ksPass ?? "";
+  const keyPass = input.keyPass ?? "";
+
+  if (ksAlias.length > 128 || /[\u0000-\u001f\u007f]/.test(ksAlias)) {
+    return { ok: false, error: "Некорректный alias keystore (до 128 печатных символов)" };
+  }
+  if (ksPass.length > 256 || /[\u0000\r\n]/.test(ksPass)) {
+    return { ok: false, error: "Некорректный пароль keystore (до 256 символов, без переводов строк)" };
+  }
+  if (keyPass.length > 256 || /[\u0000\r\n]/.test(keyPass)) {
+    return { ok: false, error: "Некорректный пароль ключа (до 256 символов, без переводов строк)" };
+  }
+
+  if (input.file) {
+    const fileName = (input.file.name || "").trim();
+    if (!ALLOWED_KEYSTORE_EXT_RE.test(fileName)) {
+      return { ok: false, error: "Поддерживаются только keystore-файлы: .keystore, .jks, .p12, .bks" };
+    }
+    if (input.file.size <= 0 || input.file.size > PATCHER_MAX_KEYSTORE_BYTES) {
+      return { ok: false, error: "Размер keystore-файла должен быть от 1 байта до 1 МБ" };
+    }
+    if (!ksAlias) {
+      return { ok: false, error: "При использовании своего keystore укажите alias ключа" };
+    }
+    if (!ksPass) {
+      return { ok: false, error: "При использовании своего keystore укажите пароль keystore" };
+    }
+  }
+
+  return { ok: true, ksAlias, ksPass, keyPass };
 }
 
 function isSafeRelativeRulePath(rel: unknown): rel is string {
@@ -390,7 +443,9 @@ function runPythonJson<T>(args: string[], timeoutMs: number): Promise<T> {
 
 export async function inspectApkBuffer(bytes: Buffer, filename: string): Promise<ApkInspectResult> {
   await mkdir(JOBS_ROOT, { recursive: true });
-  const tmpName = `inspect-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.apk`;
+  const extMatch = /\.(apk|xapk|apks)$/i.exec(filename || "");
+  const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : ".apk";
+  const tmpName = `inspect-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}${ext}`;
   const tmpPath = path.join(JOBS_ROOT, tmpName);
   try {
     await writeFile(tmpPath, bytes);
@@ -536,6 +591,34 @@ export async function cancelPatcherJob(userId: string, id: string): Promise<Patc
   return getPatcherJob(userId, id);
 }
 
+export async function cancelUserPatcherJobs(userId: string): Promise<void> {
+  await ensureRecovered();
+  const matching: ChildEntry[] = [];
+  for (const entry of activeChildren().values()) {
+    if (entry.userId === userId) matching.push(entry);
+  }
+  for (const entry of matching) {
+    await entry.cancel().catch(() => {});
+  }
+  await sql(
+    `update patcher_jobs
+     set status = 'failed',
+         stage = 'cancelled',
+         error = 'Аккаунт удалён',
+         updated_at = now()
+     where user_id = $1 and status in ('running', 'queued')`,
+    [userId],
+  ).catch(() => {});
+}
+
+export async function removePatcherJobDirs(jobIds: string[]): Promise<void> {
+  for (const id of jobIds) {
+    if (JOB_ID_RE.test(id)) {
+      await rm(jobDir(id), { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}
+
 export async function patcherBusy(): Promise<boolean> {
   await ensureRecovered();
   return activeChildren().size >= MAX_CONCURRENCY;
@@ -558,6 +641,12 @@ export async function startPatcherJob(input: {
   rulesJson?: string;
   sdkPackage?: string;
   enableShizuku?: boolean;
+  foregroundService?: boolean;
+  autostart?: boolean;
+  keystoreBytes?: Buffer;
+  ksAlias?: string;
+  ksPass?: string;
+  keyPass?: string;
 }): Promise<PatcherJob> {
   await ensureRecovered();
   const children = activeChildren();
@@ -568,7 +657,9 @@ export async function startPatcherJob(input: {
   const id = newId();
   const dir = jobDir(id);
   await mkdir(dir, { recursive: true });
-  const inputPath = path.join(dir, "input.apk");
+  const extMatch = /\.(apk|xapk|apks)$/i.exec(input.apkName || "");
+  const inputExt = extMatch ? `.${extMatch[1].toLowerCase()}` : ".apk";
+  const inputPath = path.join(dir, `input${inputExt}`);
   await writeFile(inputPath, input.bytes);
   const outPath = await outputApkPath(id);
   const allowShell = Boolean(input.allowShell);
@@ -577,6 +668,12 @@ export async function startPatcherJob(input: {
   const appLabel = (input.appLabel ?? "").trim().slice(0, 60);
   const sdkPackage = (input.sdkPackage ?? "").trim();
   const enableShizuku = input.enableShizuku !== false;
+  const foregroundService = Boolean(input.foregroundService);
+  const autostart = Boolean(input.autostart);
+  const ksAlias = (input.ksAlias ?? "").trim();
+  const ksPass = input.ksPass ?? "";
+  const keyPass = input.keyPass ?? "";
+  const customKeystore = Boolean(input.keystoreBytes && input.keystoreBytes.length > 0);
   const hasRules = Boolean(input.rulesJson && input.rulesJson.trim());
   const options: PatcherJobOptions = {
     ...(appLabel ? { appLabel } : {}),
@@ -584,13 +681,32 @@ export async function startPatcherJob(input: {
     cleartext,
     hasRules,
     enableShizuku,
+    ...(foregroundService ? { foregroundService: true } : {}),
+    ...(autostart ? { autostart: true } : {}),
+    ...(customKeystore ? { customKeystore: true } : {}),
+    ...(customKeystore && ksAlias ? { ksAlias } : {}),
   };
+
+  let customKeystorePath = "";
+  if (customKeystore && input.keystoreBytes) {
+    customKeystorePath = path.join(dir, "custom.keystore");
+    await writeFile(customKeystorePath, input.keystoreBytes);
+  }
 
   let rulesPath = "";
   if (hasRules && input.rulesJson) {
     rulesPath = path.join(dir, "rules.json");
     await writeFile(rulesPath, input.rulesJson, "utf8");
   }
+
+  const secretsToRedact = [ksPass, keyPass].filter((s) => s.length > 0);
+  const redact = (text: string): string => {
+    let clean = text;
+    for (const secret of secretsToRedact) {
+      clean = clean.split(secret).join("***");
+    }
+    return clean;
+  };
 
   const inserted = await sql<PatcherJobRow>(
     `insert into patcher_jobs (
@@ -633,7 +749,15 @@ export async function startPatcherJob(input: {
   if (appLabel) args.push("--app-label", appLabel);
   if (sdkPackage) args.push("--package", sdkPackage);
   if (!enableShizuku) args.push("--no-shizuku");
+  if (foregroundService) args.push("--foreground");
+  if (autostart) args.push("--autostart");
+  if (customKeystorePath) args.push("--keystore", customKeystorePath);
+  if (customKeystorePath && ksAlias) args.push("--ks-alias", ksAlias);
   if (rulesPath) args.push("-r", rulesPath);
+
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  if (customKeystorePath && ksPass) childEnv.PULT_KS_PASS = ksPass;
+  if (customKeystorePath && keyPass) childEnv.PULT_KEY_PASS = keyPass;
 
   let finished = false;
   let timedOut = false;
@@ -655,7 +779,11 @@ export async function startPatcherJob(input: {
     clearTimeout(timeoutTimer);
     if (killTimer) clearTimeout(killTimer);
     children.delete(id);
+    if (customKeystorePath) {
+      await rm(customKeystorePath, { force: true }).catch(() => {});
+    }
     const seconds = Math.round((Date.now() - started) / 1000);
+    const safeError = redact(errorText).slice(0, 4000);
     await sql(
       `update patcher_jobs
        set status = $2,
@@ -668,7 +796,7 @@ export async function startPatcherJob(input: {
            seconds = $9,
            updated_at = now()
        where id = $1`,
-      [id, status, stage, progress, exitCode, patchedBytes, patchedSha256, errorText.slice(0, 4000), seconds],
+      [id, status, stage, progress, exitCode, patchedBytes, patchedSha256, safeError, seconds],
     ).catch(() => {});
     emitUserUpdate(input.userId);
   };
@@ -686,7 +814,7 @@ export async function startPatcherJob(input: {
 
   const child = spawn(python, args, {
     cwd: REPO_ROOT,
-    env: process.env,
+    env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -694,7 +822,7 @@ export async function startPatcherJob(input: {
     if (finished) return;
     if (isCancel) cancelled = true;
     else timedOut = true;
-    appendLog(id, `${reason}\n`).catch(() => {});
+    appendLog(id, redact(`${reason}\n`)).catch(() => {});
     try {
       child.kill("SIGTERM");
     } catch {
@@ -739,18 +867,18 @@ export async function startPatcherJob(input: {
         }
       }
       if (visible.length) {
-        appendLog(id, visible.map((line) => `[out] ${line}`).join("\n") + "\n").catch(() => {});
+        appendLog(id, redact(visible.map((line) => `[out] ${line}`).join("\n") + "\n")).catch(() => {});
       }
     });
   }
   if (child.stderr) {
     child.stderr.on("data", (chunk: Buffer) => {
-      appendLog(id, `[err] ${chunk.toString("utf8")}`).catch(() => {});
+      appendLog(id, redact(`[err] ${chunk.toString("utf8")}`)).catch(() => {});
     });
   }
 
   child.on("error", async (error) => {
-    const msg = `не удалось запустить ${python}: ${error.message}`;
+    const msg = redact(`не удалось запустить ${python}: ${error.message}`);
     await appendLog(id, `[fatal] ${msg}\n`);
     await finalize("failed", "failed", 0, null, null, "", msg);
   });
@@ -758,7 +886,7 @@ export async function startPatcherJob(input: {
   child.on("close", async (code) => {
     if (stdoutRemainder.trim()) {
       const m = STAGE_LINE_RE.exec(stdoutRemainder.trim());
-      if (!m) await appendLog(id, `[out] ${stdoutRemainder}\n`);
+      if (!m) await appendLog(id, redact(`[out] ${stdoutRemainder}\n`));
     }
     if (cancelled) {
       await finalize("failed", "cancelled", 0, code ?? 130, null, "", "Отменено пользователем");

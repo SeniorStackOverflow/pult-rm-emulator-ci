@@ -106,6 +106,11 @@ export function toPublicDevice(row: DeviceRow): PublicDevice {
     targetId: row.target_id ?? null,
     companion: row.companion ?? null,
     screenshotFileId: row.screenshot_file_id ?? null,
+    screenWidth: row.screen_width ?? null,
+    screenHeight: row.screen_height ?? null,
+    ramFreeMb: row.ram_free_mb ?? null,
+    ramTotalMb: row.ram_total_mb ?? null,
+    batteryTempC: row.battery_temp_c == null ? null : Number(row.battery_temp_c),
     badge: deviceBadge(row),
   };
 }
@@ -285,6 +290,11 @@ export async function applyHeartbeat(
     ipAddress?: string | null;
     capabilities?: string | null;
     agentVersion?: string | null;
+    screenWidth?: number | null;
+    screenHeight?: number | null;
+    ramFreeMb?: number | null;
+    ramTotalMb?: number | null;
+    batteryTempC?: number | null;
   },
 ): Promise<void> {
   const rows = await sql<{ user_id: string | null }>(
@@ -305,7 +315,12 @@ export async function applyHeartbeat(
       clipboard_text = coalesce($14, clipboard_text),
       ip_address = coalesce($15, ip_address),
       capabilities = coalesce($16, capabilities),
-      agent_version = coalesce($17, agent_version)
+      agent_version = coalesce($17, agent_version),
+      screen_width = coalesce($18, screen_width),
+      screen_height = coalesce($19, screen_height),
+      ram_free_mb = coalesce($20, ram_free_mb),
+      ram_total_mb = coalesce($21, ram_total_mb),
+      battery_temp_c = coalesce($22, battery_temp_c)
      where id = $1
      returning user_id`,
     [
@@ -326,6 +341,11 @@ export async function applyHeartbeat(
       data.ipAddress ?? null,
       data.capabilities ?? null,
       data.agentVersion ?? null,
+      data.screenWidth ?? null,
+      data.screenHeight ?? null,
+      data.ramFreeMb ?? null,
+      data.ramTotalMb ?? null,
+      data.batteryTempC ?? null,
     ],
   );
   emitUserUpdate(rows[0]?.user_id);

@@ -44,6 +44,11 @@ export async function tickSimulator(ownerKey: string): Promise<DeviceRow | null>
     ipAddress: "10.0.0.8",
     capabilities: "simulator",
     agentVersion: "lab",
+    screenWidth: 1080,
+    screenHeight: 2400,
+    ramFreeMb: 3450,
+    ramTotalMb: 8192,
+    batteryTempC: 31.4,
   });
 
   for (let i = 0; i < 5; i += 1) {
@@ -147,15 +152,76 @@ function runSimulated(
       event: { kind: "notification", title, body },
     };
   }
+  if (type === "terminate_app") {
+    const app = String(payload.app ?? "");
+    return {
+      exitCode: 0,
+      stdout: `Симулятор остановил приложение: ${app}`,
+      stderr: "",
+      payload: { app, simulated: true },
+      event: { kind: "system", title: "Остановка приложения", body: app },
+    };
+  }
+  if (type === "clear_app_data") {
+    const app = String(payload.app ?? "");
+    return {
+      exitCode: 0,
+      stdout: `Симулятор очистил данные приложения: ${app}`,
+      stderr: "",
+      payload: { app, simulated: true },
+      event: { kind: "system", title: "Очистка данных", body: app },
+    };
+  }
+  if (type === "uninstall_app") {
+    const app = String(payload.app ?? "");
+    return {
+      exitCode: 0,
+      stdout: `Симулятор удалил приложение: ${app}`,
+      stderr: "",
+      payload: { app, simulated: true },
+      event: { kind: "system", title: "Удаление приложения", body: app },
+    };
+  }
+  if (type === "input") {
+    const mode = String(payload.mode ?? "");
+    return {
+      exitCode: 0,
+      stdout: `[симулятор] input ${mode} выполнен`,
+      stderr: "",
+      payload: { ...payload, simulated: true },
+    };
+  }
+  if (type === "ring") {
+    const durationMs = Number(payload.durationMs ?? 4000);
+    return {
+      exitCode: 0,
+      stdout: `[симулятор] сигнал воспроизведён (${durationMs} мс)`,
+      stderr: "",
+      payload: { durationMs, simulated: true },
+    };
+  }
+  if (type === "notifications_list") {
+    const notifications = [
+      { packageName: "org.telegram.messenger", title: "Пульт", text: "Тестовое уведомление симулятора" },
+    ];
+    return {
+      exitCode: 0,
+      stdout: notifications.map((n) => `${n.packageName} | ${n.title} | ${n.text}`).join("\n"),
+      stderr: "",
+      payload: { count: notifications.length, notifications, simulated: true },
+    };
+  }
   if (
     type === "install_app" ||
     type === "vibrate" ||
-    type === "ring" ||
     type === "sms_list" ||
-    type === "notifications_list" ||
     type === "file_list" ||
     type === "file_download" ||
-    type === "file_upload"
+    type === "file_upload" ||
+    type === "screenshot" ||
+    type === "list_targets" ||
+    type === "shizuku_status" ||
+    type === "shizuku_request"
   ) {
     return {
       exitCode: 0,

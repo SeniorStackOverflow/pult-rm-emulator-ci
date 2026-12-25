@@ -21,6 +21,7 @@ public final class PultSdkMain {
             return;
         }
         PultClient client = new PultClient(url, token, true, new DemoActions(api));
+        client.setActiveAppProvider(() -> "com.harness.sdk");
         client.heartbeat();
         client.start();
         Thread.sleep(Long.parseLong(arg(args, "--ms", "600000")));

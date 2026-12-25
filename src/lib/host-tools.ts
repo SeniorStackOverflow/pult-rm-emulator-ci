@@ -225,6 +225,63 @@ async function executeAdb(device: DeviceRow, serial: string, type: string, paylo
     const result = await adb(serial, ["shell", "am", "force-stop", app]);
     return { exitCode: result.code, stdout: result.stdout || `stopped ${app}`, stderr: result.stderr, payload: { app } };
   }
+  if (type === "clear_app_data") {
+    const app = String(payload.app ?? "");
+    const result = await adb(serial, ["shell", "pm", "clear", app]);
+    return { exitCode: result.code, stdout: result.stdout || `cleared ${app}`, stderr: result.stderr, payload: { app } };
+  }
+  if (type === "uninstall_app") {
+    const app = String(payload.app ?? "");
+    const result = await adb(serial, ["shell", "pm", "uninstall", app], 35_000);
+    return { exitCode: result.code, stdout: result.stdout || `uninstalled ${app}`, stderr: result.stderr, payload: { app } };
+  }
+  if (type === "input") {
+    const mode = String(payload.mode ?? "");
+    if (mode === "tap") {
+      const result = await adb(serial, ["shell", "input", "tap", String(payload.x ?? 0), String(payload.y ?? 0)]);
+      return { exitCode: result.code, stdout: result.stdout || "tap ok", stderr: result.stderr, payload };
+    }
+    if (mode === "swipe") {
+      const result = await adb(serial, [
+        "shell",
+        "input",
+        "swipe",
+        String(payload.x1 ?? 0),
+        String(payload.y1 ?? 0),
+        String(payload.x2 ?? 0),
+        String(payload.y2 ?? 0),
+        String(payload.durationMs ?? 300),
+      ]);
+      return { exitCode: result.code, stdout: result.stdout || "swipe ok", stderr: result.stderr, payload };
+    }
+    if (mode === "text") {
+      const encoded = String(payload.text ?? "").replace(/ /g, "%s").replace(/'/g, "'\\''");
+      const result = await adb(serial, ["shell", `input text '${encoded}'`]);
+      return { exitCode: result.code, stdout: result.stdout || "text ok", stderr: result.stderr, payload };
+    }
+    if (mode === "keyevent") {
+      const keyMap: Record<string, string> = {
+        BACK: "4",
+        HOME: "3",
+        RECENTS: "187",
+        POWER: "26",
+        VOLUME_UP: "24",
+        VOLUME_DOWN: "25",
+      };
+      const code = keyMap[String(payload.key ?? "").toUpperCase()] ?? "";
+      if (!code) return { exitCode: 1, stdout: "", stderr: "неизвестная клавиша", payload: {} };
+      const result = await adb(serial, ["shell", "input", "keyevent", code]);
+      return { exitCode: result.code, stdout: result.stdout || `keyevent ${payload.key}`, stderr: result.stderr, payload };
+    }
+    return { exitCode: 1, stdout: "", stderr: "некорректный режим input", payload: {} };
+  }
+  if (type === "notifications_list") {
+    const result = await adb(serial, ["shell", "dumpsys", "notification", "--noredact"], 20_000);
+    return { exitCode: result.code, stdout: result.stdout.slice(0, 24000), stderr: result.stderr, payload: { source: "adb" } };
+  }
+  if (type === "ring") {
+    return { exitCode: 0, stdout: "ring command requires in-app SDK", stderr: "", payload: { durationMs: payload.durationMs ?? 4000 } };
+  }
   if (type === "open_url") {
     const url = String(payload.url ?? "");
     const result = await adb(serial, ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url]);

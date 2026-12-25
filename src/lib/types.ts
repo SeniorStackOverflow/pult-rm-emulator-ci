@@ -16,6 +16,9 @@ export const COMMAND_TYPES = [
   "file_download",
   "file_upload",
   "terminate_app",
+  "clear_app_data",
+  "uninstall_app",
+  "input",
   "screenshot",
   "list_targets",
   "shizuku_status",
@@ -59,6 +62,11 @@ export type DeviceRow = {
   target_id: string | null;
   companion: string | null;
   screenshot_file_id: string | null;
+  screen_width: number | null;
+  screen_height: number | null;
+  ram_free_mb: number | null;
+  ram_total_mb: number | null;
+  battery_temp_c: number | null;
 };
 
 export type CommandRow = {
@@ -133,6 +141,11 @@ export type PublicDevice = {
   targetId: string | null;
   companion: string | null;
   screenshotFileId: string | null;
+  screenWidth: number | null;
+  screenHeight: number | null;
+  ramFreeMb: number | null;
+  ramTotalMb: number | null;
+  batteryTempC: number | null;
   badge: string;
 };
 

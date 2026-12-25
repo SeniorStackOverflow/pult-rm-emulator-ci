@@ -17,7 +17,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const info = await stat(outPath).catch(() => null);
   if (!info) return errorJson("Результат уже удалён", 410);
   const bytes = await readFile(outPath);
-  const apkName = (job.apkName || "app.apk").replace(/\.apk$/i, "") + "-pult.apk";
+  const apkName = (job.apkName || "app.apk").replace(/\.(apk|xapk|apks)$/i, "") + "-pult.apk";
   const headers: Record<string, string> = {
     "content-type": "application/vnd.android.package-archive",
     "content-disposition": contentDisposition(apkName, false),

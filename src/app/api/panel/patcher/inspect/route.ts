@@ -1,6 +1,6 @@
 import { requirePanel } from "@/lib/panel-auth";
 import { errorJson, json } from "@/lib/viewer";
-import { PATCHER_MAX_BYTES, inspectApkBuffer } from "@/lib/patcher-jobs";
+import { PATCHER_MAX_BYTES, inspectApkBuffer, isSupportedPackageFilename } from "@/lib/patcher-jobs";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -11,7 +11,10 @@ export async function POST(request: Request) {
   try {
     const form = await request.formData();
     const file = form.get("file");
-    if (!(file instanceof File)) return errorJson("Нужен файл APK", 400);
+    if (!(file instanceof File)) return errorJson("Нужен файл APK, XAPK или APKS", 400);
+    if (file.name && !isSupportedPackageFilename(file.name)) {
+      return errorJson("Поддерживаются только файлы .apk, .xapk и .apks", 400);
+    }
     if (file.size <= 0 || file.size > PATCHER_MAX_BYTES) {
       return errorJson(
         `Размер APK должен быть от 1 байта до ${Math.round(PATCHER_MAX_BYTES / 1024 / 1024)} МБ`,

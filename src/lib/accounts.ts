@@ -3,6 +3,8 @@ import { promisify } from "node:util";
 import { sql } from "./db";
 import { newId } from "./ids";
 import { panelPassword } from "./panel-http";
+import { cancelUserPatcherJobs, removePatcherJobDirs } from "./patcher-jobs";
+import { iso } from "./validate";
 
 const scrypt = promisify(scryptCallback);
 
@@ -12,6 +14,14 @@ export type PanelUser = {
   password_salt: string;
   password_hash: string;
   owner_key: string;
+  created_at?: string | Date;
+};
+
+export type PublicUser = {
+  id: string;
+  username: string;
+  createdAt: string;
+  isOwner: boolean;
 };
 
 const bootstrap = globalThis as unknown as { pultOwnerReady?: Promise<void> };
@@ -131,4 +141,92 @@ export async function recordLoginFailure(key: string): Promise<void> {
 
 export async function clearLoginFailures(key: string): Promise<void> {
   await sql(`delete from login_attempts where key = $1`, [key]);
+}
+
+export async function listUsers(): Promise<PublicUser[]> {
+  const rows = await sql<{ id: string; username: string; created_at: string | Date }>(
+    `select id, username, created_at from panel_users order by created_at asc`,
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    username: row.username,
+    createdAt: iso(row.created_at) ?? new Date().toISOString(),
+    isOwner: row.username === "owner",
+  }));
+}
+
+async function findUserByTarget(target: { userId?: string; username?: string }): Promise<PanelUser | null> {
+  const userId = target.userId?.trim() ?? "";
+  if (userId) return findUserById(userId);
+  const username = target.username?.trim() ?? "";
+  if (username) return findUserByUsername(username);
+  return null;
+}
+
+export async function updateUserPassword(
+  target: { userId?: string; username?: string },
+  newPassword: string,
+): Promise<PanelUser> {
+  if (newPassword.length < 10) {
+    throw new Error("Пароль должен быть не короче 10 символов");
+  }
+  if (newPassword.length > 500) {
+    throw new Error("Пароль слишком длинный");
+  }
+  const user = await findUserByTarget(target);
+  if (!user) throw new Error("Пользователь не найден");
+  if (user.username === "owner" && panelPassword() !== "") {
+    throw new Error("Пароль owner задаётся через переменную окружения");
+  }
+  const salt = randomBytes(16).toString("base64");
+  const hash = await hashPassword(newPassword, salt);
+  await sql(`update panel_users set password_salt = $2, password_hash = $3 where id = $1`, [
+    user.id,
+    salt,
+    hash,
+  ]);
+  if (user.username !== "owner") {
+    await sql(`update panel_sessions set revoked_at = now() where user_id = $1 and revoked_at is null`, [user.id]);
+  }
+  return user;
+}
+
+export async function deleteUser(target: { userId?: string; username?: string }): Promise<PanelUser> {
+  const user = await findUserByTarget(target);
+  if (!user) throw new Error("Пользователь не найден");
+  if (user.username === "owner") {
+    throw new Error("Нельзя удалить аккаунт owner");
+  }
+
+  await cancelUserPatcherJobs(user.id);
+  const jobRows = await sql<{ id: string }>(`select id from patcher_jobs where user_id = $1`, [user.id]);
+
+  await sql(`delete from panel_sessions where user_id = $1`, [user.id]);
+  await sql(`delete from patcher_jobs where user_id = $1`, [user.id]);
+  await sql(
+    `delete from transfer_files
+     where user_id = $1
+        or owner_key = $2
+        or device_id in (select id from devices where user_id = $1 or owner_key = $2)`,
+    [user.id, user.owner_key],
+  );
+  await sql(
+    `delete from events
+     where user_id = $1
+        or owner_key = $2
+        or device_id in (select id from devices where user_id = $1 or owner_key = $2)`,
+    [user.id, user.owner_key],
+  );
+  await sql(
+    `delete from commands
+     where user_id = $1
+        or owner_key = $2
+        or device_id in (select id from devices where user_id = $1 or owner_key = $2)`,
+    [user.id, user.owner_key],
+  );
+  await sql(`delete from devices where user_id = $1 or owner_key = $2`, [user.id, user.owner_key]);
+  await sql(`delete from panel_users where id = $1`, [user.id]);
+
+  await removePatcherJobDirs(jobRows.map((row) => row.id));
+  return user;
 }

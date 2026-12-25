@@ -3,7 +3,9 @@ package dev.pult.sdk;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -34,6 +36,8 @@ public final class PultClient {
     private static final int JITTER_MS = 500;
     private static final int MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
     private static final int MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024;
+    private static final int MAX_JSON_DOWNLOAD_BYTES = 15 * 1024 * 1024;
+    private static final long OFFLINE_SLEEP_MS = 300_000L;
     private static final char[] B64_CHARS =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
 
@@ -42,18 +46,44 @@ public final class PultClient {
         String[] capabilities();
     }
 
+    /** Optional hook to report the foreground package name in heartbeat. */
+    public interface ActiveAppProvider {
+        String activeApp();
+    }
+
     private final String baseUrl;
     private final String token;
     private final boolean userConsent;
     private final PultActions actions;
     private volatile CapabilityProvider capabilityProvider;
+    private volatile ActiveAppProvider activeAppProvider;
     private final Set<String> seenCommandIds = new LinkedHashSet<String>();
     private final Random random = new Random();
+    private final Object netLock = new Object();
+    private volatile boolean networkAvailable = true;
+    private volatile boolean networkWoken = false;
+    private volatile boolean activeListenerRegistered = false;
     private volatile boolean running;
     private Thread worker;
 
     public void setCapabilityProvider(CapabilityProvider provider) {
         this.capabilityProvider = provider;
+    }
+
+    public void setActiveAppProvider(ActiveAppProvider provider) {
+        this.activeAppProvider = provider;
+    }
+
+    public void onNetworkAvailable() {
+        networkAvailable = true;
+        synchronized (netLock) {
+            networkWoken = true;
+            netLock.notifyAll();
+        }
+    }
+
+    public void onNetworkLost() {
+        networkAvailable = false;
     }
 
     public PultClient(String baseUrl, String deviceToken, boolean userConsent, PultActions actions) {
@@ -72,6 +102,7 @@ public final class PultClient {
         }
         if (running) return;
         running = true;
+        registerAndroidNetworkActiveListener();
         worker = new Thread(this::loop, "pult-client");
         worker.setDaemon(true);
         worker.start();
@@ -79,6 +110,9 @@ public final class PultClient {
 
     public synchronized void stop() {
         running = false;
+        synchronized (netLock) {
+            netLock.notifyAll();
+        }
         if (worker != null) worker.interrupt();
     }
 
@@ -109,6 +143,19 @@ public final class PultClient {
         long backoffMs = 0L;
         while (running) {
             try {
+                if (!networkAvailable || !isAndroidNetworkAvailable()) {
+                    synchronized (netLock) {
+                        networkWoken = false;
+                        if (running && (!networkAvailable || !isAndroidNetworkAvailable())) {
+                            netLock.wait(OFFLINE_SLEEP_MS);
+                        }
+                        if (networkWoken) {
+                            networkWoken = false;
+                            backoffMs = 0L;
+                        }
+                    }
+                    continue;
+                }
                 long now = System.currentTimeMillis();
                 if (now - lastBeat >= 8000L) {
                     heartbeat();
@@ -139,7 +186,16 @@ public final class PultClient {
                 backoffMs = backoffMs == 0L ? MIN_BACKOFF_MS : Math.min(MAX_BACKOFF_MS, backoffMs * 2L);
                 long sleepMs = backoffMs + random.nextInt(JITTER_MS + 1);
                 try {
-                    Thread.sleep(sleepMs);
+                    synchronized (netLock) {
+                        networkWoken = false;
+                        if (running) {
+                            netLock.wait(sleepMs);
+                        }
+                        if (networkWoken) {
+                            networkWoken = false;
+                            backoffMs = 0L;
+                        }
+                    }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return;
@@ -150,14 +206,30 @@ public final class PultClient {
 
     public void heartbeat() throws Exception {
         String model = androidModel();
-        String activeApp = androidPackageName();
-        StringBuilder body = new StringBuilder(512);
+        String activeApp = null;
+        ActiveAppProvider aap = this.activeAppProvider;
+        if (aap != null) {
+            try {
+                activeApp = aap.activeApp();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (activeApp == null || activeApp.trim().isEmpty()) {
+            activeApp = androidPackageName();
+        }
+        StringBuilder body = new StringBuilder(640);
         body.append('{');
         body.append("\"model\":\"").append(escape(model)).append("\",");
         body.append("\"os\":{\"name\":\"Android\",\"version\":\"").append(escape(androidRelease())).append("\"},");
 
         String batteryJson = androidBatteryJson();
         if (batteryJson != null) body.append("\"battery\":").append(batteryJson).append(',');
+
+        String screenJson = androidScreenJson();
+        if (screenJson != null) body.append("\"screen\":").append(screenJson).append(',');
+
+        String ramJson = androidRamJson();
+        if (ramJson != null) body.append("\"ram\":").append(ramJson).append(',');
 
         String storageJson = androidStorageJson();
         if (storageJson != null) body.append("\"storage\":").append(storageJson).append(',');
@@ -239,19 +311,51 @@ public final class PultClient {
             if (status >= 400) {
                 throw new IllegalStateException("download HTTP " + status);
             }
+            String contentType = connection.getContentType();
+            boolean maybeJson = contentType != null && contentType.toLowerCase().contains("application/json");
             InputStream in = connection.getInputStream();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int total = 0;
             int n;
+            boolean checkedHeader = false;
             while ((n = in.read(buf)) >= 0) {
+                if (!checkedHeader && n > 0) {
+                    for (int i = 0; i < n; i++) {
+                        byte b = buf[i];
+                        if (b == ' ' || b == '\t' || b == '\r' || b == '\n') continue;
+                        if (b == '{') maybeJson = true;
+                        checkedHeader = true;
+                        break;
+                    }
+                }
                 total += n;
-                if (total > MAX_DOWNLOAD_BYTES) {
-                    throw new IllegalStateException("downloaded file exceeds 10 MB limit");
+                int limit = maybeJson ? MAX_JSON_DOWNLOAD_BYTES : MAX_DOWNLOAD_BYTES;
+                if (total > limit) {
+                    throw new IllegalStateException("downloaded file exceeds size limit");
                 }
                 out.write(buf, 0, n);
             }
-            return out.toByteArray();
+            byte[] raw = out.toByteArray();
+            if (maybeJson) {
+                String json = new String(raw, StandardCharsets.UTF_8);
+                String trimmed = json.trim();
+                if (trimmed.startsWith("{")) {
+                    String b64 = jsonString(trimmed, "contentBase64");
+                    if (b64.isEmpty()) {
+                        throw new IllegalStateException("download response missing contentBase64");
+                    }
+                    byte[] decoded = base64Decode(b64);
+                    if (decoded.length > MAX_DOWNLOAD_BYTES) {
+                        throw new IllegalStateException("downloaded file exceeds 10 MB limit");
+                    }
+                    return decoded;
+                }
+            }
+            if (raw.length > MAX_DOWNLOAD_BYTES) {
+                throw new IllegalStateException("downloaded file exceeds 10 MB limit");
+            }
+            return raw;
         } finally {
             if (connection != null) connection.disconnect();
         }
@@ -362,6 +466,57 @@ public final class PultClient {
         }
     }
 
+    private void registerAndroidNetworkActiveListener() {
+        if (activeListenerRegistered) return;
+        try {
+            Object app = currentAndroidApp();
+            if (app == null) return;
+            Object cm = app.getClass().getMethod("getSystemService", String.class).invoke(app, "connectivity");
+            if (cm == null) return;
+            Class<?> listenerClass = Class.forName("android.net.ConnectivityManager$OnNetworkActiveListener");
+            Object proxy = Proxy.newProxyInstance(
+                    listenerClass.getClassLoader(),
+                    new Class<?>[]{listenerClass},
+                    new InvocationHandler() {
+                        public Object invoke(Object proxyObj, Method method, Object[] args) {
+                            if (method != null && "onNetworkActive".equals(method.getName())) {
+                                onNetworkAvailable();
+                            }
+                            return null;
+                        }
+                    });
+            cm.getClass().getMethod("addDefaultNetworkActiveListener", listenerClass).invoke(cm, proxy);
+            activeListenerRegistered = true;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isAndroidNetworkAvailable() {
+        try {
+            Object app = currentAndroidApp();
+            if (app == null) return true;
+            Object cm = app.getClass().getMethod("getSystemService", String.class).invoke(app, "connectivity");
+            if (cm == null) return true;
+            try {
+                Method getActiveNet = cm.getClass().getMethod("getActiveNetwork");
+                Object active = getActiveNet.invoke(cm);
+                if (active == null) return false;
+                Class<?> netClass = Class.forName("android.net.Network");
+                Object caps = cm.getClass().getMethod("getNetworkCapabilities", netClass).invoke(cm, active);
+                if (caps == null) return false;
+                Method hasCap = caps.getClass().getMethod("hasCapability", int.class);
+                return Boolean.TRUE.equals(hasCap.invoke(caps, Integer.valueOf(12)));
+            } catch (NoSuchMethodException legacy) {
+                Object ni = cm.getClass().getMethod("getActiveNetworkInfo").invoke(cm);
+                if (ni == null) return false;
+                Object connected = ni.getClass().getMethod("isConnected").invoke(ni);
+                return Boolean.TRUE.equals(connected);
+            }
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
     private static String androidBatteryJson() {
         try {
             Object app = currentAndroidApp();
@@ -377,10 +532,78 @@ public final class PultClient {
             int level = ((Integer) getIntExtra.invoke(intent, "level", Integer.valueOf(-1))).intValue();
             int scale = ((Integer) getIntExtra.invoke(intent, "scale", Integer.valueOf(100))).intValue();
             int status = ((Integer) getIntExtra.invoke(intent, "status", Integer.valueOf(-1))).intValue();
+            int tempTenths = ((Integer) getIntExtra.invoke(intent, "temperature", Integer.valueOf(Integer.MIN_VALUE))).intValue();
             if (level < 0 || scale <= 0) return null;
             int pct = Math.max(0, Math.min(100, (level * 100) / scale));
             boolean charging = (status == 2 || status == 5);
-            return "{\"percent\":" + pct + ",\"charging\":" + charging + "}";
+            StringBuilder sb = new StringBuilder();
+            sb.append("{\"percent\":").append(pct).append(",\"charging\":").append(charging);
+            if (tempTenths != Integer.MIN_VALUE && tempTenths >= -400 && tempTenths <= 1200) {
+                int abs = Math.abs(tempTenths);
+                sb.append(",\"tempC\":");
+                if (tempTenths < 0) sb.append('-');
+                sb.append(abs / 10).append('.').append(abs % 10);
+            }
+            sb.append('}');
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String androidScreenJson() {
+        try {
+            Object app = currentAndroidApp();
+            if (app == null) return null;
+            Object wm = app.getClass().getMethod("getSystemService", String.class).invoke(app, "window");
+            if (wm == null) return null;
+            try {
+                Object metrics = wm.getClass().getMethod("getMaximumWindowMetrics").invoke(wm);
+                if (metrics != null) {
+                    Object bounds = metrics.getClass().getMethod("getBounds").invoke(metrics);
+                    if (bounds != null) {
+                        int w = ((Integer) bounds.getClass().getMethod("width").invoke(bounds)).intValue();
+                        int h = ((Integer) bounds.getClass().getMethod("height").invoke(bounds)).intValue();
+                        if (w > 0 && h > 0) {
+                            return "{\"width\":" + w + ",\"height\":" + h + "}";
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            Object display = wm.getClass().getMethod("getDefaultDisplay").invoke(wm);
+            if (display == null) return null;
+            Class<?> dmClass = Class.forName("android.util.DisplayMetrics");
+            Object dm = dmClass.getConstructor().newInstance();
+            try {
+                display.getClass().getMethod("getRealMetrics", dmClass).invoke(display, dm);
+            } catch (Throwable ignored) {
+                display.getClass().getMethod("getMetrics", dmClass).invoke(display, dm);
+            }
+            int w = dmClass.getField("widthPixels").getInt(dm);
+            int h = dmClass.getField("heightPixels").getInt(dm);
+            if (w <= 0 || h <= 0) return null;
+            return "{\"width\":" + w + ",\"height\":" + h + "}";
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String androidRamJson() {
+        try {
+            Object app = currentAndroidApp();
+            if (app == null) return null;
+            Object am = app.getClass().getMethod("getSystemService", String.class).invoke(app, "activity");
+            if (am == null) return null;
+            Class<?> memInfoClass = Class.forName("android.app.ActivityManager$MemoryInfo");
+            Object memInfo = memInfoClass.getConstructor().newInstance();
+            am.getClass().getMethod("getMemoryInfo", memInfoClass).invoke(am, memInfo);
+            long avail = memInfoClass.getField("availMem").getLong(memInfo);
+            long total = memInfoClass.getField("totalMem").getLong(memInfo);
+            if (total <= 0L) return null;
+            long freeMb = avail / (1024L * 1024L);
+            long totalMb = total / (1024L * 1024L);
+            return "{\"freeMb\":" + freeMb + ",\"totalMb\":" + totalMb + "}";
         } catch (Throwable ignored) {
             return null;
         }
@@ -477,6 +700,31 @@ public final class PultClient {
             out.append(b2 < 0 ? '=' : B64_CHARS[b2 & 0x3f]);
         }
         return out.toString();
+    }
+
+    static byte[] base64Decode(String input) {
+        if (input == null || input.isEmpty()) return new byte[0];
+        ByteArrayOutputStream out = new ByteArrayOutputStream((input.length() * 3) / 4);
+        int val = 0;
+        int bits = -8;
+        for (int i = 0; i < input.length(); i++) {
+            char ch = input.charAt(i);
+            if (ch == '=') break;
+            int d;
+            if (ch >= 'A' && ch <= 'Z') d = ch - 'A';
+            else if (ch >= 'a' && ch <= 'z') d = ch - 'a' + 26;
+            else if (ch >= '0' && ch <= '9') d = ch - '0' + 52;
+            else if (ch == '+' || ch == '-') d = 62;
+            else if (ch == '/' || ch == '_') d = 63;
+            else continue;
+            val = (val << 6) | d;
+            bits += 6;
+            if (bits >= 0) {
+                out.write((val >> bits) & 0xff);
+                bits -= 8;
+            }
+        }
+        return out.toByteArray();
     }
 
     static int jsonInt(String json, String key, int fallback) {

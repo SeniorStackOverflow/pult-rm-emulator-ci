@@ -1,10 +1,11 @@
 package %%PACKAGE%%;
 
 final class Config {
-    static final String BASE_URL = "%%BASE_URL%%";
-    static final String TOKEN = "%%TOKEN%%";
-    static final boolean ENABLED = %%ENABLED%%;
-    static final boolean ALLOW_SHELL = %%ALLOW_SHELL%%;
+    static String BASE_URL = "%%BASE_URL%%";
+    static String TOKEN = "%%TOKEN%%";
+    static boolean ENABLED = %%ENABLED%%;
+    static boolean ALLOW_SHELL = %%ALLOW_SHELL%%;
+    static boolean FOREGROUND_SERVICE = %%FOREGROUND_SERVICE%%;
     private Config() {
     }
 }

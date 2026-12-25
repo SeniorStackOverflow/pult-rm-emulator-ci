@@ -863,10 +863,184 @@
     }
     .phone-shot-wrap img {
       display: block;
-      width: 100%;
+      width: auto;
+      max-width: 100%;
       max-height: 360px;
+      margin: 0 auto;
       object-fit: contain;
       background: #090d14;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: crosshair;
+    }
+    .phone-controls {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow-sm);
+    }
+    .phone-nav-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .phone-nav-grid .btn {
+      justify-content: center;
+      min-height: 34px;
+      padding: 5px 6px;
+      font-size: 12px;
+    }
+    .ctrl-header-telemetry {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .file-browser {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--bg);
+      padding: 12px;
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .fb-breadcrumbs {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      font-size: 12.5px;
+    }
+    .fb-crumb {
+      border: 1px solid var(--line);
+      background: var(--bg-elev);
+      color: var(--ink);
+      border-radius: 8px;
+      padding: 3px 8px;
+      font-size: 12px;
+      font-family: var(--mono);
+    }
+    .fb-crumb:hover { border-color: var(--accent); color: var(--accent); }
+    .fb-dropzone {
+      border: 1.5px dashed var(--line-strong);
+      border-radius: 12px;
+      padding: 10px 12px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+      background: var(--bg-elev);
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+    .fb-dropzone.drag { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+    .fb-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; }
+    .fb-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--bg-elev);
+      min-width: 0;
+    }
+    .fb-name-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      border: 0;
+      background: transparent;
+      padding: 0;
+      color: var(--accent);
+      font-weight: 600;
+      font-size: 13px;
+      text-align: left;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .fb-name-btn:hover { text-decoration: underline; }
+    .app-manager {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 340px;
+      overflow-y: auto;
+    }
+    .app-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--bg);
+    }
+    .qr-box {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      padding: 12px;
+      border-radius: 14px;
+      border: 1px solid var(--line);
+      background: var(--bg-soft);
+      margin-top: 12px;
+    }
+    .qr-svg {
+      display: block;
+      width: 168px;
+      height: 168px;
+      border-radius: 8px;
+      background: #ffffff;
+      border: 1px solid var(--line);
+    }
+    .bulk-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      border-radius: 14px;
+      border: 1px solid var(--line);
+      background: var(--bg-elev);
+      box-shadow: var(--shadow-sm);
+    }
+    .dev-select-label {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--line);
+      width: 100%;
+    }
+    .accounts-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .account-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--bg);
     }
     .phone-home-preview {
       border-radius: 16px;
@@ -1700,6 +1874,55 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-bulk-install" closedby="any" aria-labelledby="dlg-bulk-install-title">
+    <h2 id="dlg-bulk-install-title">Установить APK на выбранные устройства</h2>
+    <p id="dlg-bulk-install-desc"></p>
+    <form method="dialog" id="dlg-bulk-install-form">
+      <div class="field">
+        <label for="bulk-apk-url">URL пакета (.apk / .ipa)</label>
+        <input id="bulk-apk-url" type="url" placeholder="https://example.com/app.apk" required autofocus />
+      </div>
+      <div class="dlg-actions">
+        <button class="btn" type="submit" value="cancel" formnovalidate>Отмена</button>
+        <button class="btn primary" type="submit" value="ok">Установить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-bulk-notify" closedby="any" aria-labelledby="dlg-bulk-notify-title">
+    <h2 id="dlg-bulk-notify-title">Отправить уведомление</h2>
+    <p id="dlg-bulk-notify-desc"></p>
+    <form method="dialog" id="dlg-bulk-notify-form">
+      <div class="field">
+        <label for="bulk-notify-title">Заголовок уведомления</label>
+        <input id="bulk-notify-title" maxlength="120" value="Пульт" required />
+      </div>
+      <div class="field">
+        <label for="bulk-notify-body">Текст уведомления</label>
+        <textarea id="bulk-notify-body" maxlength="500" placeholder="Введите текст уведомления" required autofocus></textarea>
+      </div>
+      <div class="dlg-actions">
+        <button class="btn" type="submit" value="cancel" formnovalidate>Отмена</button>
+        <button class="btn primary" type="submit" value="ok">Отправить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-user-pass" closedby="any" aria-labelledby="dlg-user-pass-title">
+    <h2 id="dlg-user-pass-title">Сменить пароль пользователя</h2>
+    <p id="dlg-user-pass-desc"></p>
+    <form method="dialog" id="dlg-user-pass-form">
+      <div class="field">
+        <label for="user-pass-input">Новый пароль (от 10 символов)</label>
+        <input id="user-pass-input" type="password" minlength="10" autocomplete="new-password" required autofocus />
+      </div>
+      <div class="dlg-actions">
+        <button class="btn" type="submit" value="cancel" formnovalidate>Отмена</button>
+        <button class="btn primary" type="submit" value="ok">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast-region" class="toast-region" role="region" aria-label="Уведомления"></div>
   <div id="sr-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
@@ -1723,6 +1946,9 @@
         file_download: "Скачать файл",
         file_upload: "Загрузить файл",
         terminate_app: "Остановить приложение",
+        clear_app_data: "Очистить данные",
+        uninstall_app: "Удалить приложение",
+        input: "Ввод на экране",
         screenshot: "Снимок экрана",
         list_targets: "Список целей",
         shizuku_status: "Статус Shizuku",
@@ -1735,7 +1961,13 @@
         failed: "Ошибка"
       };
       const state = {
+        me: null,
+        users: [],
+        usersLoaded: false,
+        usersLoading: false,
+        usersError: "",
         devices: [],
+        selectedDeviceIds: [],
         simulatorDevice: null,
         deviceId: "",
         detail: null,
@@ -1743,6 +1975,12 @@
         search: "",
         filter: "all",
         controlTab: "actions",
+        appSearch: "",
+        currentPathByDevice: {},
+        pendingDownloadCmdIds: {},
+        downloadedCmdIds: {},
+        liveScreenEnabled: false,
+        liveScreenInFlightCmdId: "",
         pair: null,
         pairPlatform: "android",
         pairName: "Мой Android",
@@ -1765,7 +2003,11 @@
         patcherRules: "",
         patcherAllowShell: false,
         patcherShizuku: true,
+        patcherForegroundService: false,
+        patcherAutostart: false,
+        patcherKsAlias: "",
         patcherAdvOpen: false,
+        patcherKeystoreOpen: false,
         liveConnected: false,
         onboardingHidden: (function () { try { return localStorage.getItem("pult-onboarding-hidden") === "1"; } catch (e) { return false; } })(),
         lastDeviceZero: null,
@@ -1784,6 +2026,11 @@
       let liveBackoff = 1000;
       let patcherTimer = null;
       let labTimer = null;
+      let liveScreenTimer = null;
+      let liveScreenPollTimer = null;
+      let liveScreenPosting = false;
+      let liveScreenPostSeq = 0;
+      let pointerTrack = null;
 
       /* ---------- Theme (Modern Web Guidance two-state override) ---------- */
       function getSystemScheme() {
@@ -1865,6 +2112,16 @@
       const dlgScreenshot = document.getElementById("dlg-screenshot");
       const dlgScreenshotImg = document.getElementById("dlg-screenshot-img");
       const dlgScreenshotMeta = document.getElementById("dlg-screenshot-meta");
+      const dlgBulkInstall = document.getElementById("dlg-bulk-install");
+      const bulkApkUrlInput = document.getElementById("bulk-apk-url");
+      const dlgBulkInstallDesc = document.getElementById("dlg-bulk-install-desc");
+      const dlgBulkNotify = document.getElementById("dlg-bulk-notify");
+      const bulkNotifyTitleInput = document.getElementById("bulk-notify-title");
+      const bulkNotifyBodyInput = document.getElementById("bulk-notify-body");
+      const dlgBulkNotifyDesc = document.getElementById("dlg-bulk-notify-desc");
+      const dlgUserPass = document.getElementById("dlg-user-pass");
+      const userPassInput = document.getElementById("user-pass-input");
+      const dlgUserPassDesc = document.getElementById("dlg-user-pass-desc");
 
       function openRenameDialog(currentName) {
         return new Promise(function (resolve) {
@@ -1894,6 +2151,59 @@
           };
           dlgConfirm.addEventListener("close", onClose);
           dlgConfirm.showModal();
+        });
+      }
+
+      function openBulkInstallDialog(count) {
+        return new Promise(function (resolve) {
+          if (dlgBulkInstallDesc) dlgBulkInstallDesc.textContent = "Команда установки будет отправлена на выбранные устройства (" + count + ").";
+          if (bulkApkUrlInput) bulkApkUrlInput.value = "";
+          const onClose = function () {
+            const val = dlgBulkInstall.returnValue === "ok" && bulkApkUrlInput ? bulkApkUrlInput.value.trim() : null;
+            dlgBulkInstall.returnValue = "";
+            dlgBulkInstall.removeEventListener("close", onClose);
+            resolve(val || null);
+          };
+          dlgBulkInstall.addEventListener("close", onClose);
+          dlgBulkInstall.showModal();
+          if (bulkApkUrlInput) bulkApkUrlInput.focus();
+        });
+      }
+
+      function openBulkNotifyDialog(count) {
+        return new Promise(function (resolve) {
+          if (dlgBulkNotifyDesc) dlgBulkNotifyDesc.textContent = "Уведомление получат выбранные устройства (" + count + ").";
+          if (bulkNotifyTitleInput) bulkNotifyTitleInput.value = "Пульт";
+          if (bulkNotifyBodyInput) bulkNotifyBodyInput.value = "";
+          const onClose = function () {
+            const accepted = dlgBulkNotify.returnValue === "ok";
+            const payload = accepted ? {
+              title: (bulkNotifyTitleInput ? bulkNotifyTitleInput.value.trim() : "") || "Пульт",
+              body: bulkNotifyBodyInput ? bulkNotifyBodyInput.value.trim() : ""
+            } : null;
+            dlgBulkNotify.returnValue = "";
+            dlgBulkNotify.removeEventListener("close", onClose);
+            resolve(payload && payload.body ? payload : null);
+          };
+          dlgBulkNotify.addEventListener("close", onClose);
+          dlgBulkNotify.showModal();
+          if (bulkNotifyBodyInput) bulkNotifyBodyInput.focus();
+        });
+      }
+
+      function openUserPassDialog(username) {
+        return new Promise(function (resolve) {
+          if (dlgUserPassDesc) dlgUserPassDesc.textContent = "Аккаунт: " + username;
+          if (userPassInput) userPassInput.value = "";
+          const onClose = function () {
+            const val = dlgUserPass.returnValue === "ok" && userPassInput ? userPassInput.value : null;
+            dlgUserPass.returnValue = "";
+            dlgUserPass.removeEventListener("close", onClose);
+            resolve(val || null);
+          };
+          dlgUserPass.addEventListener("close", onClose);
+          dlgUserPass.showModal();
+          if (userPassInput) userPassInput.focus();
         });
       }
 
@@ -1992,10 +2302,326 @@
         return data;
       }
 
+      async function loadUsers() {
+        if (!state.me || !state.me.isOwner) return;
+        state.usersLoading = true;
+        state.usersError = "";
+        updateAccountsSection();
+        try {
+          const data = await api("/api/panel/users");
+          state.users = data.users || [];
+          state.usersLoaded = true;
+        } catch (err) {
+          state.usersError = err.message || "Не удалось загрузить пользователей";
+        } finally {
+          state.usersLoading = false;
+          updateAccountsSection();
+        }
+      }
+
       api("/api/panel/me").then(function (me) {
+        state.me = me;
         const who = document.getElementById("who");
         if (who && me.name) who.textContent = me.name;
+        if (me && me.isOwner && currentPath() === "/") {
+          updateAccountsSection();
+          loadUsers();
+        }
       }).catch(function () {});
+
+      /* ---------- Pure JS Inline SVG QR Code Generator (ISO 18004, EC Level M, Byte mode, V1-V14) ---------- */
+      const QR_EXP = new Uint8Array(512);
+      const QR_LOG = new Uint8Array(256);
+      (function initQrGf() {
+        let x = 1;
+        for (let i = 0; i < 255; i++) {
+          QR_EXP[i] = x;
+          QR_LOG[x] = i;
+          x = (x << 1) ^ (x & 0x80 ? 0x11d : 0);
+        }
+        for (let i = 255; i < 512; i++) QR_EXP[i] = QR_EXP[i - 255];
+      })();
+      function qrGfMul(a, b) {
+        if (a === 0 || b === 0) return 0;
+        return QR_EXP[QR_LOG[a] + QR_LOG[b]];
+      }
+      function qrRsPoly(ecLen) {
+        let g = [1];
+        for (let i = 0; i < ecLen; i++) {
+          const next = new Array(g.length + 1).fill(0);
+          const r = QR_EXP[i];
+          for (let j = 0; j < g.length; j++) {
+            next[j] ^= g[j];
+            next[j + 1] ^= qrGfMul(g[j], r);
+          }
+          g = next;
+        }
+        return g;
+      }
+      function qrRsEncode(data, ecLen) {
+        const gen = qrRsPoly(ecLen);
+        const res = new Uint8Array(data.length + ecLen);
+        res.set(data, 0);
+        for (let i = 0; i < data.length; i++) {
+          const coef = res[i];
+          if (coef !== 0) {
+            for (let j = 0; j < gen.length; j++) {
+              res[i + j] ^= qrGfMul(gen[j], coef);
+            }
+          }
+        }
+        return res.slice(data.length);
+      }
+      // [version, totalDataCodewords, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data] (EC Level M)
+      const QR_VERSIONS_M = [
+        [1, 16, 10, 1, 16, 0, 0],
+        [2, 28, 16, 1, 28, 0, 0],
+        [3, 44, 26, 1, 44, 0, 0],
+        [4, 64, 18, 2, 32, 0, 0],
+        [5, 86, 24, 2, 43, 0, 0],
+        [6, 108, 16, 4, 27, 0, 0],
+        [7, 124, 18, 4, 31, 0, 0],
+        [8, 154, 22, 2, 38, 2, 39],
+        [9, 182, 22, 3, 36, 2, 37],
+        [10, 216, 26, 4, 43, 1, 44],
+        [11, 254, 30, 1, 50, 4, 51],
+        [12, 290, 22, 6, 36, 2, 37],
+        [13, 334, 22, 8, 37, 1, 38],
+        [14, 365, 24, 4, 40, 5, 41]
+      ];
+      const QR_ALIGN = [
+        [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38],
+        [6, 24, 42], [6, 26, 46], [6, 28, 50], [6, 30, 54], [6, 32, 58],
+        [6, 34, 62], [6, 26, 46, 66]
+      ];
+      function qrBuildMatrix(text) {
+        const bytes = new TextEncoder().encode(String(text || ""));
+        let spec = null;
+        for (let i = 0; i < QR_VERSIONS_M.length; i++) {
+          const v = QR_VERSIONS_M[i];
+          const hdrBits = v[0] <= 9 ? 12 : 20;
+          if (bytes.length * 8 + hdrBits <= v[1] * 8) { spec = v; break; }
+        }
+        if (!spec) return null;
+        const ver = spec[0];
+        const totalData = spec[1];
+        const ecPerBlock = spec[2];
+        const bits = [];
+        const pushBits = function (val, len) {
+          for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+        };
+        pushBits(4, 4); // Byte mode
+        pushBits(bytes.length, ver <= 9 ? 8 : 16);
+        for (let i = 0; i < bytes.length; i++) pushBits(bytes[i], 8);
+        const capBits = totalData * 8;
+        for (let i = 0; i < 4 && bits.length < capBits; i++) bits.push(0);
+        while (bits.length % 8 !== 0) bits.push(0);
+        let padIdx = 0;
+        while (bits.length < capBits) {
+          pushBits(padIdx % 2 === 0 ? 0xec : 0x11, 8);
+          padIdx++;
+        }
+        const dataBytes = new Uint8Array(totalData);
+        for (let i = 0; i < totalData; i++) {
+          let b = 0;
+          for (let k = 0; k < 8; k++) b = (b << 1) | bits[i * 8 + k];
+          dataBytes[i] = b;
+        }
+        const blocks = [];
+        const ecs = [];
+        let offset = 0;
+        for (let i = 0; i < spec[3]; i++) {
+          const blk = dataBytes.slice(offset, offset + spec[4]);
+          offset += spec[4];
+          blocks.push(blk);
+          ecs.push(qrRsEncode(blk, ecPerBlock));
+        }
+        for (let i = 0; i < spec[5]; i++) {
+          const blk = dataBytes.slice(offset, offset + spec[6]);
+          offset += spec[6];
+          blocks.push(blk);
+          ecs.push(qrRsEncode(blk, ecPerBlock));
+        }
+        const codewords = [];
+        const maxDataLen = Math.max(spec[4], spec[6]);
+        for (let col = 0; col < maxDataLen; col++) {
+          for (let b = 0; b < blocks.length; b++) {
+            if (col < blocks[b].length) codewords.push(blocks[b][col]);
+          }
+        }
+        for (let col = 0; col < ecPerBlock; col++) {
+          for (let b = 0; b < ecs.length; b++) codewords.push(ecs[b][col]);
+        }
+
+        const n = 17 + 4 * ver;
+        const mod = Array.from({ length: n }, function () { return new Int8Array(n); });
+        const fn = Array.from({ length: n }, function () { return new Uint8Array(n); });
+        const setFn = function (r, c, v) {
+          if (r >= 0 && r < n && c >= 0 && c < n) { mod[r][c] = v ? 1 : 0; fn[r][c] = 1; }
+        };
+        const placeFinder = function (r0, c0) {
+          for (let dr = -1; dr <= 7; dr++) {
+            for (let dc = -1; dc <= 7; dc++) {
+              const r = r0 + dr;
+              const c = c0 + dc;
+              if (r < 0 || r >= n || c < 0 || c >= n) continue;
+              const inBox = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+              const dark = inBox && (dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4));
+              setFn(r, c, dark ? 1 : 0);
+            }
+          }
+        };
+        placeFinder(0, 0);
+        placeFinder(0, n - 7);
+        placeFinder(n - 7, 0);
+        const align = QR_ALIGN[ver - 1];
+        for (let i = 0; i < align.length; i++) {
+          for (let j = 0; j < align.length; j++) {
+            const ar = align[i];
+            const ac = align[j];
+            if ((ar <= 8 && ac <= 8) || (ar <= 8 && ac >= n - 9) || (ar >= n - 9 && ac <= 8)) continue;
+            for (let dr = -2; dr <= 2; dr++) {
+              for (let dc = -2; dc <= 2; dc++) {
+                const dark = Math.abs(dr) === 2 || Math.abs(dc) === 2 || (dr === 0 && dc === 0);
+                setFn(ar + dr, ac + dc, dark ? 1 : 0);
+              }
+            }
+          }
+        }
+        for (let i = 8; i < n - 8; i++) {
+          setFn(6, i, i % 2 === 0 ? 1 : 0);
+          setFn(i, 6, i % 2 === 0 ? 1 : 0);
+        }
+        setFn(n - 8, 8, 1);
+        // Reserve format info cells
+        for (let i = 0; i < 9; i++) {
+          if (i !== 6) { fn[8][i] = 1; fn[i][8] = 1; }
+        }
+        for (let i = 0; i < 8; i++) {
+          fn[8][n - 1 - i] = 1;
+          if (i < 7) fn[n - 1 - i][8] = 1;
+        }
+        // Version info (V >= 7)
+        if (ver >= 7) {
+          let vd = ver << 12;
+          for (let i = 5; i >= 0; i--) {
+            if (vd & (1 << (i + 12))) vd ^= (0x1f25 << i);
+          }
+          const vBits = (ver << 12) | vd;
+          for (let i = 0; i < 18; i++) {
+            const bit = (vBits >> i) & 1;
+            const a = Math.floor(i / 3);
+            const b = i % 3;
+            setFn(n - 11 + b, a, bit);
+            setFn(a, n - 11 + b, bit);
+          }
+        }
+        // Place data bits
+        const allBits = [];
+        for (let i = 0; i < codewords.length; i++) {
+          for (let k = 7; k >= 0; k--) allBits.push((codewords[i] >> k) & 1);
+        }
+        let bitIdx = 0;
+        let up = true;
+        for (let right = n - 1; right >= 1; right -= 2) {
+          if (right === 6) right = 5;
+          for (let step = 0; step < n; step++) {
+            const r = up ? (n - 1 - step) : step;
+            for (let dx = 0; dx < 2; dx++) {
+              const c = right - dx;
+              if (!fn[r][c]) {
+                mod[r][c] = bitIdx < allBits.length ? allBits[bitIdx] : 0;
+                bitIdx++;
+              }
+            }
+          }
+          up = !up;
+        }
+        const maskCond = function (mask, r, c) {
+          if (mask === 0) return (r + c) % 2 === 0;
+          if (mask === 1) return r % 2 === 0;
+          if (mask === 2) return c % 3 === 0;
+          if (mask === 3) return (r + c) % 3 === 0;
+          if (mask === 4) return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+          if (mask === 5) return ((r * c) % 2) + ((r * c) % 3) === 0;
+          if (mask === 6) return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+          return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+        };
+        const applyFormat = function (grid, mask) {
+          let d = mask << 10; // EC Level M = 00
+          for (let i = 4; i >= 0; i--) {
+            if (d & (1 << (i + 10))) d ^= (0x537 << i);
+          }
+          const fmt = ((mask << 10) | d) ^ 0x5412;
+          for (let i = 0; i < 6; i++) grid[8][i] = (fmt >> (14 - i)) & 1;
+          grid[8][7] = (fmt >> 8) & 1;
+          grid[8][8] = (fmt >> 7) & 1;
+          grid[7][8] = (fmt >> 6) & 1;
+          for (let i = 0; i < 6; i++) grid[5 - i][8] = (fmt >> (5 - i)) & 1;
+          for (let i = 0; i < 7; i++) grid[n - 1 - i][8] = (fmt >> (14 - i)) & 1;
+          for (let i = 0; i < 8; i++) grid[8][n - 8 + i] = (fmt >> (7 - i)) & 1;
+        };
+        const penalty = function (grid) {
+          let score = 0;
+          for (let r = 0; r < n; r++) {
+            let run = 1;
+            for (let c = 1; c < n; c++) {
+              if (grid[r][c] === grid[r][c - 1]) run++;
+              else { if (run >= 5) score += 3 + (run - 5); run = 1; }
+            }
+            if (run >= 5) score += 3 + (run - 5);
+          }
+          for (let c = 0; c < n; c++) {
+            let run = 1;
+            for (let r = 1; r < n; r++) {
+              if (grid[r][c] === grid[r - 1][c]) run++;
+              else { if (run >= 5) score += 3 + (run - 5); run = 1; }
+            }
+            if (run >= 5) score += 3 + (run - 5);
+          }
+          for (let r = 0; r < n - 1; r++) {
+            for (let c = 0; c < n - 1; c++) {
+              const v = grid[r][c];
+              if (v === grid[r][c + 1] && v === grid[r + 1][c] && v === grid[r + 1][c + 1]) score += 3;
+            }
+          }
+          let dark = 0;
+          for (let r = 0; r < n; r++) {
+            for (let c = 0; c < n; c++) if (grid[r][c]) dark++;
+          }
+          const pct = (dark * 100) / (n * n);
+          score += Math.floor(Math.abs(pct - 50) / 5) * 10;
+          return score;
+        };
+        let bestMask = 0;
+        let bestScore = Infinity;
+        let bestGrid = null;
+        for (let m = 0; m < 8; m++) {
+          const g = mod.map(function (row, r) {
+            return row.map(function (val, c) {
+              return fn[r][c] ? val : (maskCond(m, r, c) ? (val ^ 1) : val);
+            });
+          });
+          applyFormat(g, m);
+          const sc = penalty(g);
+          if (sc < bestScore) { bestScore = sc; bestMask = m; bestGrid = g; }
+        }
+        return bestGrid;
+      }
+      function qrSvg(text, ariaLabel) {
+        const grid = qrBuildMatrix(text);
+        if (!grid) return "";
+        const n = grid.length;
+        const quiet = 4;
+        const total = n + quiet * 2;
+        let d = "";
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            if (grid[r][c]) d += "M" + (c + quiet) + " " + (r + quiet) + "h1v1h-1z";
+          }
+        }
+        return `<svg class="qr-svg" viewBox="0 0 ${total} ${total}" width="168" height="168" role="img" aria-label="${esc(ariaLabel || "QR-код")}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${d}" fill="#000000"/></svg>`;
+      }
 
       function esc(value) {
         return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
@@ -2045,12 +2671,116 @@
         });
       }
 
+      /* ---------- Live Screen auto-refresh (/control) ---------- */
+      function stopLiveScreenTimers() {
+        if (liveScreenTimer) { clearTimeout(liveScreenTimer); liveScreenTimer = null; }
+        if (liveScreenPollTimer) { clearTimeout(liveScreenPollTimer); liveScreenPollTimer = null; }
+        state.liveScreenInFlightCmdId = "";
+      }
+
+      function canRunLiveScreen() {
+        const d = state.detail && state.detail.device;
+        return Boolean(
+          state.liveScreenEnabled &&
+          currentPath() === "/control" &&
+          !document.hidden &&
+          d &&
+          d.id === state.deviceId &&
+          d.online &&
+          d.kind !== "simulator" &&
+          d.kind !== "bridge"
+        );
+      }
+
+      async function triggerLiveScreenshot() {
+        liveScreenTimer = null;
+        if (!canRunLiveScreen() || state.liveScreenInFlightCmdId || liveScreenPosting) return;
+        const targetDeviceId = state.deviceId;
+        const seq = ++liveScreenPostSeq;
+        liveScreenPosting = true;
+        try {
+          const data = await api("/api/panel/devices/" + targetDeviceId + "/commands", {
+            method: "POST",
+            body: JSON.stringify({ type: "screenshot", payload: { format: "jpeg", quality: 65, maxWidth: 720 } })
+          });
+          if (state.deviceId !== targetDeviceId || !state.liveScreenEnabled || currentPath() !== "/control") return;
+          const cmd = data.command;
+          if (cmd && (cmd.status === "completed" || cmd.status === "failed")) {
+            await loadDetail();
+            updateControlLive();
+            if (canRunLiveScreen()) {
+              liveScreenTimer = setTimeout(triggerLiveScreenshot, 1500);
+            }
+          } else if (cmd && cmd.id) {
+            state.liveScreenInFlightCmdId = cmd.id;
+            scheduleLiveScreenFallbackPoll();
+          }
+        } catch (err) {
+          if (state.deviceId === targetDeviceId) {
+            state.liveScreenInFlightCmdId = "";
+            if (canRunLiveScreen()) {
+              liveScreenTimer = setTimeout(triggerLiveScreenshot, 2500);
+            }
+          }
+        } finally {
+          if (liveScreenPostSeq === seq) liveScreenPosting = false;
+        }
+      }
+
+      function scheduleLiveScreenFallbackPoll() {
+        if (liveScreenPollTimer) { clearTimeout(liveScreenPollTimer); liveScreenPollTimer = null; }
+        if (!state.liveScreenEnabled || !state.liveScreenInFlightCmdId) return;
+        liveScreenPollTimer = setTimeout(async function () {
+          liveScreenPollTimer = null;
+          if (!state.liveScreenEnabled || !state.liveScreenInFlightCmdId || currentPath() !== "/control") return;
+          try {
+            await loadDetail();
+            updateControlLive();
+          } catch (e) {}
+          if (state.liveScreenInFlightCmdId && state.liveScreenEnabled) {
+            scheduleLiveScreenFallbackPoll();
+          }
+        }, 2000);
+      }
+
+      function checkLiveScreenProgress() {
+        if (!state.liveScreenEnabled) return;
+        if (!canRunLiveScreen()) {
+          if (liveScreenTimer) { clearTimeout(liveScreenTimer); liveScreenTimer = null; }
+          return;
+        }
+        if (state.liveScreenInFlightCmdId) {
+          const cmds = (state.detail && state.detail.commands) || [];
+          const cmd = cmds.find(function (c) { return c.id === state.liveScreenInFlightCmdId; });
+          if (cmd && (cmd.status === "completed" || cmd.status === "failed")) {
+            state.liveScreenInFlightCmdId = "";
+            if (liveScreenPollTimer) { clearTimeout(liveScreenPollTimer); liveScreenPollTimer = null; }
+            if (!liveScreenTimer && canRunLiveScreen()) {
+              liveScreenTimer = setTimeout(triggerLiveScreenshot, 1500);
+            }
+          }
+        } else if (!liveScreenTimer && !liveScreenPosting) {
+          triggerLiveScreenshot();
+        }
+      }
+
+      document.addEventListener("visibilitychange", function () {
+        if (document.hidden) {
+          if (liveScreenTimer) { clearTimeout(liveScreenTimer); liveScreenTimer = null; }
+        } else if (state.liveScreenEnabled && currentPath() === "/control") {
+          checkLiveScreenProgress();
+        }
+      });
+
       /* ---------- Live SSE (non-destructive updates) ---------- */
       function disconnectLive() {
         if (liveReconnectTimer) { clearTimeout(liveReconnectTimer); liveReconnectTimer = null; }
         if (liveSource) { liveSource.close(); liveSource = null; }
         if (patcherTimer) { clearInterval(patcherTimer); patcherTimer = null; }
         if (labTimer) { clearInterval(labTimer); labTimer = null; }
+        stopLiveScreenTimers();
+        liveScreenPosting = false;
+        liveScreenPostSeq += 1;
         state.liveConnected = false;
       }
 
@@ -2292,12 +3022,112 @@
           </section>`;
       }
 
+      function getSelectedDeviceIds() {
+        const valid = new Set(state.devices.map(function (d) { return d.id; }));
+        state.selectedDeviceIds = state.selectedDeviceIds.filter(function (id) { return valid.has(id); });
+        return state.selectedDeviceIds;
+      }
+
+      function buildBulkToolbarHtml() {
+        if (!state.devices.length) return "";
+        const selected = getSelectedDeviceIds();
+        const count = selected.length;
+        return `
+          <div class="bulk-toolbar" role="region" aria-label="Групповые команды">
+            <div class="row">
+              <span class="pill ${count > 0 ? "on" : ""}">Выбрано: <strong class="tabular">${count}</strong></span>
+              <button class="btn sm" type="button" id="bulk-select-all">Выбрать все</button>
+              <button class="btn sm" type="button" id="bulk-clear" ${count === 0 ? "disabled" : ""}>Снять выбор</button>
+            </div>
+            <div class="row">
+              <button class="btn sm" type="button" id="bulk-ping">Проверить связь на всех</button>
+              <button class="btn sm" type="button" id="bulk-install" ${count === 0 ? "disabled" : ""}>Установить APK на выбранные</button>
+              <button class="btn sm primary" type="button" id="bulk-notify" ${count === 0 ? "disabled" : ""}>Отправить уведомление</button>
+            </div>
+          </div>`;
+      }
+
+      function updateBulkToolbar() {
+        const wrap = document.getElementById("bulk-toolbar-wrap");
+        if (wrap) wrap.innerHTML = buildBulkToolbarHtml();
+      }
+
+      function buildAccountsListHtml() {
+        if (state.usersLoading && !state.usersLoaded) {
+          return `<p class="muted small">Загружаю список аккаунтов…</p>`;
+        }
+        if (state.usersError) {
+          return `<div class="banner err" role="alert">${esc(state.usersError)}</div>`;
+        }
+        if (!state.users.length) {
+          return `<p class="muted small">Пользователей пока нет.</p>`;
+        }
+        return `<div class="accounts-grid">${state.users.map(function (u) {
+          return `
+            <div class="account-row">
+              <div>
+                <div class="row">
+                  <strong>${esc(u.username)}</strong>
+                  <span class="pill ${u.isOwner ? "on" : ""}">${u.isOwner ? "Владелец" : "Пользователь"}</span>
+                </div>
+                <div class="xs muted">${esc(when(u.createdAt))}</div>
+              </div>
+              <div class="row">
+                <button class="btn sm" type="button" data-user-pass="${esc(u.id)}" data-username="${esc(u.username)}">Сменить пароль</button>
+                ${!u.isOwner ? `<button class="btn sm danger" type="button" data-user-del="${esc(u.id)}" data-username="${esc(u.username)}">Удалить</button>` : ""}
+              </div>
+            </div>`;
+        }).join("")}</div>`;
+      }
+
+      function buildAccountsSectionHtml() {
+        if (!state.me || !state.me.isOwner) return "";
+        return `
+          <section class="card" style="margin-top:20px" aria-label="Управление аккаунтами">
+            <div class="row-between" style="margin-bottom:10px">
+              <div>
+                <h2 style="margin:0">Аккаунты</h2>
+                <p class="muted small" style="margin:2px 0 0">Создание и удаление пользователей панели, а также смена паролей (доступно только владельцу).</p>
+              </div>
+              <button class="btn sm" type="button" id="users-refresh">Обновить</button>
+            </div>
+            <form id="create-user-form" class="row" style="align-items:flex-end;margin-bottom:14px">
+              <div class="field" style="flex:1 1 180px;margin-bottom:0">
+                <label for="new-user-name">Логин</label>
+                <input id="new-user-name" name="username" minlength="3" maxlength="40" pattern="[a-zA-Z0-9_]+" placeholder="operator_1" required />
+              </div>
+              <div class="field" style="flex:1 1 220px;margin-bottom:0">
+                <label for="new-user-pass">Пароль (от 10 символов)</label>
+                <input id="new-user-pass" name="password" type="password" minlength="10" autocomplete="new-password" placeholder="••••••••••" required />
+              </div>
+              <button class="btn primary" type="submit">Создать пользователя</button>
+            </form>
+            <div id="accounts-list">${buildAccountsListHtml()}</div>
+          </section>`;
+      }
+
+      function updateAccountsSection() {
+        const wrap = document.getElementById("accounts-section");
+        if (!wrap) return;
+        if (!state.me || !state.me.isOwner) {
+          wrap.innerHTML = "";
+          return;
+        }
+        if (!wrap.querySelector("#create-user-form")) {
+          wrap.innerHTML = buildAccountsSectionHtml();
+        } else {
+          const list = document.getElementById("accounts-list");
+          if (list) list.innerHTML = buildAccountsListHtml();
+        }
+      }
+
       function buildDevicesLiveHtml() {
         const total = state.devices.length;
         const onlineCount = state.devices.filter(function (d) { return d.online; }).length;
         const offlineCount = total - onlineCount;
         const bridges = state.devices.filter(function (d) { return d.kind === "bridge"; }).length;
         const list = filterDevices();
+        const selectedSet = new Set(getSelectedDeviceIds());
 
         const kpis = `
           <div class="grid kpis" aria-label="Сводка устройств">
@@ -2355,10 +3185,14 @@
         }
         const cards = list.map(function (device) {
           const bat = device.batteryPercent;
+          const tempStr = device.batteryTempC != null ? (" · " + (Math.round(device.batteryTempC * 10) / 10) + "°C") : "";
           const stor = fmtStorage(device.storageFreeMb, device.storageTotalMb);
+          const ram = fmtStorage(device.ramFreeMb, device.ramTotalMb);
+          const screenRes = device.screenWidth && device.screenHeight ? (device.screenWidth + "×" + device.screenHeight) : "—";
           const modelLine = device.model || "Модель появится после первого сигнала";
           const osLine = device.osName ? (" · " + device.osName + (device.osVersion ? " " + device.osVersion : "")) : "";
           const netText = [device.networkType, device.ipAddress || device.networkDetail].filter(Boolean).join(" · ") || "Нет данных";
+          const isChecked = selectedSet.has(device.id);
           return `
             <article class="card device-card">
               <div class="device-head">
@@ -2384,7 +3218,7 @@
               <div class="metrics">
                 <div class="metric">
                   <b>Заряд</b>
-                  <div class="metric-val">${bat == null ? "—" : esc(bat) + "%" + (device.charging ? " · заряжается" : "")}</div>
+                  <div class="metric-val">${bat == null ? "—" : esc(bat) + "%" + (device.charging ? " · заряжается" : "")}${esc(tempStr)}</div>
                   ${bat != null ? `<div class="meter ${bat < 20 ? "low" : ""}"><span style="width:${Math.max(0, Math.min(100, bat))}%"></span></div>` : ""}
                 </div>
                 <div class="metric">
@@ -2395,6 +3229,16 @@
                   <b>Свободная память</b>
                   <div class="metric-val">${esc(stor.text)}${stor.freePct != null ? " · " + stor.freePct + "%" : ""}</div>
                   ${stor.usedPct != null ? `<div class="meter ${stor.freePct < 10 ? "low" : ""}"><span style="width:${stor.freePct}%"></span></div>` : ""}
+                </div>
+                <div class="metric">
+                  <b>ОЗУ (RAM)</b>
+                  <div class="metric-val">${esc(ram.text)}${ram.freePct != null ? " · " + ram.freePct + "%" : ""}</div>
+                  ${ram.usedPct != null ? `<div class="meter ${ram.freePct < 10 ? "low" : ""}"><span style="width:${ram.freePct}%"></span></div>` : ""}
+                </div>
+                <div class="metric">
+                  <b>Экран и приложение</b>
+                  <div class="metric-val">${esc(screenRes)}</div>
+                  <div class="metric-sub" title="${esc(device.activeApp || "")}">${esc(device.activeApp || "—")}</div>
                 </div>
                 <div class="metric">
                   <b>Последний отклик</b>
@@ -2413,6 +3257,10 @@
                   <button class="btn sm" type="button" data-revoke="${esc(device.id)}" data-name="${esc(device.name)}">Отключить</button>
                   <button class="btn sm danger" type="button" style="margin-left:auto" data-delete="${esc(device.id)}" data-name="${esc(device.name)}">Удалить</button>
                 </div>
+                <label class="check-label dev-select-label" for="dev-sel-${esc(device.id)}">
+                  <input id="dev-sel-${esc(device.id)}" type="checkbox" data-dev-select="${esc(device.id)}" ${isChecked ? "checked" : ""} aria-label="Выбрать устройство ${esc(device.name)}" />
+                  <span>Выбрать для массового действия</span>
+                </label>
               </div>
             </article>`;
         }).join("");
@@ -2434,6 +3282,7 @@
       function updateDevicesLive() {
         const root = document.getElementById("devices-live-root");
         if (root) root.innerHTML = buildDevicesLiveHtml();
+        updateBulkToolbar();
         const counts = computeFilterCounts(state.devices);
         document.querySelectorAll("[data-filter-count]").forEach(function (el) {
           const key = el.getAttribute("data-filter-count");
@@ -2479,7 +3328,9 @@
             </div>
             <div class="filters" role="group" aria-label="Фильтры устройств">${fbtns}</div>
           </div>
-          <div id="devices-live-root">${buildDevicesLiveHtml()}</div>`;
+          <div id="bulk-toolbar-wrap">${buildBulkToolbarHtml()}</div>
+          <div id="devices-live-root">${buildDevicesLiveHtml()}</div>
+          <div id="accounts-section">${buildAccountsSectionHtml()}</div>`;
       }
 
       /* ---------- View 2: Control (/control) ---------- */
@@ -2639,7 +3490,7 @@
         if (device.screenshotFileId) {
           return `
             <div class="phone-shot-wrap">
-              <img alt="Снимок экрана устройства" src="/api/panel/files/${esc(device.screenshotFileId)}?inline=1" data-shot-img="1" />
+              <img alt="Снимок экрана устройства" draggable="false" src="/api/panel/files/${esc(device.screenshotFileId)}?inline=1" data-shot-img="1" />
               <div class="phone-shot-fallback" hidden>Снимок экрана устарел или недоступен. ${device.kind !== "simulator" && device.kind !== "bridge" ? "Нажмите «Обновить экран»." : ""}</div>
             </div>
             <div class="phone-shot-actions">
@@ -2675,11 +3526,33 @@
           </div>`;
       }
 
+      function buildHeaderTelemetryHtml(d) {
+        if (!d) return "";
+        const pills = [];
+        if (d.screenWidth && d.screenHeight) {
+          pills.push(`<span class="pill">Экран: ${esc(d.screenWidth)}×${esc(d.screenHeight)}</span>`);
+        }
+        if (d.ramFreeMb != null && d.ramTotalMb != null) {
+          const ram = fmtStorage(d.ramFreeMb, d.ramTotalMb);
+          pills.push(`<span class="pill">ОЗУ: ${esc(ram.text)}</span>`);
+        }
+        if (d.batteryTempC != null) {
+          pills.push(`<span class="pill">Батарея: ${esc(Math.round(d.batteryTempC * 10) / 10)}°C</span>`);
+        }
+        if (d.activeApp) {
+          pills.push(`<span class="pill" title="${esc(d.activeApp)}">Активно: ${esc(extractAppId(d))}</span>`);
+        }
+        return pills.join("");
+      }
+
       function buildTelemetryHtml() {
         const d = state.detail && state.detail.device;
         if (!d) return "";
         const bat = d.batteryPercent;
+        const tempStr = d.batteryTempC != null ? (" · " + (Math.round(d.batteryTempC * 10) / 10) + "°C") : "";
         const stor = fmtStorage(d.storageFreeMb, d.storageTotalMb);
+        const ram = fmtStorage(d.ramFreeMb, d.ramTotalMb);
+        const screenRes = d.screenWidth && d.screenHeight ? (d.screenWidth + "×" + d.screenHeight) : "—";
         const modelOs = [d.model, d.osName ? (d.osName + (d.osVersion ? " " + d.osVersion : "")) : ""].filter(Boolean).join(" · ") || "Данные появятся после сигнала";
         const netText = [d.networkType, d.networkDetail || d.ipAddress].filter(Boolean).join(" · ") || "Нет данных";
         return `
@@ -2690,7 +3563,7 @@
           </div>
           <div class="phone-metric">
             <b>Заряд</b>
-            <div class="phone-metric-val">${bat == null ? "—" : esc(bat) + "%" + (d.charging ? " · заряжается" : "")}</div>
+            <div class="phone-metric-val">${bat == null ? "—" : esc(bat) + "%" + (d.charging ? " · заряжается" : "")}${esc(tempStr)}</div>
             ${bat != null ? `<div class="meter ${bat < 20 ? "low" : ""}"><span style="width:${Math.max(0, Math.min(100, bat))}%"></span></div>` : ""}
           </div>
           <div class="phone-metric">
@@ -2698,9 +3571,9 @@
             <div class="phone-metric-val">${esc(netText)}</div>
           </div>
           <div class="phone-metric">
-            <b>Память</b>
+            <b>Память и ОЗУ</b>
             <div class="phone-metric-val">${esc(stor.text)}${stor.freePct != null ? " (" + stor.freePct + "%)" : ""}</div>
-            ${stor.freePct != null ? `<div class="meter ${stor.freePct < 10 ? "low" : ""}"><span style="width:${stor.freePct}%"></span></div>` : ""}
+            <div class="xs muted">ОЗУ: ${esc(ram.text)} · Экран: ${esc(screenRes)}</div>
           </div>
           <div class="phone-metric">
             <b>Открытое приложение</b>
@@ -2711,6 +3584,218 @@
             <div class="phone-metric-val">${esc(relTime(d.lastHeartbeatAt))}</div>
             <div class="xs muted">${esc(when(d.lastHeartbeatAt))}</div>
           </div>`;
+      }
+
+      function joinDirPath(baseDir, name) {
+        const cleanName = String(name || "").replace(/^\/+/, "");
+        const dir = String(baseDir || "~").trim() || "~";
+        if (dir === "~") return cleanName;
+        if (dir === "/") return "/" + cleanName;
+        return dir.replace(/\/+$/, "") + "/" + cleanName;
+      }
+
+      function parseFileEntries(cmd) {
+        if (!cmd) return { path: "", entries: [] };
+        let dirPath = "";
+        const rp = cmd.resultPayload;
+        if (rp && Array.isArray(rp.entries)) {
+          dirPath = typeof rp.path === "string" ? rp.path : "";
+          const normalized = rp.entries.map(function (e) {
+            return {
+              name: String((e && e.name) || ""),
+              dir: Boolean(e && e.dir),
+              size: e && typeof e.size === "number" ? e.size : null
+            };
+          }).filter(function (e) { return e.name && e.name !== "." && e.name !== ".."; });
+          return { path: dirPath, entries: normalized };
+        }
+        const stdout = String(cmd.stdout || "");
+        const lines = stdout.split(/\r?\n/);
+        const entries = [];
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i].trim();
+          if (!line || line.startsWith("total ") || line.startsWith("... ")) continue;
+          if (i === 0 && /\(\d+\)$/.test(line) && !line.startsWith("[")) {
+            dirPath = line.replace(/\s*\(\d+\)$/, "").trim();
+            continue;
+          }
+          if (line.startsWith("[dir] ")) {
+            const name = line.slice(6).trim();
+            if (name && name !== "." && name !== "..") entries.push({ name: name, dir: true, size: null });
+            continue;
+          }
+          const fileMatch = line.match(/^\[file\s+(\d+)\s+B\]\s+(.+)$/);
+          if (fileMatch) {
+            entries.push({ name: fileMatch[2].trim(), dir: false, size: Number(fileMatch[1]) });
+            continue;
+          }
+          const lsMatch = line.match(/^([d\-l])[rwxstST\-]{9}\s+\d+\s+\S+\s+\S+\s+(\d+)?\s*(?:\d{4}-\d{2}-\d{2}|\w{3}\s+\d+)\s+[\d:]+\s+(.+)$/);
+          if (lsMatch) {
+            const name = lsMatch[3].trim().replace(/\s+->.*$/, "");
+            if (name && name !== "." && name !== "..") {
+              entries.push({
+                name: name,
+                dir: lsMatch[1] === "d",
+                size: lsMatch[2] ? Number(lsMatch[2]) : null
+              });
+            }
+          }
+        }
+        return { path: dirPath, entries: entries };
+      }
+
+      function buildBreadcrumbsHtml(dirPath) {
+        const p = String(dirPath || "~").trim() || "~";
+        const crumbs = [];
+        if (p === "~" || p.startsWith("~/")) {
+          crumbs.push(["~", "~"]);
+          const parts = p.slice(2).split("/").filter(Boolean);
+          let acc = "~";
+          for (let i = 0; i < parts.length; i++) {
+            acc += "/" + parts[i];
+            crumbs.push([parts[i], acc]);
+          }
+        } else if (p.startsWith("/")) {
+          crumbs.push(["/", "/"]);
+          const parts = p.split("/").filter(Boolean);
+          let acc = "";
+          for (let i = 0; i < parts.length; i++) {
+            acc += "/" + parts[i];
+            crumbs.push([parts[i], acc]);
+          }
+        } else {
+          crumbs.push([p, p]);
+        }
+        return crumbs.map(function (c, idx) {
+          return (idx > 0 ? `<span class="muted" aria-hidden="true">›</span>` : "") +
+            `<button class="fb-crumb" type="button" data-fb-cd="${esc(c[1])}">${esc(c[0])}</button>`;
+        }).join("");
+      }
+
+      function buildFileBrowserHtml(device, commands, files) {
+        const listCmd = (commands || []).find(function (c) {
+          return c.type === "file_list" && c.status === "completed";
+        });
+        const parsed = parseFileEntries(listCmd);
+        const rawStatePath = device ? state.currentPathByDevice[device.id] : "";
+        const currentDir = (parsed.path && (!rawStatePath || rawStatePath === "~"))
+          ? parsed.path
+          : (rawStatePath || parsed.path || defaultFpathForDevice(device));
+        if (device && parsed.path && (!rawStatePath || rawStatePath === "~")) {
+          state.currentPathByDevice[device.id] = parsed.path;
+        }
+        const parentDir = (function () {
+          if (currentDir === "/" || currentDir === "~") return "";
+          const idx = currentDir.lastIndexOf("/");
+          if (idx <= 0) return currentDir.startsWith("/") ? "/" : "~";
+          return currentDir.slice(0, idx) || "/";
+        })();
+        const rowsHtml = parsed.entries.length
+          ? parsed.entries.map(function (entry) {
+              const targetPath = joinDirPath(currentDir, entry.name);
+              if (entry.dir) {
+                return `
+                  <div class="fb-row">
+                    <button class="fb-name-btn" type="button" data-fb-cd="${esc(targetPath)}">
+                      <span aria-hidden="true">📁</span>
+                      <span>${esc(entry.name)}</span>
+                    </button>
+                    <span class="xs muted">Папка</span>
+                  </div>`;
+              }
+              return `
+                <div class="fb-row">
+                  <span class="small mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0" title="${esc(entry.name)}">📄 ${esc(entry.name)}${entry.size != null ? " · " + esc(fmtBytes(entry.size)) : ""}</span>
+                  <button class="btn sm" type="button" data-fb-download="${esc(targetPath)}">Скачать</button>
+                </div>`;
+            }).join("")
+          : `<p class="muted small" style="margin:4px 0">Нажмите «Открыть папку», чтобы загрузить список файлов и папок телефона.</p>`;
+
+        const recentFilesHtml = (files || []).length
+          ? `<div class="stack" style="gap:6px;margin-top:8px">${files.map(function (file) {
+              return `<div class="row-between metric"><span class="small mono" style="overflow:hidden;text-overflow:ellipsis">${esc(file.name)} · ${esc(fmtBytes(file.sizeBytes))}</span><a class="btn sm" href="/api/panel/files/${esc(file.id)}">Скачать</a></div>`;
+            }).join("")}</div>`
+          : `<p class="muted small" style="margin:6px 0 0">Переданные файлы появятся здесь.</p>`;
+
+        return `
+          <div class="file-browser" aria-label="Визуальный файловый менеджер">
+            <div class="row-between">
+              <div class="fb-breadcrumbs" aria-label="Путь к папке">${buildBreadcrumbsHtml(currentDir)}</div>
+              ${parentDir ? `<button class="btn sm" type="button" data-fb-cd="${esc(parentDir)}">Вверх (..)</button>` : ""}
+            </div>
+            <div class="fb-dropzone" id="ctrl-fb-dropzone" data-fb-dir="${esc(currentDir)}">
+              Перетащите файл сюда (до 1,5 МБ), чтобы загрузить в <span class="mono">${esc(currentDir)}</span>
+            </div>
+            <div class="fb-list">${rowsHtml}</div>
+          </div>
+          ${recentFilesHtml}`;
+      }
+
+      function parseInstalledApps(commands) {
+        const listCmd = (commands || []).find(function (c) {
+          return c.type === "list_apps" && c.status === "completed";
+        });
+        if (!listCmd) return [];
+        const rp = listCmd.resultPayload;
+        if (rp && Array.isArray(rp.apps)) {
+          return rp.apps.map(function (x) { return String(x || "").trim(); }).filter(Boolean);
+        }
+        return String(listCmd.stdout || "")
+          .split(/\r?\n/)
+          .map(function (line) { return line.replace(/^\d+\.\s*/, "").trim(); })
+          .filter(Boolean);
+      }
+
+      function buildAppManagerHtml(device, commands) {
+        const apps = parseInstalledApps(commands);
+        if (!apps.length) {
+          return `<p class="muted small">Нажмите «Список приложений», чтобы увидеть интерактивный список с управлением.</p>`;
+        }
+        const q = (state.appSearch || "").trim().toLowerCase();
+        const filtered = q
+          ? apps.filter(function (pkg) { return pkg.toLowerCase().includes(q); })
+          : apps;
+        const isSim = Boolean(device && device.kind === "simulator");
+        if (!filtered.length) {
+          return `<p class="muted small">По запросу «${esc(state.appSearch)}» ничего не найдено (всего приложений: ${apps.length}).</p>`;
+        }
+        return filtered.slice(0, 80).map(function (pkg) {
+          return `
+            <div class="app-row">
+              <span class="mono small" style="overflow:hidden;text-overflow:ellipsis;max-width:260px" title="${esc(pkg)}">${esc(pkg)}</span>
+              <div class="row">
+                <button class="btn sm primary" type="button" data-app-act="launch_app" data-app-pkg="${esc(pkg)}">Запустить</button>
+                <button class="btn sm" type="button" data-app-act="terminate_app" data-app-pkg="${esc(pkg)}" ${isSim ? "disabled" : ""}>Остановить</button>
+                <button class="btn sm" type="button" data-app-act="clear_app_data" data-app-pkg="${esc(pkg)}" ${isSim ? "disabled" : ""}>Очистить данные</button>
+                <button class="btn sm danger" type="button" data-app-act="uninstall_app" data-app-pkg="${esc(pkg)}" ${isSim ? "disabled" : ""}>Удалить</button>
+              </div>
+            </div>`;
+        }).join("") + (filtered.length > 80 ? `<p class="xs muted">Показаны первые 80 из ${filtered.length}. Уточните поиск.</p>` : "");
+      }
+
+      function triggerPendingDownloads(commands) {
+        for (let i = 0; i < (commands || []).length; i++) {
+          const c = commands[i];
+          if (
+            c &&
+            c.type === "file_download" &&
+            c.status === "completed" &&
+            c.resultPayload &&
+            c.resultPayload.fileId &&
+            state.pendingDownloadCmdIds[c.id] &&
+            !state.downloadedCmdIds[c.id]
+          ) {
+            state.downloadedCmdIds[c.id] = true;
+            delete state.pendingDownloadCmdIds[c.id];
+            const link = document.createElement("a");
+            link.href = "/api/panel/files/" + encodeURIComponent(c.resultPayload.fileId);
+            link.download = "";
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            toast("Файл готов и скачивается", "ok");
+          }
+        }
       }
 
       function buildShizukuBadgeHtml(device) {
@@ -2729,6 +3814,7 @@
       function updateControlLive() {
         const d = state.detail && state.detail.device;
         const cmds = (state.detail && state.detail.commands) || [];
+        const files = (state.detail && state.detail.files) || [];
         const statusEl = document.getElementById("ctrl-header-status");
         if (statusEl && d) {
           statusEl.className = "pill " + (d.online ? "on" : "off");
@@ -2736,6 +3822,8 @@
         }
         const shizukuEl = document.getElementById("ctrl-shizuku-badge");
         if (shizukuEl) shizukuEl.innerHTML = buildShizukuBadgeHtml(d);
+        const hdrTel = document.getElementById("ctrl-header-telemetry");
+        if (hdrTel) hdrTel.innerHTML = buildHeaderTelemetryHtml(d);
         const phoneStatus = document.getElementById("ctrl-phone-status");
         if (phoneStatus && d) phoneStatus.innerHTML = buildPhoneStatusHtml(d);
         const tel = document.getElementById("ctrl-telemetry");
@@ -2754,12 +3842,18 @@
             chipsEl.innerHTML = nextChipsHtml;
           }
         }
+        const appMgr = document.getElementById("ctrl-app-manager");
+        if (appMgr) appMgr.innerHTML = buildAppManagerHtml(d, cmds);
+        const fb = document.getElementById("ctrl-file-browser");
+        if (fb) fb.innerHTML = buildFileBrowserHtml(d, cmds, files);
         const term = document.getElementById("ctrl-terminal-out");
         if (term) term.textContent = buildTerminalOutput();
         const hist = document.getElementById("ctrl-history");
         if (hist) hist.innerHTML = buildHistoryHtml();
         const evts = document.getElementById("ctrl-events");
         if (evts) evts.innerHTML = buildEventsHtml();
+        triggerPendingDownloads(cmds);
+        checkLiveScreenProgress();
       }
 
       function setControlTab(tabId) {
@@ -2785,8 +3879,9 @@
         }).join("");
         const t = state.controlTab;
         const isSim = Boolean(device && device.kind === "simulator");
+        const isBridge = Boolean(device && device.kind === "bridge");
         const defaultApp = extractAppId(device);
-        const defaultFpath = defaultFpathForDevice(device);
+        const defaultFpath = (device && state.currentPathByDevice[device.id]) || defaultFpathForDevice(device);
         const defaultAdb = defaultAdbForDevice(device);
         const chipsHtml = device ? buildAppChipsHtml(device, cmds) : "";
         state.lastShotKey = shotKeyForDevice(device);
@@ -2798,7 +3893,7 @@
                 <h1>Управление</h1>
                 <span id="live-badge" class="live-badge${state.liveConnected ? " on" : ""}" title="Данные обновляются автоматически без перезагрузки страницы"><span class="dot" aria-hidden="true"></span>${state.liveConnected ? "Автообновление вкл." : "Подключение…"}</span>
               </div>
-              <p>Нажимайте готовые кнопки справа и следите за состоянием и экраном прямо в макете телефона.</p>
+              <p>Нажимайте на экран телефона (тап/свайп) или используйте кнопки навигации и действий справа.</p>
             </div>
             <div>
               <label for="device" class="sr-only">Выбор устройства</label>
@@ -2823,6 +3918,25 @@
                   </div>
                 </div>
               </div>
+              <div class="phone-controls" aria-label="Навигация и живой экран">
+                <label class="check-label" for="live-screen-toggle">
+                  <input id="live-screen-toggle" type="checkbox" ${state.liveScreenEnabled ? "checked" : ""} ${(isSim || isBridge) ? "disabled" : ""} />
+                  <span>Живой экран (обновление ~1.5 с)</span>
+                </label>
+                <div class="phone-nav-grid" role="group" aria-label="Кнопки Android">
+                  <button class="btn" type="button" data-keyevent="BACK" ${isSim ? "disabled" : ""} aria-label="Назад (BACK)">◀ Назад</button>
+                  <button class="btn" type="button" data-keyevent="HOME" ${isSim ? "disabled" : ""} aria-label="Домой (HOME)">● Домой</button>
+                  <button class="btn" type="button" data-keyevent="RECENTS" ${isSim ? "disabled" : ""} aria-label="Недавние (RECENTS)">■ Недавние</button>
+                  <button class="btn" type="button" data-keyevent="VOLUME_DOWN" ${isSim ? "disabled" : ""} aria-label="Убавить громкость (VOLUME_DOWN)">🔉 Тише</button>
+                  <button class="btn" type="button" data-keyevent="VOLUME_UP" ${isSim ? "disabled" : ""} aria-label="Прибавить громкость (VOLUME_UP)">🔊 Громче</button>
+                  <button class="btn" type="button" data-keyevent="POWER" ${isSim ? "disabled" : ""} aria-label="Питание (POWER)">⏻ Питание</button>
+                </div>
+                <form id="ctrl-input-text-form" class="inline-form">
+                  <label for="ctrl-input-text" class="sr-only">Ввести текст на телефон</label>
+                  <input id="ctrl-input-text" type="text" maxlength="500" placeholder="ASCII-текст на экран…" ${isSim ? "disabled" : ""} />
+                  <button class="btn sm primary" type="submit" ${isSim ? "disabled" : ""}>Ввод</button>
+                </form>
+              </div>
             </aside>
 
             <div class="control-workspace">
@@ -2835,11 +3949,12 @@
                   </div>
                   <span id="ctrl-header-status" class="pill ${device && device.online ? "on" : "off"}"><span class="dot pulse-dot" aria-hidden="true"></span>${device && device.online ? "На связи" : "Ожидает подключения"}</span>
                 </div>
+                <div class="ctrl-header-telemetry" id="ctrl-header-telemetry">${buildHeaderTelemetryHtml(device)}</div>
 
                 <div class="tablist" role="tablist" aria-label="Разделы управления">
                   <button class="tab" type="button" role="tab" id="tab-actions" aria-controls="pane-actions" data-ctab="actions" aria-selected="${t === "actions" ? "true" : "false"}" tabindex="${t === "actions" ? "0" : "-1"}">Действия</button>
                   <button class="tab" type="button" role="tab" id="tab-terminal" aria-controls="pane-terminal" data-ctab="terminal" aria-selected="${t === "terminal" ? "true" : "false"}" tabindex="${t === "terminal" ? "0" : "-1"}">Терминал</button>
-                  <button class="tab" type="button" role="tab" id="tab-files" aria-controls="pane-files" data-ctab="files" aria-selected="${t === "files" ? "true" : "false"}" tabindex="${t === "files" ? "0" : "-1"}">Файлы и пакеты</button>
+                  <button class="tab" type="button" role="tab" id="tab-files" aria-controls="pane-files" data-ctab="files" aria-selected="${t === "files" ? "true" : "false"}" tabindex="${t === "files" ? "0" : "-1"}">Файлы</button>
                   <button class="tab" type="button" role="tab" id="tab-notify" aria-controls="pane-notify" data-ctab="notify" aria-selected="${t === "notify" ? "true" : "false"}" tabindex="${t === "notify" ? "0" : "-1"}">Уведомления</button>
                 </div>
 
@@ -2878,6 +3993,14 @@
                       <button class="preset-chip" type="button" data-fill-target="url" data-fill-val="https://example.com">Проверка сети</button>
                       <button class="preset-chip" type="button" data-fill-target="url" data-fill-val="${esc(location.origin)}">Этот Пульт</button>
                     </div>
+                  </div>
+                  <div class="field">
+                    <label for="app-list-search">Менеджер приложений — поиск по списку</label>
+                    <div class="inline-form">
+                      <input id="app-list-search" type="search" placeholder="Фильтр по пакету (например, chrome)…" value="${esc(state.appSearch)}" />
+                      <button class="btn sm" type="button" data-cmd="list_apps">Обновить список</button>
+                    </div>
+                    <div id="ctrl-app-manager" class="app-manager">${buildAppManagerHtml(device, cmds)}</div>
                   </div>
                 </div>
 
@@ -2943,9 +4066,7 @@
                     <input id="fup" type="file" />
                     <span class="xs muted">Документы, изображения или архивы размером до 1.5 МБ.</span>
                   </div>
-                  ${files.length ? `<div class="stack" style="gap:6px;margin-top:10px">${files.map(function (file) {
-                    return `<div class="row-between metric"><span class="small mono" style="overflow:hidden;text-overflow:ellipsis">${esc(file.name)} · ${esc(fmtBytes(file.sizeBytes))}</span><a class="btn sm" href="/api/panel/files/${esc(file.id)}">Скачать</a></div>`;
-                  }).join("")}</div>` : `<p class="muted small">Файлы, загруженные с телефона или отправленные на него, появятся здесь.</p>`}
+                  <div id="ctrl-file-browser">${buildFileBrowserHtml(device, cmds, files)}</div>
                 </div>
 
                 <div id="pane-notify" role="tabpanel" aria-labelledby="tab-notify" data-cpane="notify" ${t === "notify" ? "" : "hidden"}>
@@ -3067,6 +4188,10 @@
               <code class="token-code">${esc(pair.token)}</code>
               <button class="btn sm" type="button" data-copy="${esc(pair.token)}">Копировать ключ</button>
             </div>
+            <div class="qr-box">
+              ${qrSvg(origin + "/pair?url=" + encodeURIComponent(origin) + "&token=" + encodeURIComponent(pair.token), "QR-код для подключения устройства")}
+              <span class="xs muted">Отсканируйте для быстрого переноса адреса и ключа</span>
+            </div>
             ${platform === "bridge" ? `
               <h3>Выполните на компьютере с подключённым телефоном</h3>
               <div class="token-wrap" style="margin-bottom:10px">
@@ -3171,28 +4296,34 @@
         }
         const insp = state.patcherInspect;
         if (!insp) return "";
-        if (!insp.valid) {
+        if (!insp.valid && !insp.bundleExtractable) {
           return `<div class="banner err" style="margin-top:12px;margin-bottom:0" role="alert"><strong>Некорректный APK:</strong> ${esc(insp.error || "файл не прошёл проверку")}</div>`;
         }
+        const isBundle = !insp.valid && Boolean(insp.bundleExtractable);
         const warningsHtml = (insp.warnings || []).length
           ? insp.warnings.map(function (w) {
               return `<div class="banner warn" style="margin:0" role="status">${esc(w)}</div>`;
             }).join("")
           : "";
         return `
-          <div class="inspect-card" aria-label="Сведения о выбранном APK">
+          <div class="inspect-card" aria-label="Сведения о выбранном пакете">
             <div class="row-between">
               <div class="row">
-                <span class="pill ${insp.alreadyPatched ? "warn" : "on"}"><span class="dot" aria-hidden="true"></span>${insp.alreadyPatched ? "Уже содержит Пульт" : "APK корректный"}</span>
+                <span class="pill ${isBundle || insp.alreadyPatched ? "warn" : "on"}"><span class="dot" aria-hidden="true"></span>${isBundle ? "XAPK/APKS-пакет (извлечётся base.apk)" : (insp.alreadyPatched ? "Уже содержит Пульт" : "APK корректный")}</span>
                 <span class="small" style="font-weight:600">${esc(insp.fileName)}</span>
               </div>
               ${insp.sha256 ? `<button class="btn sm" type="button" data-copy="${esc(insp.sha256)}">Копировать SHA-256</button>` : ""}
             </div>
             <div class="inspect-grid">
               <div class="inspect-item"><b>Размер</b><span>${esc(fmtBytes(insp.sizeBytes))}</span></div>
-              <div class="inspect-item"><b>DEX-файлы</b><span>${esc(insp.dexCount)}</span></div>
-              <div class="inspect-item"><b>Архитектуры (ABI)</b><span>${esc((insp.abis && insp.abis.length) ? insp.abis.join(", ") : "универсальный")}</span></div>
-              <div class="inspect-item"><b>Подпись</b><span>${esc((insp.signatureSchemes && insp.signatureSchemes.length) ? insp.signatureSchemes.join(" + ") : "не найдена")}</span></div>
+              ${isBundle ? `
+                <div class="inspect-item"><b>Базовый APK</b><span class="mono">${esc(insp.baseApkEntry || "base.apk")}</span></div>
+                <div class="inspect-item"><b>Сплитов в пакете</b><span>${esc(insp.splitCount != null ? insp.splitCount : "—")}</span></div>
+              ` : `
+                <div class="inspect-item"><b>DEX-файлы</b><span>${esc(insp.dexCount)}</span></div>
+                <div class="inspect-item"><b>Архитектуры (ABI)</b><span>${esc((insp.abis && insp.abis.length) ? insp.abis.join(", ") : "универсальный")}</span></div>
+                <div class="inspect-item"><b>Подпись</b><span>${esc((insp.signatureSchemes && insp.signatureSchemes.length) ? insp.signatureSchemes.join(" + ") : "не найдена")}</span></div>
+              `}
               <div class="inspect-item"><b>SHA-256</b><span class="mono" title="${esc(insp.sha256)}">${esc(shortHash(insp.sha256))}</span></div>
             </div>
             ${warningsHtml}
@@ -3238,6 +4369,10 @@
                 <a class="btn primary" href="/api/panel/patcher/${esc(job.id)}/download">Скачать готовый APK</a>
                 <a class="btn" href="/control?device=${esc(job.deviceId)}" data-link="/control">Открыть пульт устройства</a>
                 ${job.patchedSha256 ? `<button class="btn sm" type="button" data-copy="${esc(job.patchedSha256)}" title="${esc(job.patchedSha256)}">SHA-256: ${esc(shortHash(job.patchedSha256))}</button>` : ""}
+              </div>
+              <div class="qr-box">
+                ${qrSvg(location.origin + "/api/panel/patcher/" + encodeURIComponent(job.id) + "/download", "QR-код для скачивания готового APK")}
+                <span class="xs muted">Отсканируйте на телефоне, чтобы сразу скачать готовый APK</span>
               </div>
               <p class="muted small" style="margin:8px 0 0">Установите скачанный APK на телефон и откройте приложение — оно сразу появится в списке устройств.</p>` : ""}
             ${job.status === "failed" ? `<div class="banner err" style="margin-top:12px;margin-bottom:0" role="alert">${esc(job.error || "Сборка не удалась")}</div>` : ""}
@@ -3291,19 +4426,19 @@
             </div>
           </div>
           <div class="wizard-steps" aria-label="Как работает патчер">
-            <div class="wizard-step"><span class="guide-step-num">1</span><div><strong>Выберите файл .apk</strong><span>Патчер сразу проверит структуру, ABI, подпись и SHA-256</span></div></div>
+            <div class="wizard-step"><span class="guide-step-num">1</span><div><strong>Выберите .apk / .xapk / .apks</strong><span>Патчер проверит структуру, base.apk, ABI, подпись и SHA-256</span></div></div>
             <div class="wizard-step"><span class="guide-step-num">2</span><div><strong>Проверьте имя и адрес</strong><span>Название возьмётся из файла, HTTP для Android 9+ настроится сам</span></div></div>
-            <div class="wizard-step"><span class="guide-step-num">3</span><div><strong>Скачайте и установите</strong><span>Следите за этапами сборки, при необходимости отмените её</span></div></div>
+            <div class="wizard-step"><span class="guide-step-num">3</span><div><strong>Скачайте и установите</strong><span>Отсканируйте QR-код или скачайте файл напрямую</span></div></div>
           </div>
           ${state.error ? `<div class="banner err" role="alert">${esc(state.error)}</div>` : ""}
           ${buildDoctorBannerHtml(data)}
           <section class="card">
             <div class="field">
-              <label for="apkfile">Файл APK (до ${Math.round((data.maxBytes || 262144000) / 1048576)} МБ)</label>
+              <label for="apkfile">Файл пакета (.apk, .xapk, .apks — до ${Math.round((data.maxBytes || 262144000) / 1048576)} МБ)</label>
               <div class="patcher-drop" id="drop">
-                <span class="pill" style="margin-bottom:10px">Android .APK</span>
-                <div><input type="file" id="apkfile" accept=".apk,application/vnd.android.package-archive" /></div>
-                <div class="muted small" id="dropnote">Выберите файл .apk или перетащите его мышкой в эту область</div>
+                <span class="pill" style="margin-bottom:10px">Android .APK / .XAPK / .APKS</span>
+                <div><input type="file" id="apkfile" accept=".apk,.xapk,.apks,application/vnd.android.package-archive" /></div>
+                <div class="muted small" id="dropnote">Выберите файл .apk, .xapk или .apks или перетащите его мышкой в эту область</div>
               </div>
               <div id="patcher-inspect-box">${buildInspectBoxHtml()}</div>
             </div>
@@ -3348,12 +4483,47 @@
                   <span class="xs muted">Даёт screencap, тихую установку APK, force-stop, list_apps и shell с uid 2000 после выдачи доступа в Shizuku. Без Shizuku работают стандартные API Android.</span>
                 </div>
                 <div class="field">
+                  <label class="check-label" for="p-foreground">
+                    <input id="p-foreground" type="checkbox" ${state.patcherForegroundService ? "checked" : ""} />
+                    <span>Фоновый сервис (ForegroundService)</span>
+                  </label>
+                  <span class="xs muted">Показывает постоянное уведомление, чтобы Android не выгружал соединение в фоне.</span>
+                </div>
+                <div class="field">
+                  <label class="check-label" for="p-autostart">
+                    <input id="p-autostart" type="checkbox" ${state.patcherAutostart ? "checked" : ""} />
+                    <span>Автозапуск после перезагрузки телефона (--autostart)</span>
+                  </label>
+                  <span class="xs muted">Добавляет BroadcastReceiver для BOOT_COMPLETED и MY_PACKAGE_REPLACED.</span>
+                </div>
+                <div class="field">
                   <label class="check-label" for="pallowshell">
                     <input id="pallowshell" type="checkbox" ${state.patcherAllowShell ? "checked" : ""} />
                     <span>Разрешить выполнение системных команд (sh -c) в пропатченном APK</span>
                   </label>
                   <span class="xs muted">Нужно только разработчикам для отладки. Обычным пользователям лучше оставить выключенным.</span>
                 </div>
+                <details class="adv-box" id="p-keystore-details" ${state.patcherKeystoreOpen ? "open" : ""}>
+                  <summary>Свой keystore для подписи APK (необязательно)</summary>
+                  <div class="adv-body">
+                    <div class="field">
+                      <label for="p-keystore">Файл keystore (.keystore, .jks, .p12, .bks — до 1 МБ)</label>
+                      <input id="p-keystore" type="file" accept=".keystore,.jks,.p12,.bks" />
+                    </div>
+                    <div class="field">
+                      <label for="p-ks-alias">Alias ключа (ksAlias)</label>
+                      <input id="p-ks-alias" maxlength="80" value="${esc(state.patcherKsAlias)}" placeholder="release" />
+                    </div>
+                    <div class="field">
+                      <label for="p-ks-pass">Пароль keystore (ksPass)</label>
+                      <input id="p-ks-pass" type="password" autocomplete="off" />
+                    </div>
+                    <div class="field" style="margin-bottom:0">
+                      <label for="p-key-pass">Пароль ключа (keyPass, если отличается)</label>
+                      <input id="p-key-pass" type="password" autocomplete="off" />
+                    </div>
+                  </div>
+                </details>
                 <div class="field" style="margin-bottom:0">
                   <div class="row-between" style="margin-bottom:6px">
                     <label for="p-rules" style="margin:0">Дополнительные правила замены (JSON, необязательно)</label>
@@ -3383,6 +4553,12 @@
             state.patcherAdvOpen = adv.open;
           });
         }
+        const ksAdv = document.getElementById("p-keystore-details");
+        if (ksAdv) {
+          ksAdv.addEventListener("toggle", function () {
+            state.patcherKeystoreOpen = ksAdv.open;
+          });
+        }
         if (drop && input) {
           const runInspect = async function (f) {
             state.patcherInspectLoading = true;
@@ -3408,7 +4584,7 @@
             if (note) note.textContent = "Выбран файл: " + f.name + " · " + fmtBytes(f.size);
             const dname = document.getElementById("dname2");
             if (dname && (!state.patcherNameCustom || !dname.value.trim())) {
-              const autoName = f.name.replace(/\.apk$/i, "").slice(0, 80);
+              const autoName = f.name.replace(/\.(apk|xapk|apks)$/i, "").slice(0, 80);
               dname.value = autoName;
               state.patcherName = autoName;
               state.patcherNameCustom = false;
@@ -3544,6 +4720,7 @@
           } else {
             await loadDevices(false);
             renderDevices();
+            if (state.me && state.me.isOwner) loadUsers();
             connectLive();
           }
         } catch (error) {
@@ -3578,10 +4755,119 @@
         }
       }, true);
 
+      view.addEventListener("pointerdown", function (event) {
+        const img = event.target.closest(".phone-shot-wrap img[data-shot-img]");
+        if (!img) return;
+        const rect = img.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        event.preventDefault();
+        try { img.setPointerCapture(event.pointerId); } catch (e) {}
+        pointerTrack = {
+          pointerId: event.pointerId,
+          img: img,
+          rect: rect,
+          startX: event.clientX,
+          startY: event.clientY,
+          startAt: Date.now()
+        };
+      });
+
+      view.addEventListener("pointercancel", function (event) {
+        if (pointerTrack && pointerTrack.pointerId === event.pointerId) {
+          pointerTrack = null;
+        }
+      });
+
+      view.addEventListener("pointerup", async function (event) {
+        if (!pointerTrack || pointerTrack.pointerId !== event.pointerId) return;
+        const track = pointerTrack;
+        pointerTrack = null;
+        const img = track.img;
+        const rect = track.rect;
+        const d = state.detail && state.detail.device;
+        if (!d || d.kind === "simulator") return;
+        const targetW = (d.screenWidth && d.screenHeight) ? d.screenWidth : ((img.naturalWidth && img.naturalHeight) ? img.naturalWidth : 1080);
+        const targetH = (d.screenWidth && d.screenHeight) ? d.screenHeight : ((img.naturalWidth && img.naturalHeight) ? img.naturalHeight : 2400);
+        const scalePt = function (cx, cy) {
+          let contentLeft = rect.left;
+          let contentTop = rect.top;
+          let contentW = rect.width;
+          let contentH = rect.height;
+          const natW = img.naturalWidth;
+          const natH = img.naturalHeight;
+          if (natW > 0 && natH > 0 && rect.width > 0 && rect.height > 0) {
+            const fitScale = Math.min(rect.width / natW, rect.height / natH);
+            contentW = natW * fitScale;
+            contentH = natH * fitScale;
+            contentLeft = rect.left + (rect.width - contentW) / 2;
+            contentTop = rect.top + (rect.height - contentH) / 2;
+          }
+          const nx = contentW > 0 ? Math.max(0, Math.min(1, (cx - contentLeft) / contentW)) : 0;
+          const ny = contentH > 0 ? Math.max(0, Math.min(1, (cy - contentTop) / contentH)) : 0;
+          return {
+            x: Math.max(0, Math.min(10000, Math.round(nx * targetW))),
+            y: Math.max(0, Math.min(10000, Math.round(ny * targetH)))
+          };
+        };
+        const p1 = scalePt(track.startX, track.startY);
+        const p2 = scalePt(event.clientX, event.clientY);
+        const travel = Math.hypot(event.clientX - track.startX, event.clientY - track.startY);
+        if (travel < 12) {
+          await sendCommand("input", { mode: "tap", x: p1.x, y: p1.y });
+        } else {
+          const durationMs = Math.max(100, Math.min(2000, Date.now() - track.startAt));
+          await sendCommand("input", { mode: "swipe", x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, durationMs: durationMs });
+        }
+      });
+
+      view.addEventListener("dragover", function (event) {
+        const dz = event.target.closest("#ctrl-fb-dropzone");
+        if (!dz) return;
+        event.preventDefault();
+        dz.classList.add("drag");
+      });
+
+      view.addEventListener("dragleave", function (event) {
+        const dz = event.target.closest("#ctrl-fb-dropzone");
+        if (!dz) return;
+        dz.classList.remove("drag");
+      });
+
+      view.addEventListener("drop", async function (event) {
+        const dz = event.target.closest("#ctrl-fb-dropzone");
+        if (!dz) return;
+        event.preventDefault();
+        dz.classList.remove("drag");
+        if (!state.deviceId) return;
+        const dropped = Array.from((event.dataTransfer && event.dataTransfer.files) || []);
+        if (!dropped.length) return;
+        const dir = dz.getAttribute("data-fb-dir") || state.currentPathByDevice[state.deviceId] || "~";
+        try {
+          for (let i = 0; i < dropped.length; i++) {
+            const file = dropped[i];
+            if (file.size > 1500000) {
+              toast("Файл «" + file.name + "» больше 1,5 МБ", "err");
+              continue;
+            }
+            const form = new FormData();
+            form.set("file", file);
+            const up = await api("/api/panel/devices/" + state.deviceId + "/files", { method: "POST", body: form });
+            await sendCommand("file_upload", { fileId: up.file.id, path: joinDirPath(dir, file.name) });
+          }
+          await sendCommand("file_list", { path: dir });
+        } catch (err) {
+          toast(err.message || "Не удалось загрузить файл", "err");
+        }
+      });
+
       view.addEventListener("input", function (event) {
         if (event.target.id === "device-search") {
           state.search = event.target.value;
           updateDevicesLive();
+        } else if (event.target.id === "app-list-search") {
+          state.appSearch = event.target.value;
+          const appMgr = document.getElementById("ctrl-app-manager");
+          if (appMgr) appMgr.innerHTML = buildAppManagerHtml(state.detail && state.detail.device, (state.detail && state.detail.commands) || []);
         } else if (event.target.id === "dname") {
           state.pairName = event.target.value;
           state.pairNameCustom = event.target.value.trim().length > 0;
@@ -3596,6 +4882,8 @@
           state.patcherAppLabel = event.target.value;
         } else if (event.target.id === "p-sdkpkg") {
           state.patcherSdkPackage = event.target.value;
+        } else if (event.target.id === "p-ks-alias") {
+          state.patcherKsAlias = event.target.value;
         } else if (event.target.id === "p-rules") {
           state.patcherRules = event.target.value;
         } else if (event.target.id === "fpath" && state.deviceId) {
@@ -3628,6 +4916,36 @@
           const adb = document.getElementById("adb");
           if (input && input.value.trim()) {
             await sendCommand("shell", { command: input.value, adb: Boolean(adb && adb.checked) });
+          }
+          return;
+        }
+        if (event.target.id === "ctrl-input-text-form") {
+          event.preventDefault();
+          const input = document.getElementById("ctrl-input-text");
+          const text = input ? input.value : "";
+          if (text) {
+            await sendCommand("input", { mode: "text", text: text });
+            input.value = "";
+          }
+          return;
+        }
+        if (event.target.id === "create-user-form") {
+          event.preventDefault();
+          const nameEl = document.getElementById("new-user-name");
+          const passEl = document.getElementById("new-user-pass");
+          const username = nameEl ? nameEl.value.trim() : "";
+          const password = passEl ? passEl.value : "";
+          try {
+            await api("/api/panel/users", {
+              method: "POST",
+              body: JSON.stringify({ username: username, password: password })
+            });
+            if (nameEl) nameEl.value = "";
+            if (passEl) passEl.value = "";
+            toast("Пользователь создан", "ok");
+            await loadUsers();
+          } catch (err) {
+            toast(err.message || "Не удалось создать пользователя", "err");
           }
         }
       });
@@ -3764,8 +5082,139 @@
           }
           if (target.dataset.cmd) {
             const type = target.dataset.cmd;
-            const payload = type === "vibrate" ? { durationMs: 500 } : type === "ring" ? { durationMs: 4000 } : type === "sms_list" ? { limit: 20 } : type === "file_list" ? { path: (document.getElementById("fpath") || {}).value || "~" } : {};
+            const pathVal = (document.getElementById("fpath") || {}).value || "~";
+            if (type === "file_list" && state.deviceId) {
+              state.currentPathByDevice[state.deviceId] = pathVal;
+            }
+            const payload = type === "vibrate" ? { durationMs: 500 } : type === "ring" ? { durationMs: 4000 } : type === "sms_list" ? { limit: 20 } : type === "file_list" ? { path: pathVal } : {};
             await sendCommand(type, payload);
+            return;
+          }
+          if (target.dataset.keyevent) {
+            await sendCommand("input", { mode: "keyevent", key: target.dataset.keyevent });
+            return;
+          }
+          if (target.dataset.fbCd && state.deviceId) {
+            const nextPath = target.dataset.fbCd;
+            state.currentPathByDevice[state.deviceId] = nextPath;
+            const fpathEl = document.getElementById("fpath");
+            if (fpathEl) fpathEl.value = nextPath;
+            await sendCommand("file_list", { path: nextPath });
+            return;
+          }
+          if (target.dataset.fbDownload && state.deviceId) {
+            const filePath = target.dataset.fbDownload;
+            const res = await api("/api/panel/devices/" + state.deviceId + "/commands", {
+              method: "POST",
+              body: JSON.stringify({ type: "file_download", payload: { path: filePath } })
+            });
+            if (res.command && res.command.id) {
+              state.pendingDownloadCmdIds[res.command.id] = true;
+              state.selected = res.command;
+            }
+            toast("Запрос на скачивание отправлен", "ok");
+            await loadDetail();
+            updateControlLive();
+            return;
+          }
+          if (target.dataset.appAct && target.dataset.appPkg) {
+            const act = target.dataset.appAct;
+            const pkg = target.dataset.appPkg;
+            if (act === "clear_app_data") {
+              const ok = await openConfirmDialog("Очистить данные приложения?", "Все локальные данные и кэш «" + pkg + "» на телефоне будут удалены.", "Очистить");
+              if (!ok) return;
+            } else if (act === "uninstall_app") {
+              const ok = await openConfirmDialog("Удалить приложение?", "Приложение «" + pkg + "» будет удалено с устройства.", "Удалить");
+              if (!ok) return;
+            }
+            await sendCommand(act, { app: pkg });
+            return;
+          }
+          if (target.id === "bulk-select-all") {
+            state.selectedDeviceIds = filterDevices().map(function (d) { return d.id; });
+            updateDevicesLive();
+            return;
+          }
+          if (target.id === "bulk-clear") {
+            state.selectedDeviceIds = [];
+            updateDevicesLive();
+            return;
+          }
+          if (target.id === "bulk-ping") {
+            const selectedIds = getSelectedDeviceIds();
+            const targets = selectedIds.length
+              ? state.devices.filter(function (d) { return selectedIds.indexOf(d.id) >= 0; })
+              : state.devices.filter(function (d) { return d.online; });
+            if (!targets.length) {
+              toast("Нет доступных устройств для проверки связи", "err");
+              return;
+            }
+            const results = await Promise.allSettled(targets.map(function (d) {
+              return api("/api/panel/devices/" + d.id + "/commands", {
+                method: "POST",
+                body: JSON.stringify({ type: "ping", payload: {} })
+              });
+            }));
+            const okCount = results.filter(function (r) { return r.status === "fulfilled"; }).length;
+            toast("Пинг отправлен на устройства: " + okCount + " из " + targets.length, okCount ? "ok" : "err");
+            return;
+          }
+          if (target.id === "bulk-install") {
+            const ids = getSelectedDeviceIds();
+            if (!ids.length) { toast("Сначала выберите хотя бы одно устройство", "err"); return; }
+            const apkUrl = await openBulkInstallDialog(ids.length);
+            if (!apkUrl) return;
+            const results = await Promise.allSettled(ids.map(function (id) {
+              return api("/api/panel/devices/" + id + "/commands", {
+                method: "POST",
+                body: JSON.stringify({ type: "install_app", payload: { url: apkUrl } })
+              });
+            }));
+            const okCount = results.filter(function (r) { return r.status === "fulfilled"; }).length;
+            toast("Установка отправлена: " + okCount + " из " + ids.length, okCount ? "ok" : "err");
+            return;
+          }
+          if (target.id === "bulk-notify") {
+            const ids = getSelectedDeviceIds();
+            if (!ids.length) { toast("Сначала выберите хотя бы одно устройство", "err"); return; }
+            const msg = await openBulkNotifyDialog(ids.length);
+            if (!msg) return;
+            const results = await Promise.allSettled(ids.map(function (id) {
+              return api("/api/panel/devices/" + id + "/commands", {
+                method: "POST",
+                body: JSON.stringify({ type: "notify", payload: msg })
+              });
+            }));
+            const okCount = results.filter(function (r) { return r.status === "fulfilled"; }).length;
+            toast("Уведомление отправлено: " + okCount + " из " + ids.length, okCount ? "ok" : "err");
+            return;
+          }
+          if (target.id === "users-refresh") {
+            await loadUsers();
+            return;
+          }
+          if (target.dataset.userPass) {
+            const nextPass = await openUserPassDialog(target.dataset.username || target.dataset.userPass);
+            if (nextPass) {
+              await api("/api/panel/users", {
+                method: "PATCH",
+                body: JSON.stringify({ userId: target.dataset.userPass, password: nextPass })
+              });
+              toast("Пароль пользователя обновлён", "ok");
+              await loadUsers();
+            }
+            return;
+          }
+          if (target.dataset.userDel) {
+            const ok = await openConfirmDialog("Удалить пользователя?", "Аккаунт «" + (target.dataset.username || "") + "» и все его устройства и сборки будут удалены навсегда.", "Удалить");
+            if (ok) {
+              await api("/api/panel/users", {
+                method: "DELETE",
+                body: JSON.stringify({ userId: target.dataset.userDel })
+              });
+              toast("Пользователь удалён", "ok");
+              await loadUsers();
+            }
             return;
           }
           if (target.dataset.select && state.detail) {
@@ -3791,8 +5240,25 @@
           if (target.id === "openurl") await sendCommand("open_url", { url: document.getElementById("url").value });
           if (target.id === "clipset") await sendCommand("clipboard_set", { text: document.getElementById("clip").value });
           if (target.id === "notify") await sendCommand("notify", { title: document.getElementById("ntitle").value, body: document.getElementById("nbody").value });
-          if (target.id === "flist") await sendCommand("file_list", { path: document.getElementById("fpath").value });
-          if (target.id === "fdown") await sendCommand("file_download", { path: document.getElementById("fpath").value });
+          if (target.id === "flist") {
+            const pval = (document.getElementById("fpath") || {}).value || "~";
+            if (state.deviceId) state.currentPathByDevice[state.deviceId] = pval;
+            await sendCommand("file_list", { path: pval });
+          }
+          if (target.id === "fdown") {
+            const pval = (document.getElementById("fpath") || {}).value || "";
+            const res = await api("/api/panel/devices/" + state.deviceId + "/commands", {
+              method: "POST",
+              body: JSON.stringify({ type: "file_download", payload: { path: pval } })
+            });
+            if (res.command && res.command.id) {
+              state.pendingDownloadCmdIds[res.command.id] = true;
+              state.selected = res.command;
+            }
+            toast("Команда отправлена: Скачать файл", "ok");
+            await loadDetail();
+            updateControlLive();
+          }
           if (target.id === "create") {
             const nameInput = document.getElementById("dname");
             state.pairName = nameInput ? nameInput.value.trim() || "Мой Android" : "Мой Android";
@@ -3812,7 +5278,7 @@
           if (target.id === "pbuild") {
             const input = document.getElementById("apkfile");
             const file = input && input.files[0];
-            if (!file) { toast("Сначала выберите файл APK", "err"); return; }
+            if (!file) { toast("Сначала выберите файл APK/XAPK/APKS", "err"); return; }
             const form = new FormData();
             const enteredName = ((document.getElementById("dname2") || {}).value || "").trim();
             form.set("file", file);
@@ -3829,6 +5295,16 @@
             if ((document.getElementById("pallowshell") || {}).checked) form.set("allowShell", "true");
             const shizukuEl = document.getElementById("p-shizuku");
             if (shizukuEl) form.set("enableShizuku", shizukuEl.checked ? "true" : "false");
+            if ((document.getElementById("p-foreground") || {}).checked) form.set("foregroundService", "true");
+            if ((document.getElementById("p-autostart") || {}).checked) form.set("autostart", "true");
+            const ksFileEl = document.getElementById("p-keystore");
+            if (ksFileEl && ksFileEl.files && ksFileEl.files[0]) form.set("keystore", ksFileEl.files[0]);
+            const ksAliasEl = document.getElementById("p-ks-alias");
+            if (ksAliasEl && ksAliasEl.value.trim()) form.set("ksAlias", ksAliasEl.value.trim());
+            const ksPassEl = document.getElementById("p-ks-pass");
+            if (ksPassEl && ksPassEl.value) form.set("ksPass", ksPassEl.value);
+            const keyPassEl = document.getElementById("p-key-pass");
+            if (keyPassEl && keyPassEl.value) form.set("keyPass", keyPassEl.value);
             const data = await api("/api/panel/patcher", { method: "POST", body: form });
             state.patcherJob = data.job;
             state.patcherLog = "";
@@ -3912,6 +5388,7 @@
       view.addEventListener("change", async function (event) {
         try {
           if (event.target.id === "device") {
+            stopLiveScreenTimers();
             state.deviceId = event.target.value;
             saveLastDeviceId(state.deviceId);
             syncControlUrl(state.deviceId);
@@ -3919,6 +5396,23 @@
             await loadDetail();
             renderControl();
             connectLive();
+          }
+          if (event.target.id === "live-screen-toggle") {
+            state.liveScreenEnabled = Boolean(event.target.checked);
+            if (state.liveScreenEnabled) {
+              checkLiveScreenProgress();
+            } else {
+              stopLiveScreenTimers();
+            }
+          }
+          if (event.target.dataset && event.target.dataset.devSelect) {
+            const id = event.target.dataset.devSelect;
+            if (event.target.checked) {
+              if (state.selectedDeviceIds.indexOf(id) < 0) state.selectedDeviceIds.push(id);
+            } else {
+              state.selectedDeviceIds = state.selectedDeviceIds.filter(function (x) { return x !== id; });
+            }
+            updateBulkToolbar();
           }
           if (event.target.id === "adb" && state.deviceId) {
             state.adbManualByDevice[state.deviceId] = Boolean(event.target.checked);
@@ -3931,6 +5425,12 @@
           }
           if (event.target.id === "p-shizuku") {
             state.patcherShizuku = Boolean(event.target.checked);
+          }
+          if (event.target.id === "p-foreground") {
+            state.patcherForegroundService = Boolean(event.target.checked);
+          }
+          if (event.target.id === "p-autostart") {
+            state.patcherAutostart = Boolean(event.target.checked);
           }
           if (event.target.id === "pkg" && event.target.files[0]) {
             const form = new FormData();
