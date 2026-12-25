@@ -18,6 +18,8 @@ export const COMMAND_TYPES = [
   "terminate_app",
   "screenshot",
   "list_targets",
+  "shizuku_status",
+  "shizuku_request",
 ] as const;
 
 export type CommandType = (typeof COMMAND_TYPES)[number];

@@ -82,12 +82,25 @@ Env-переопределения: `JAVA_BIN/JAVAC_BIN/KEYTOOL_BIN` (если j
 
 ## Действия по умолчанию (`src/InjectedActions.java`)
 
-- `ping` → `pong injected`
-- `list_apps` → имя пакета приложения-хоста
+SDK v2.1 поддерживает два режима без root:
+- **Режим ADB без root (Shizuku, `uid 2000`)** — включается автоматически, когда на телефоне запущен **Shizuku** (через штатную «Беспроводную отладку» Android 11+) и пользователь выдал доступ приложению (`shizuku_request` в панели или в приложении Shizuku). Отключается при сборке флагом `--no-shizuku`.
+- **Стандартный режим Android** — работает сразу на любом телефоне без Shizuku (автоматический откат).
+
+Поддерживаемые команды:
+- `ping` → `pong injected` (с указанием `shizuku uid=2000`, если Shizuku активен)
+- `shizuku_status` / `shizuku_request` → проверка статуса и запрос разрешения Shizuku
+- `list_apps` → все установленные приложения (`pm list packages -3` через Shizuku или `PackageManager`)
+- `launch_app` → запуск любого приложения (`getLaunchIntentForPackage` / `monkey`)
+- `terminate_app` → `am force-stop` (через Shizuku)
+- `screenshot` → полный скриншот экрана (`screencap -p` через Shizuku) или скриншот окна активного Activity (`DecorView`)
+- `install_app` → тихая установка APK через stdin `pm install -r -S` (через Shizuku)
+- `vibrate` / `notify` → вибрация и системное уведомление
 - `open_url` → открыть `http://`/`https://` ссылку (`ACTION_VIEW`)
 - `clipboard_get` / `clipboard_set` → работа с буфером обмена через главный `Looper`
-- `file_list` → список файлов в `filesDir`/`cacheDir` или по указанному пути
-- `shell` → `sh -c <command>` с правами uid приложения и таймаутом 30 с (отключена по умолчанию; включается флагом `--allow-shell`)
+- `file_list` / `file_download` / `file_upload` → обзор и двусторонний обмен файлами с панелью (с откатом на Shizuku вне песочницы приложения)
+- `shell` → `sh -c <command>` (`uid 2000` через Shizuku или `uid` приложения без него, таймаут 30 с; отключена по умолчанию, включается флагом `--allow-shell`)
+
+Heartbeat передаёт реальную телеметрию устройства: модель (`Build.MANUFACTURER` + `MODEL`), заряд/зарядку, свободную/общую память, тип сети/IPv4, `activeApp` и динамические `capabilities` (`shizuku_ready` / `shizuku_available`).
 
 Расширяется правкой `src/InjectedActions.java` (перекомпилируется при каждом
 `inject`, отдельная пересборка не нужна).

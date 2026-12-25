@@ -79,6 +79,7 @@ SIGNER = os.path.join(TOOLS, "uber-apk-signer.jar")
 KEYSTORE = os.environ.get("APK_KEYSTORE", os.path.join(TOOLS, "debug.keystore"))
 SDK_JAVA_DIR = os.environ.get("PULT_SDK_JAVA") or os.path.join(HERE, "..", "android")
 SDK_EXTRA_SRC = os.environ.get("PULT_PATCHER_SRC") or os.path.join(HERE, "src")
+ANDROID_STUBS_DIR = os.path.join(HERE, "android-stubs")
 JAVA_OPTS = os.environ.get("JAVA_OPTS", "-Xmx2200m")
 DEFAULT_PULT_PKG = "dev.pult.sdk"
 PULT_PKG_DIR = os.path.join("dev", "pult", "sdk")
@@ -168,8 +169,19 @@ def _probe_cmd_version(bin_path, args):
 
 def _sdk_sources_ok():
     sdk_java = [os.path.join(SDK_JAVA_DIR, n) for n in ("PultClient.java", "PultActions.java")]
-    extra = [os.path.join(SDK_EXTRA_SRC, n) for n in ("Injected.java", "InjectedActions.java", "Config.template")]
-    return all(os.path.isfile(p) for p in (*sdk_java, *extra))
+    extra = [
+        os.path.join(SDK_EXTRA_SRC, n)
+        for n in (
+            "Injected.java",
+            "InjectedActions.java",
+            "Config.template",
+            "ShizukuBridge.java",
+            "ShizukuAppBinder.java",
+            "PultShizukuProvider.java",
+            os.path.join("moe", "shizuku", "api", "BinderContainer.java"),
+        )
+    ]
+    return all(os.path.isfile(p) for p in (*sdk_java, *extra)) and os.path.isdir(ANDROID_STUBS_DIR)
 
 
 def doctor_info():
@@ -551,22 +563,34 @@ def load_rules(path):
 
 # ------------------------------------------------------------------ SDK -> smali
 
-def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=False, pult_pkg=DEFAULT_PULT_PKG):
+def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=False, pult_pkg=DEFAULT_PULT_PKG, enable_shizuku=True):
     pult_pkg = validate_pult_package(pult_pkg)
     pkg_dir = os.path.join(*pult_pkg.split("."))
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
     javac = _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
     src = os.path.join(workdir, "sdk-src")
+    stubs_classes = os.path.join(workdir, "android-stubs-classes")
     classes = os.path.join(workdir, "sdk-classes")
     dexdir = os.path.join(workdir, "sdk-dex")
     smali = os.path.join(workdir, "sdk-smali")
     os.makedirs(os.path.join(src, pkg_dir), exist_ok=True)
 
+    # 1. Compile minimal compile-time-only Android stubs (never passed to d8)
+    stub_files = globmod.glob(os.path.join(ANDROID_STUBS_DIR, "**", "*.java"), recursive=True)
+    if not stub_files:
+        raise FileNotFoundError(f"нет android-stubs в {ANDROID_STUBS_DIR}")
+    os.makedirs(stubs_classes, exist_ok=True)
+    sh([javac, "--release", "8", "-encoding", "UTF-8", "-d", stubs_classes, *stub_files])
+
+    # 2. Copy SDK + bridge sources (rewriting package dev.pult.sdk -> pult_pkg if customized)
     sdk_java = [os.path.join(SDK_JAVA_DIR, n) for n in ("PultClient.java", "PultActions.java")]
     for p in sdk_java:
         if not os.path.isfile(p):
             raise FileNotFoundError(f"нет {p} (задайте PULT_SDK_JAVA)")
-    extra = [os.path.join(SDK_EXTRA_SRC, n) for n in ("Injected.java", "InjectedActions.java")]
+    extra_names = ["Injected.java", "InjectedActions.java", "ShizukuBridge.java", "ShizukuAppBinder.java"]
+    if enable_shizuku:
+        extra_names.append("PultShizukuProvider.java")
+    extra = [os.path.join(SDK_EXTRA_SRC, n) for n in extra_names]
     for p in extra:
         if not os.path.isfile(p):
             raise FileNotFoundError(f"нет {p} (задайте PULT_PATCHER_SRC)")
@@ -583,6 +607,16 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=Fals
             )
         with open(os.path.join(src, pkg_dir, os.path.basename(p)), "w", encoding="utf-8") as f:
             f.write(java_src)
+
+    # Shizuku wire-compatible BinderContainer must ALWAYS keep package moe.shizuku.api
+    if enable_shizuku:
+        bc_src = os.path.join(SDK_EXTRA_SRC, "moe", "shizuku", "api", "BinderContainer.java")
+        if not os.path.isfile(bc_src):
+            raise FileNotFoundError(f"нет {bc_src}")
+        bc_dst_dir = os.path.join(src, "moe", "shizuku", "api")
+        os.makedirs(bc_dst_dir, exist_ok=True)
+        shutil.copyfile(bc_src, os.path.join(bc_dst_dir, "BinderContainer.java"))
+
     with open(os.path.join(SDK_EXTRA_SRC, "Config.template"), encoding="utf-8") as f:
         tpl = f.read()
     cfg = (tpl.replace("%%PACKAGE%%", pult_pkg)
@@ -593,9 +627,10 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=Fals
     with open(os.path.join(src, pkg_dir, "Config.java"), "w", encoding="utf-8") as f:
         f.write(cfg)
 
-    java_files = globmod.glob(os.path.join(src, pkg_dir, "*.java"))
-    print(f"* компилирую SDK (javac, {len(java_files)} файлов, target 8, pkg={pult_pkg}, allow_shell={allow_shell})", flush=True)
-    sh([javac, "--release", "8", "-encoding", "UTF-8", "-d", classes, *java_files])
+    java_files = globmod.glob(os.path.join(src, "**", "*.java"), recursive=True)
+    print(f"* компилирую SDK (javac, {len(java_files)} файлов, target 8, pkg={pult_pkg}, shizuku={enable_shizuku}, allow_shell={allow_shell})", flush=True)
+    os.makedirs(classes, exist_ok=True)
+    sh([javac, "--release", "8", "-encoding", "UTF-8", "-cp", stubs_classes, "-d", classes, *java_files])
 
     print(f"* dex (d8, min-api {min_api})", flush=True)
     class_files = globmod.glob(os.path.join(classes, "**", "*.class"), recursive=True)
@@ -693,7 +728,7 @@ def _strip_final_from_class(decoded, full_class_name):
     return False
 
 
-def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_label=None, smali_dir=None, pult_pkg=DEFAULT_PULT_PKG):
+def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_label=None, smali_dir=None, pult_pkg=DEFAULT_PULT_PKG, enable_shizuku=True):
     pult_pkg = validate_pult_package(pult_pkg)
     pult_class = f"{pult_pkg}.PultApp"
     pkg_slash = pult_pkg.replace(".", "/")
@@ -718,13 +753,39 @@ def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_l
     else:
         resolved_orig = None
 
-    # INTERNET, если нет
-    if not any(c.tag == "uses-permission" and c.get(NAME_ATTR) == "android.permission.INTERNET"
-               for c in root.findall("uses-permission")):
-        perm = ET.Element("uses-permission")
-        perm.set(NAME_ATTR, "android.permission.INTERNET")
-        root.insert(list(root).index(app), perm)
-        print("  [manifest] добавлено INTERNET", flush=True)
+    # INTERNET и VIBRATE, если нет
+    wanted_perms = ["android.permission.INTERNET", "android.permission.VIBRATE"]
+    if enable_shizuku:
+        wanted_perms.append("moe.shizuku.manager.permission.API_V23")
+    existing_perms = {c.get(NAME_ATTR) for c in root.findall("uses-permission")}
+    for perm_name in wanted_perms:
+        if perm_name not in existing_perms:
+            perm = ET.Element("uses-permission")
+            perm.set(NAME_ATTR, perm_name)
+            root.insert(list(root).index(app), perm)
+            existing_perms.add(perm_name)
+            print(f"  [manifest] добавлено {perm_name.rsplit('.', 1)[-1]}", flush=True)
+
+    # Shizuku ContentProvider (получение IBinder уровня ADB uid 2000 без root)
+    if enable_shizuku and pkg:
+        auth_attr = "{%s}authorities" % ANDROID_NS
+        exported_attr = "{%s}exported" % ANDROID_NS
+        multiprocess_attr = "{%s}multiprocess" % ANDROID_NS
+        perm_attr = "{%s}permission" % ANDROID_NS
+        shizuku_auth = f"{pkg}.shizuku"
+        has_provider = any(
+            (p.get(auth_attr) or "") == shizuku_auth
+            for p in app.findall("provider")
+        )
+        if not has_provider:
+            provider = ET.Element("provider")
+            provider.set(NAME_ATTR, f"{pult_pkg}.PultShizukuProvider")
+            provider.set(auth_attr, shizuku_auth)
+            provider.set(exported_attr, "true")
+            provider.set(multiprocess_attr, "false")
+            provider.set(perm_attr, "android.permission.INTERACT_ACROSS_USERS_FULL")
+            app.append(provider)
+            print(f"  [manifest] добавлен Shizuku provider ({shizuku_auth})", flush=True)
 
     # usesCleartextTraffic для локальных/тестовых http:// URL на Android 9+
     enable_cleartext = (cleartext is True) or (
@@ -818,7 +879,7 @@ def sign(unsigned_dir, out_apk):
 
 # ------------------------------------------------------------------ самопроверка
 
-def verify_output(out_apk, workdir, base_url, token, pult_pkg=DEFAULT_PULT_PKG):
+def verify_output(out_apk, workdir, base_url, token, pult_pkg=DEFAULT_PULT_PKG, enable_shizuku=True):
     pult_pkg = validate_pult_package(pult_pkg)
     pult_class = f"{pult_pkg}.PultApp"
     pkg_dir = os.path.join(*pult_pkg.split("."))
@@ -833,7 +894,10 @@ def verify_output(out_apk, workdir, base_url, token, pult_pkg=DEFAULT_PULT_PKG):
     names = sorted(os.path.basename(p) for p in found)
     expected = {"PultApp.smali", "Injected.smali", "InjectedActions.smali",
                 "PultClient.smali", "PultActions.smali", "Config.smali",
+                "ShizukuBridge.smali", "ShizukuAppBinder.smali",
                 "PultClient$Response.smali", "PultActions$PultResult.smali"}
+    if enable_shizuku:
+        expected.add("PultShizukuProvider.smali")
     missing = expected - set(names)
     assert not missing, f"в результате нет классов SDK: {missing}"
     body = ""
@@ -1013,6 +1077,7 @@ def cmd_inject(args):
         emit_stage("rules", 30, "применяю дополнительные правила")
         apply_rules(decoded, load_rules(args.rules))
 
+    enable_shizuku = getattr(args, "shizuku", True)
     emit_stage("sdk", 45, "собираю Пульт SDK в smali")
     smali = build_sdk_smali(
         tmp,
@@ -1022,17 +1087,23 @@ def cmd_inject(args):
         min_sdk,
         allow_shell=args.allow_shell,
         pult_pkg=pult_pkg,
+        enable_shizuku=enable_shizuku,
     )
     sdk_dir = choose_smali_dir(decoded, min_sdk)
-    target = os.path.join(decoded, sdk_dir, pkg_dir)
-    os.makedirs(target, exist_ok=True)
+    has_binder_container = bool(
+        globmod.glob(os.path.join(decoded, "smali*", "moe", "shizuku", "api", "BinderContainer.smali"))
+    )
     count = 0
     for path in globmod.glob(os.path.join(smali, "**", "*.smali"), recursive=True):
         rel = os.path.relpath(path, smali)
-        os.makedirs(os.path.dirname(os.path.join(target, rel)), exist_ok=True)
-        shutil.copyfile(path, os.path.join(target, rel))
+        if has_binder_container and rel.replace(os.sep, "/").startswith("moe/shizuku/api/BinderContainer"):
+            print(f"  [skip] {rel} уже есть в APK", flush=True)
+            continue
+        dst = os.path.join(decoded, sdk_dir, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(path, dst)
         count += 1
-    print(f"* {count} smali-файлов SDK -> {sdk_dir} ({pult_pkg})", flush=True)
+    print(f"* {count} smali-файлов SDK -> {sdk_dir} ({pult_pkg}, shizuku={enable_shizuku})", flush=True)
 
     emit_stage("manifest", 60, "настраиваю AndroidManifest и хук запуска")
     patch_manifest_and_hook(
@@ -1043,6 +1114,7 @@ def cmd_inject(args):
         app_label=args.app_label,
         smali_dir=sdk_dir,
         pult_pkg=pult_pkg,
+        enable_shizuku=enable_shizuku,
     )
 
     emit_stage("build", 75, "собираю APK")
@@ -1053,7 +1125,7 @@ def cmd_inject(args):
 
     if not args.skip_verify:
         emit_stage("verify", 95, "выполняю самопроверку результата")
-        verify_output(args.output, tmp, args.base_url, args.token, pult_pkg=pult_pkg)
+        verify_output(args.output, tmp, args.base_url, args.token, pult_pkg=pult_pkg, enable_shizuku=enable_shizuku)
     else:
         print("* самопроверка пропущена (--skip-verify)", flush=True)
 
@@ -1102,6 +1174,8 @@ def main():
     i.add_argument("--app-label", help="переопределить android:label на экране телефона")
     i.add_argument("--package", default=DEFAULT_PULT_PKG,
                    help="Java-пакет встроенного SDK (по умолчанию dev.pult.sdk)")
+    i.add_argument("--no-shizuku", dest="shizuku", action="store_false", default=True,
+                   help="не добавлять поддержку Shizuku (ContentProvider и разрешение API_V23)")
     i.add_argument("--skip-verify", action="store_true", help="пропустить повторный decode самопроверки")
     i.add_argument("--workdir", help="сохранить промежуточный каталог")
     i.set_defaults(func=cmd_inject)

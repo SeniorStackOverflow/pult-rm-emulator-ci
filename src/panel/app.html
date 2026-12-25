@@ -1724,7 +1724,9 @@
         file_upload: "Загрузить файл",
         terminate_app: "Остановить приложение",
         screenshot: "Снимок экрана",
-        list_targets: "Список целей"
+        list_targets: "Список целей",
+        shizuku_status: "Статус Shizuku",
+        shizuku_request: "Доступ Shizuku (ADB)"
       };
       const statusLabels = {
         queued: "В очереди",
@@ -1762,6 +1764,7 @@
         patcherCleartext: "auto",
         patcherRules: "",
         patcherAllowShell: false,
+        patcherShizuku: true,
         patcherAdvOpen: false,
         liveConnected: false,
         onboardingHidden: (function () { try { return localStorage.getItem("pult-onboarding-hidden") === "1"; } catch (e) { return false; } })(),
@@ -2710,6 +2713,19 @@
           </div>`;
       }
 
+      function buildShizukuBadgeHtml(device) {
+        if (!device || !Array.isArray(device.capabilities)) return "";
+        if (device.capabilities.includes("shizuku_ready")) {
+          const uidCap = device.capabilities.find(function (c) { return c.startsWith("adb_uid"); });
+          const label = uidCap ? ("Shizuku · uid " + uidCap.slice(7)) : "Shizuku · ADB";
+          return `<span class="pill on" title="Уровень ADB активен без root через Shizuku"><span class="dot" aria-hidden="true"></span>${esc(label)}</span>`;
+        }
+        if (device.capabilities.includes("shizuku_available")) {
+          return `<span class="pill warn" title="Shizuku найден — выдайте разрешение кнопкой «Доступ Shizuku»"><span class="dot" aria-hidden="true"></span>Shizuku: нужен доступ</span>`;
+        }
+        return "";
+      }
+
       function updateControlLive() {
         const d = state.detail && state.detail.device;
         const cmds = (state.detail && state.detail.commands) || [];
@@ -2718,6 +2734,8 @@
           statusEl.className = "pill " + (d.online ? "on" : "off");
           statusEl.innerHTML = `<span class="dot pulse-dot" aria-hidden="true"></span>${d.online ? "На связи" : "Ожидает подключения"}`;
         }
+        const shizukuEl = document.getElementById("ctrl-shizuku-badge");
+        if (shizukuEl) shizukuEl.innerHTML = buildShizukuBadgeHtml(d);
         const phoneStatus = document.getElementById("ctrl-phone-status");
         if (phoneStatus && d) phoneStatus.innerHTML = buildPhoneStatusHtml(d);
         const tel = document.getElementById("ctrl-telemetry");
@@ -2813,6 +2831,7 @@
                   <div class="row">
                     <h2 style="margin:0">${esc(device ? (device.kind === "simulator" ? "Симулятор (Лаборатория)" : device.name) : "Устройство")}</h2>
                     <span class="pill">${esc(device && device.badge ? device.badge : "Android")}</span>
+                    <span id="ctrl-shizuku-badge">${buildShizukuBadgeHtml(device)}</span>
                   </div>
                   <span id="ctrl-header-status" class="pill ${device && device.online ? "on" : "off"}"><span class="dot pulse-dot" aria-hidden="true"></span>${device && device.online ? "На связи" : "Ожидает подключения"}</span>
                 </div>
@@ -2835,6 +2854,8 @@
                     <button class="btn action-btn" type="button" data-cmd="sms_list"><span class="action-btn-top"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Последние SMS</span><span class="action-btn-hint">Показать недавние сообщения</span></button>
                     <button class="btn action-btn" type="button" data-cmd="notifications_list"><span class="action-btn-top"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></svg>Уведомления</span><span class="action-btn-hint">Что приходило в шторку</span></button>
                     <button class="btn action-btn" type="button" data-cmd="file_list"><span class="action-btn-top"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>Файлы</span><span class="action-btn-hint">Посмотреть папки на телефоне</span></button>
+                    <button class="btn action-btn" type="button" data-cmd="shizuku_status" ${isSim ? "disabled" : ""}><span class="action-btn-top"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>Статус Shizuku</span><span class="action-btn-hint">Режим ADB без root</span></button>
+                    <button class="btn action-btn" type="button" data-cmd="shizuku_request" ${isSim ? "disabled" : ""}><span class="action-btn-top"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v4l-2 2v1h16v-1l-2-2V9a6 6 0 0 0-6-6"/><path d="M10 21a2 2 0 0 0 4 0"/></svg>Доступ Shizuku</span><span class="action-btn-hint">Запросить ADB uid 2000</span></button>
                   </div>
                   <div class="field">
                     <label for="app">Запустить или остановить приложение</label>
@@ -3320,6 +3341,13 @@
                   </select>
                 </div>
                 <div class="field">
+                  <label class="check-label" for="p-shizuku">
+                    <input id="p-shizuku" type="checkbox" ${state.patcherShizuku ? "checked" : ""} />
+                    <span>Включить поддержку Shizuku (режим ADB без root)</span>
+                  </label>
+                  <span class="xs muted">Даёт screencap, тихую установку APK, force-stop, list_apps и shell с uid 2000 после выдачи доступа в Shizuku. Без Shizuku работают стандартные API Android.</span>
+                </div>
+                <div class="field">
                   <label class="check-label" for="pallowshell">
                     <input id="pallowshell" type="checkbox" ${state.patcherAllowShell ? "checked" : ""} />
                     <span>Разрешить выполнение системных команд (sh -c) в пропатченном APK</span>
@@ -3799,6 +3827,8 @@
             const rulesEl = document.getElementById("p-rules");
             if (rulesEl && rulesEl.value.trim()) form.set("rules", rulesEl.value.trim());
             if ((document.getElementById("pallowshell") || {}).checked) form.set("allowShell", "true");
+            const shizukuEl = document.getElementById("p-shizuku");
+            if (shizukuEl) form.set("enableShizuku", shizukuEl.checked ? "true" : "false");
             const data = await api("/api/panel/patcher", { method: "POST", body: form });
             state.patcherJob = data.job;
             state.patcherLog = "";
@@ -3898,6 +3928,9 @@
           }
           if (event.target.id === "pallowshell") {
             state.patcherAllowShell = Boolean(event.target.checked);
+          }
+          if (event.target.id === "p-shizuku") {
+            state.patcherShizuku = Boolean(event.target.checked);
           }
           if (event.target.id === "pkg" && event.target.files[0]) {
             const form = new FormData();

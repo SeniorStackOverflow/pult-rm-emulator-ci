@@ -55,7 +55,9 @@ export function validateCommandPayload(type: CommandType, payload: Record<string
     type === "clipboard_get" ||
     type === "notifications_list" ||
     type === "screenshot" ||
-    type === "list_targets"
+    type === "list_targets" ||
+    type === "shizuku_status" ||
+    type === "shizuku_request"
   ) {
     return {};
   }

@@ -347,10 +347,93 @@ class PatcherSecurityTests(unittest.TestCase):
 
     def test_injected_actions_new_commands_present(self):
         actions = (PATCHER_DIR / "src" / "InjectedActions.java").read_text(encoding="utf-8")
-        for cmd in ('"ping"', '"list_apps"', '"shell"', '"open_url"', '"clipboard_get"', '"clipboard_set"', '"file_list"'):
+        for cmd in (
+            '"ping"',
+            '"list_apps"',
+            '"shell"',
+            '"open_url"',
+            '"clipboard_get"',
+            '"clipboard_set"',
+            '"file_list"',
+            '"file_download"',
+            '"file_upload"',
+            '"launch_app"',
+            '"terminate_app"',
+            '"screenshot"',
+            '"install_app"',
+            '"vibrate"',
+            '"notify"',
+            '"shizuku_status"',
+            '"shizuku_request"',
+        ):
             self.assertIn(cmd, actions)
         self.assertIn("waitFor(SHELL_TIMEOUT_SECONDS, TimeUnit.SECONDS)", actions)
         self.assertIn("destroyForcibly()", actions)
+
+    def test_patch_manifest_adds_shizuku_provider_and_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            decoded = os.path.join(tmp, "decoded")
+            os.makedirs(os.path.join(decoded, "smali_classes2", "dev", "pult", "sdk"), exist_ok=True)
+            manifest = os.path.join(decoded, "AndroidManifest.xml")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write(
+                    '<?xml version="1.0" encoding="utf-8"?>'
+                    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">'
+                    '  <application />'
+                    '</manifest>'
+                )
+            patcher.patch_manifest_and_hook(
+                decoded, 28, base_url="https://pult.example", smali_dir="smali_classes2", enable_shizuku=True
+            )
+            root = ET.parse(manifest).getroot()
+            perms = [c.get(patcher.NAME_ATTR) for c in root.findall("uses-permission")]
+            self.assertIn("android.permission.INTERNET", perms)
+            self.assertIn("android.permission.VIBRATE", perms)
+            self.assertIn("moe.shizuku.manager.permission.API_V23", perms)
+            providers = root.find("application").findall("provider")
+            self.assertEqual(len(providers), 1)
+            self.assertEqual(providers[0].get(patcher.NAME_ATTR), "dev.pult.sdk.PultShizukuProvider")
+            self.assertEqual(providers[0].get("{%s}authorities" % patcher.ANDROID_NS), "com.example.shizuku")
+
+    def test_patch_manifest_skips_duplicate_shizuku_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            decoded = os.path.join(tmp, "decoded")
+            os.makedirs(os.path.join(decoded, "smali_classes2", "dev", "pult", "sdk"), exist_ok=True)
+            manifest = os.path.join(decoded, "AndroidManifest.xml")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write(
+                    '<?xml version="1.0" encoding="utf-8"?>'
+                    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">'
+                    '  <application>'
+                    '    <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="com.example.shizuku" />'
+                    '  </application>'
+                    '</manifest>'
+                )
+            patcher.patch_manifest_and_hook(
+                decoded, 28, base_url="https://pult.example", smali_dir="smali_classes2", enable_shizuku=True
+            )
+            providers = ET.parse(manifest).getroot().find("application").findall("provider")
+            self.assertEqual(len(providers), 1)
+
+    def test_patch_manifest_no_shizuku_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            decoded = os.path.join(tmp, "decoded")
+            os.makedirs(os.path.join(decoded, "smali_classes2", "dev", "pult", "sdk"), exist_ok=True)
+            manifest = os.path.join(decoded, "AndroidManifest.xml")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write(
+                    '<?xml version="1.0" encoding="utf-8"?>'
+                    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">'
+                    '  <application />'
+                    '</manifest>'
+                )
+            patcher.patch_manifest_and_hook(
+                decoded, 28, base_url="https://pult.example", smali_dir="smali_classes2", enable_shizuku=False
+            )
+            root = ET.parse(manifest).getroot()
+            perms = [c.get(patcher.NAME_ATTR) for c in root.findall("uses-permission")]
+            self.assertNotIn("moe.shizuku.manager.permission.API_V23", perms)
+            self.assertEqual(len(root.find("application").findall("provider")), 0)
 
 
 if __name__ == "__main__":

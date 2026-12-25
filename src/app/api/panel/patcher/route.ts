@@ -67,6 +67,8 @@ export async function POST(request: Request) {
 
     const rawAllowShell = form.get("allowShell");
     const allowShell = typeof rawAllowShell === "string" && (rawAllowShell === "true" || rawAllowShell === "1");
+    const rawShizuku = form.get("enableShizuku");
+    const enableShizuku = !(typeof rawShizuku === "string" && (rawShizuku === "false" || rawShizuku === "0"));
     const appLabel = cleanAppLabel(form.get("appLabel"));
     const cleartext = parseCleartext(form.get("cleartext"));
 
@@ -110,6 +112,7 @@ export async function POST(request: Request) {
       cleartext,
       rulesJson,
       sdkPackage,
+      enableShizuku,
     });
     return json({
       job,

@@ -91,7 +91,25 @@ async function main() {
       return detail.device && detail.device.online ? detail : null;
     }, 90000, "patched app heartbeat");
     const detail = await api("/api/panel/devices/" + deviceId);
-    return `online, badge=${detail.device.badge}`;
+    const d = detail.device;
+    if (!d.model || d.model === "Pult SDK") throw new Error("expected real device model, got " + d.model);
+    if (!(d.activeApp || "").includes("dev.pult.sdk.sample")) throw new Error("expected activeApp dev.pult.sdk.sample, got " + d.activeApp);
+    if (!(d.storageFreeMb > 0)) throw new Error("expected storageFreeMb > 0, got " + d.storageFreeMb);
+    return `online, model=${d.model}, bat=${d.batteryPercent}%, free=${d.storageFreeMb}MB, badge=${d.badge}`;
+  }) && ok;
+
+  ok = await scenario(`Patcher API ${apiLevel}: injected shizuku_status action`, async () => {
+    const st = await runCommand("shizuku_status");
+    if (st.status !== "completed" || !(st.stdout || "").includes("Shizuku"))
+      throw new Error(st.stdout || st.stderr || st.status);
+    return (st.stdout || "").slice(0, 80).trim();
+  }) && ok;
+
+  ok = await scenario(`Patcher API ${apiLevel}: injected vibrate action`, async () => {
+    const vib = await runCommand("vibrate", { durationMs: 120 });
+    if (vib.status !== "completed" || !(vib.stdout || "").includes("vibrated"))
+      throw new Error(vib.stdout || vib.stderr || vib.status);
+    return (vib.stdout || "").trim();
   }) && ok;
 
   ok = await scenario(`Patcher API ${apiLevel}: injected actions ping`, async () => {

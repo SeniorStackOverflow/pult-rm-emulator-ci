@@ -3,9 +3,14 @@ package dev.pult.sdk;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Enumeration;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.Random;
@@ -22,20 +27,34 @@ import java.util.Set;
  * and on a plain JVM.
  */
 public final class PultClient {
-    public static final String VERSION = "2.0.0";
+    public static final String VERSION = "2.1.0";
     private static final int MAX_DEDUP = 256;
     private static final long MIN_BACKOFF_MS = 1000L;
     private static final long MAX_BACKOFF_MS = 30000L;
     private static final int JITTER_MS = 500;
+    private static final int MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024;
+    private static final char[] B64_CHARS =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
+
+    /** Optional hook so host apps / injected bridges can report dynamic capabilities in heartbeat. */
+    public interface CapabilityProvider {
+        String[] capabilities();
+    }
 
     private final String baseUrl;
     private final String token;
     private final boolean userConsent;
     private final PultActions actions;
+    private volatile CapabilityProvider capabilityProvider;
     private final Set<String> seenCommandIds = new LinkedHashSet<String>();
     private final Random random = new Random();
     private volatile boolean running;
     private Thread worker;
+
+    public void setCapabilityProvider(CapabilityProvider provider) {
+        this.capabilityProvider = provider;
+    }
 
     public PultClient(String baseUrl, String deviceToken, boolean userConsent, PultActions actions) {
         if (baseUrl == null || baseUrl.trim().isEmpty()) throw new IllegalArgumentException("baseUrl");
@@ -130,18 +149,112 @@ public final class PultClient {
     }
 
     public void heartbeat() throws Exception {
-        String body = "{"
-            + "\"model\":\"Pult SDK\","
-            + "\"os\":{\"name\":\"Android\",\"version\":\"" + escape(androidRelease()) + "\"},"
-            + "\"capabilities\":[\"sdk\",\"android\"],"
-            + "\"agentVersion\":\"" + VERSION + "\","
-            + "\"activeApp\":\"sdk\""
-            + "}";
-        Response response = request("POST", "/api/device/heartbeat", body, 20000);
+        String model = androidModel();
+        String activeApp = androidPackageName();
+        StringBuilder body = new StringBuilder(512);
+        body.append('{');
+        body.append("\"model\":\"").append(escape(model)).append("\",");
+        body.append("\"os\":{\"name\":\"Android\",\"version\":\"").append(escape(androidRelease())).append("\"},");
+
+        String batteryJson = androidBatteryJson();
+        if (batteryJson != null) body.append("\"battery\":").append(batteryJson).append(',');
+
+        String storageJson = androidStorageJson();
+        if (storageJson != null) body.append("\"storage\":").append(storageJson).append(',');
+
+        String networkJson = androidNetworkJson();
+        if (networkJson != null) body.append("\"network\":").append(networkJson).append(',');
+
+        body.append("\"capabilities\":[");
+        Set<String> caps = new LinkedHashSet<String>();
+        caps.add("sdk");
+        caps.add("android");
+        CapabilityProvider cp = this.capabilityProvider;
+        if (cp != null) {
+            try {
+                String[] extra = cp.capabilities();
+                if (extra != null) {
+                    for (int i = 0; i < extra.length; i++) {
+                        if (extra[i] != null && !extra[i].isEmpty()) caps.add(extra[i]);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        int idx = 0;
+        for (String cap : caps) {
+            if (idx++ > 0) body.append(',');
+            body.append('"').append(escape(cap)).append('"');
+        }
+        body.append("],");
+        body.append("\"agentVersion\":\"").append(VERSION).append("\",");
+        body.append("\"activeApp\":\"").append(escape(activeApp)).append("\"");
+        body.append('}');
+
+        Response response = request("POST", "/api/device/heartbeat", body.toString(), 20000);
         if (response.status == 401 || response.status == 403) {
             throw new AuthRevokedException("heartbeat HTTP " + response.status);
         }
         if (response.status >= 400) throw new IllegalStateException("heartbeat HTTP " + response.status);
+    }
+
+    public String uploadFile(String name, String mime, byte[] bytes) throws Exception {
+        if (bytes == null || bytes.length == 0) throw new IllegalArgumentException("empty file");
+        if (bytes.length > MAX_UPLOAD_BYTES) throw new IllegalArgumentException("file too large (>8 MB)");
+        String safeName = (name == null || name.isEmpty()) ? "file.bin" : name;
+        String safeMime = (mime == null || mime.isEmpty()) ? "application/octet-stream" : mime;
+        String body = "{"
+                + "\"name\":\"" + escape(safeName) + "\","
+                + "\"mime\":\"" + escape(safeMime) + "\","
+                + "\"contentBase64\":\"" + base64Encode(bytes) + "\""
+                + "}";
+        Response response = request("POST", "/api/device/files", body, 45000);
+        if (response.status == 401 || response.status == 403) {
+            throw new AuthRevokedException("upload HTTP " + response.status);
+        }
+        if (response.status >= 400) {
+            throw new IllegalStateException("upload HTTP " + response.status + ": " + clip(response.body));
+        }
+        String fileObj = jsonObject(response.body, "file");
+        String id = fileObj != null ? jsonString(fileObj, "id") : jsonString(response.body, "id");
+        if (id == null || id.isEmpty()) throw new IllegalStateException("upload response missing file id");
+        return id;
+    }
+
+    public byte[] downloadFile(String fileId) throws Exception {
+        if (fileId == null || fileId.trim().isEmpty()) throw new IllegalArgumentException("fileId");
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(baseUrl + "/api/device/files/" + fileId.trim());
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(20000);
+            connection.setReadTimeout(45000);
+            connection.setRequestProperty("Authorization", "Bearer " + token);
+            connection.setRequestProperty("User-Agent", "pult-sdk/" + VERSION);
+            int status = connection.getResponseCode();
+            if (status == 401 || status == 403) {
+                throw new AuthRevokedException("download HTTP " + status);
+            }
+            if (status >= 400) {
+                throw new IllegalStateException("download HTTP " + status);
+            }
+            InputStream in = connection.getInputStream();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                total += n;
+                if (total > MAX_DOWNLOAD_BYTES) {
+                    throw new IllegalStateException("downloaded file exceeds 10 MB limit");
+                }
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
     }
 
     private String nextCommand() throws Exception {
@@ -210,6 +323,180 @@ public final class PultClient {
             }
         }
         throw last == null ? new IllegalStateException("network") : last;
+    }
+
+    private static Object currentAndroidApp() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            return at.getMethod("currentApplication").invoke(null);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String androidModel() {
+        try {
+            Class<?> build = Class.forName("android.os.Build");
+            Object mfgObj = build.getField("MANUFACTURER").get(null);
+            Object modelObj = build.getField("MODEL").get(null);
+            String mfg = mfgObj == null ? "" : String.valueOf(mfgObj).trim();
+            String model = modelObj == null ? "" : String.valueOf(modelObj).trim();
+            if (model.isEmpty()) return mfg.isEmpty() ? "Pult SDK" : mfg;
+            if (!mfg.isEmpty() && !model.toLowerCase().startsWith(mfg.toLowerCase())) {
+                return mfg + " " + model;
+            }
+            return model;
+        } catch (Throwable ignored) {
+            return "Pult SDK";
+        }
+    }
+
+    private static String androidPackageName() {
+        try {
+            Object app = currentAndroidApp();
+            if (app == null) return "sdk";
+            Object pkg = app.getClass().getMethod("getPackageName").invoke(app);
+            return pkg == null ? "sdk" : String.valueOf(pkg);
+        } catch (Throwable ignored) {
+            return "sdk";
+        }
+    }
+
+    private static String androidBatteryJson() {
+        try {
+            Object app = currentAndroidApp();
+            if (app == null) return null;
+            Class<?> filterClass = Class.forName("android.content.IntentFilter");
+            Object filter = filterClass.getConstructor(String.class)
+                    .newInstance("android.intent.action.BATTERY_CHANGED");
+            Class<?> receiverClass = Class.forName("android.content.BroadcastReceiver");
+            Method reg = app.getClass().getMethod("registerReceiver", receiverClass, filterClass);
+            Object intent = reg.invoke(app, null, filter);
+            if (intent == null) return null;
+            Method getIntExtra = intent.getClass().getMethod("getIntExtra", String.class, int.class);
+            int level = ((Integer) getIntExtra.invoke(intent, "level", Integer.valueOf(-1))).intValue();
+            int scale = ((Integer) getIntExtra.invoke(intent, "scale", Integer.valueOf(100))).intValue();
+            int status = ((Integer) getIntExtra.invoke(intent, "status", Integer.valueOf(-1))).intValue();
+            if (level < 0 || scale <= 0) return null;
+            int pct = Math.max(0, Math.min(100, (level * 100) / scale));
+            boolean charging = (status == 2 || status == 5);
+            return "{\"percent\":" + pct + ",\"charging\":" + charging + "}";
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String androidStorageJson() {
+        try {
+            Class<?> envClass = Class.forName("android.os.Environment");
+            Object dataDir = envClass.getMethod("getDataDirectory").invoke(null);
+            if (dataDir == null) return null;
+            String path = String.valueOf(dataDir.getClass().getMethod("getPath").invoke(dataDir));
+            Class<?> statFsClass = Class.forName("android.os.StatFs");
+            Object statFs = statFsClass.getConstructor(String.class).newInstance(path);
+            long avail = ((Long) statFsClass.getMethod("getAvailableBytes").invoke(statFs)).longValue();
+            long total = ((Long) statFsClass.getMethod("getTotalBytes").invoke(statFs)).longValue();
+            if (total <= 0L) return null;
+            long freeMb = avail / (1024L * 1024L);
+            long totalMb = total / (1024L * 1024L);
+            return "{\"freeMb\":" + freeMb + ",\"totalMb\":" + totalMb + "}";
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String androidNetworkJson() {
+        String type = null;
+        try {
+            Object app = currentAndroidApp();
+            if (app != null) {
+                Object cm = app.getClass().getMethod("getSystemService", String.class).invoke(app, "connectivity");
+                if (cm != null) {
+                    Object active = cm.getClass().getMethod("getActiveNetwork").invoke(cm);
+                    if (active != null) {
+                        Class<?> netClass = Class.forName("android.net.Network");
+                        Object caps = cm.getClass().getMethod("getNetworkCapabilities", netClass).invoke(cm, active);
+                        if (caps != null) {
+                            Method hasTransport = caps.getClass().getMethod("hasTransport", int.class);
+                            if (Boolean.TRUE.equals(hasTransport.invoke(caps, Integer.valueOf(1)))) type = "Wi-Fi";
+                            else if (Boolean.TRUE.equals(hasTransport.invoke(caps, Integer.valueOf(0)))) type = "Mobile";
+                            else if (Boolean.TRUE.equals(hasTransport.invoke(caps, Integer.valueOf(3)))) type = "Ethernet";
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String ip = localIpv4();
+        if (type == null && ip == null) return null;
+        StringBuilder sb = new StringBuilder();
+        sb.append('{');
+        boolean needComma = false;
+        if (type != null) {
+            sb.append("\"type\":\"").append(escape(type)).append('"');
+            needComma = true;
+        }
+        if (ip != null) {
+            if (needComma) sb.append(',');
+            sb.append("\"ip\":\"").append(escape(ip)).append('"');
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static String localIpv4() {
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (!addr.isLoopbackAddress() && addr instanceof Inet4Address) {
+                        return addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static String base64Encode(byte[] data) {
+        if (data == null || data.length == 0) return "";
+        StringBuilder out = new StringBuilder(((data.length + 2) / 3) * 4);
+        int i = 0;
+        while (i < data.length) {
+            int b0 = data[i++] & 0xff;
+            int b1 = i < data.length ? data[i++] & 0xff : -1;
+            int b2 = i < data.length ? data[i++] & 0xff : -1;
+            out.append(B64_CHARS[b0 >> 2]);
+            out.append(B64_CHARS[((b0 & 0x03) << 4) | (b1 < 0 ? 0 : (b1 >> 4))]);
+            out.append(b1 < 0 ? '=' : B64_CHARS[((b1 & 0x0f) << 2) | (b2 < 0 ? 0 : (b2 >> 6))]);
+            out.append(b2 < 0 ? '=' : B64_CHARS[b2 & 0x3f]);
+        }
+        return out.toString();
+    }
+
+    static int jsonInt(String json, String key, int fallback) {
+        if (json == null || key == null) return fallback;
+        String needle = "\"" + key + "\"";
+        int at = json.indexOf(needle);
+        if (at < 0) return fallback;
+        int colon = json.indexOf(':', at + needle.length());
+        if (colon < 0) return fallback;
+        int i = colon + 1;
+        while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
+        int start = i;
+        if (i < json.length() && json.charAt(i) == '-') i++;
+        while (i < json.length() && Character.isDigit(json.charAt(i))) i++;
+        if (i == start || (i == start + 1 && json.charAt(start) == '-')) return fallback;
+        try {
+            return Integer.parseInt(json.substring(start, i));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
     }
 
     private static String androidRelease() {

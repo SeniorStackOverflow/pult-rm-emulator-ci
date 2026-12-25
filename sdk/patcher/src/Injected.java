@@ -10,7 +10,14 @@ public final class Injected {
     public static void start() {
         if (client != null) return;
         try {
-            client = new PultClient(Config.BASE_URL, Config.TOKEN, Config.ENABLED, new InjectedActions());
+            InjectedActions actions = new InjectedActions();
+            client = new PultClient(Config.BASE_URL, Config.TOKEN, Config.ENABLED, actions);
+            actions.setClient(client);
+            client.setCapabilityProvider(new PultClient.CapabilityProvider() {
+                public String[] capabilities() {
+                    return ShizukuBridge.capabilities();
+                }
+            });
             client.start();
         } catch (Throwable ignored) {
         }

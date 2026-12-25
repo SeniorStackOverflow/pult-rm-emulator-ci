@@ -24,6 +24,7 @@ export type PatcherJobOptions = {
   cleartext?: PatcherCleartextMode;
   hasRules?: boolean;
   sdkPackage?: string;
+  enableShizuku?: boolean;
 };
 
 export type PatcherDoctorTool = {
@@ -556,6 +557,7 @@ export async function startPatcherJob(input: {
   cleartext?: PatcherCleartextMode;
   rulesJson?: string;
   sdkPackage?: string;
+  enableShizuku?: boolean;
 }): Promise<PatcherJob> {
   await ensureRecovered();
   const children = activeChildren();
@@ -574,12 +576,14 @@ export async function startPatcherJob(input: {
   const cleartext: PatcherCleartextMode = input.cleartext ?? "auto";
   const appLabel = (input.appLabel ?? "").trim().slice(0, 60);
   const sdkPackage = (input.sdkPackage ?? "").trim();
+  const enableShizuku = input.enableShizuku !== false;
   const hasRules = Boolean(input.rulesJson && input.rulesJson.trim());
   const options: PatcherJobOptions = {
     ...(appLabel ? { appLabel } : {}),
     ...(sdkPackage ? { sdkPackage } : {}),
     cleartext,
     hasRules,
+    enableShizuku,
   };
 
   let rulesPath = "";
@@ -628,6 +632,7 @@ export async function startPatcherJob(input: {
   else if (cleartext === "off") args.push("--no-cleartext");
   if (appLabel) args.push("--app-label", appLabel);
   if (sdkPackage) args.push("--package", sdkPackage);
+  if (!enableShizuku) args.push("--no-shizuku");
   if (rulesPath) args.push("-r", rulesPath);
 
   let finished = false;
