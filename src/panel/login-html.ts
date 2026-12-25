@@ -237,7 +237,7 @@ export const LOGIN_HTML = `<!doctype html>
     <form id="login" class="card" novalidate>
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/><path d="M2 10c.5-2 1.5-3.5 3-4.5"/><path d="M22 10c-.5-2-1.5-3.5-3-4.5"/></svg>
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="12" height="20" x="6" y="2" rx="2.5" ry="2.5"/><path d="M10 6h4"/><path d="M12 18h.01"/></svg>
         </div>
         <div>
           <h1>Вход в Пульт</h1>
