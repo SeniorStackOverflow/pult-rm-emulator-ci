@@ -88,7 +88,7 @@ cd "$ROOT"
 python3 sdk/patcher/patcher.py tools
 python3 sdk/patcher/patcher.py doctor --json
 python3 sdk/patcher/patcher.py inject "$ROOT/sdk/android/sample/$SRC_APK" \
-  --base-url "$HOST_URL" --token "$TOKEN" --allow-shell --app-label "Pult Sample" -o /tmp/patched.apk
+  --base-url "$HOST_URL" --token "$TOKEN" --allow-shell --foreground --autostart --app-label "Pult Sample" -o /tmp/patched.apk
 python3 sdk/patcher/patcher.py inspect /tmp/patched.apk --json
 
 # 3. Install and launch: PultApp starts the client from attachBaseContext.

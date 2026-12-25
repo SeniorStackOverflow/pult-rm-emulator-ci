@@ -852,6 +852,7 @@
       min-width: 0;
     }
     .phone-shot-wrap {
+      position: relative;
       border-radius: 14px;
       overflow: hidden;
       border: 1px solid var(--phone-screen-line);
@@ -860,6 +861,20 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
+    }
+    .touch-ripple {
+      position: absolute;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 2.5px solid var(--accent);
+      background: color-mix(in oklab, var(--accent) 26%, transparent);
+      transform: translate(-50%, -50%) scale(0.35);
+      pointer-events: none;
+      animation: pult-ripple 420ms ease-out forwards;
+    }
+    @keyframes pult-ripple {
+      to { transform: translate(-50%, -50%) scale(1.65); opacity: 0; }
     }
     .phone-shot-wrap img {
       display: block;
@@ -1866,6 +1881,18 @@
       }
       .toast-region { bottom: 76px; right: 12px; left: 12px; max-width: none; }
       .inline-form { flex-wrap: wrap; }
+    }
+    @media (max-width: 480px) {
+      .main { padding: 12px 10px 88px; }
+      .card { padding: 14px; }
+      .mobile-top { padding: 8px 10px; }
+      .phone-stage { width: 100%; max-width: 332px; padding-inline: 0; }
+      .phone-chassis { border-radius: 32px; padding: 8px; }
+      .phone-bezel { border-radius: 24px; padding: 5px; }
+      .phone-screen { border-radius: 19px; }
+      .app-row { flex-direction: column; align-items: stretch; }
+      .app-row .row { flex-wrap: wrap; }
+      .fb-row { flex-wrap: wrap; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -3621,10 +3648,10 @@
           return `
             <div class="phone-shot-wrap">
               <img alt="Снимок экрана устройства" draggable="false" src="/api/panel/files/${esc(device.screenshotFileId)}?inline=1" data-shot-img="1" />
-              <div class="phone-shot-fallback" hidden>Снимок экрана устарел или недоступен. ${device.kind !== "simulator" && device.kind !== "bridge" ? "Нажмите «Обновить экран»." : ""}</div>
+              <div class="phone-shot-fallback" hidden>Снимок экрана устарел или недоступен. ${device.kind !== "bridge" ? "Нажмите «Обновить экран»." : ""}</div>
             </div>
             <div class="phone-shot-actions">
-              ${device.kind !== "simulator" && device.kind !== "bridge" ? `<button class="btn sm" type="button" data-cmd="screenshot">Обновить экран</button>` : ""}
+              ${device.kind !== "bridge" ? `<button class="btn sm" type="button" data-cmd="screenshot">Обновить экран</button>` : ""}
               <button class="btn sm primary" type="button" id="open-shot-modal">Открыть крупно</button>
             </div>`;
         }
@@ -3670,7 +3697,10 @@
           pills.push(`<span class="pill">Батарея: ${esc(Math.round(d.batteryTempC * 10) / 10)}°C</span>`);
         }
         if (d.activeApp) {
-          pills.push(`<span class="pill" title="${esc(d.activeApp)}">Активно: ${esc(extractAppId(d))}</span>`);
+          const activeLabel = d.kind === "simulator" && !String(d.activeApp).includes(".")
+            ? String(d.activeApp)
+            : extractAppId(d);
+          pills.push(`<span class="pill" title="${esc(d.activeApp)}">Активно: ${esc(activeLabel)}</span>`);
         }
         return pills.join("");
       }
@@ -3839,10 +3869,11 @@
                   <button class="btn sm" type="button" data-fb-download="${esc(targetPath)}">Скачать</button>
                 </div>`;
             }).join("")
-          : `<p class="muted small" style="margin:4px 0">${device && device.kind === "simulator" ? "Симулятор не содержит реальных файлов." : "Папка пуста или ещё загружается."}</p>`;
+          : `<p class="muted small" style="margin:4px 0">Папка пуста или ещё загружается.</p>`;
 
-        const recentFilesHtml = (files || []).length
-          ? `<div class="stack" style="gap:6px;margin-top:8px">${files.map(function (file) {
+        const visibleFiles = (files || []).filter(function (f) { return f && f.name !== "sim-screen.png"; });
+        const recentFilesHtml = visibleFiles.length
+          ? `<div class="stack" style="gap:6px;margin-top:8px">${visibleFiles.map(function (file) {
               return `<div class="row-between metric"><span class="small mono" style="overflow:hidden;text-overflow:ellipsis">${esc(file.name)} · ${esc(fmtBytes(file.sizeBytes))}</span><a class="btn sm" href="/api/panel/files/${esc(file.id)}">Скачать</a></div>`;
             }).join("")}</div>`
           : "";
@@ -3907,9 +3938,9 @@
               <span class="mono small" style="overflow:hidden;text-overflow:ellipsis;max-width:260px" title="${esc(pkg)}">${esc(pkg)}</span>
               <div class="row">
                 <button class="btn sm primary" type="button" data-app-act="launch_app" data-app-pkg="${esc(pkg)}">Запустить</button>
-                <button class="btn sm" type="button" data-app-act="terminate_app" data-app-pkg="${esc(pkg)}" ${isSim ? "disabled" : ""}>Стоп</button>
-                <button class="btn sm" type="button" data-app-act="clear_app_data" data-app-pkg="${esc(pkg)}" ${isSim ? "disabled" : ""}>Очистить</button>
-                <button class="btn sm danger" type="button" data-app-act="uninstall_app" data-app-pkg="${esc(pkg)}" ${isSim ? "disabled" : ""}>Удалить</button>
+                <button class="btn sm" type="button" data-app-act="terminate_app" data-app-pkg="${esc(pkg)}">Стоп</button>
+                <button class="btn sm" type="button" data-app-act="clear_app_data" data-app-pkg="${esc(pkg)}">Очистить</button>
+                <button class="btn sm danger" type="button" data-app-act="uninstall_app" data-app-pkg="${esc(pkg)}">Удалить</button>
               </div>
             </div>`;
         }).join("") + (filtered.length > 80 ? `<p class="xs muted">Первые 80 из ${filtered.length}. Уточните поиск.</p>` : "");
@@ -4027,7 +4058,7 @@
           state.autoFetchedAppsByDevice[d.id] = true;
           silentSendCommand("list_apps", {});
         }
-        if (tabId === "files" && d.kind !== "simulator" && !cmds.some(function (c) { return c.type === "file_list" && c.status === "completed"; }) && !state.autoFetchedFilesByDevice[d.id]) {
+        if (tabId === "files" && !cmds.some(function (c) { return c.type === "file_list" && c.status === "completed"; }) && !state.autoFetchedFilesByDevice[d.id]) {
           state.autoFetchedFilesByDevice[d.id] = true;
           const p = state.currentPathByDevice[d.id] || defaultFpathForDevice(d);
           silentSendCommand("file_list", { path: p });
@@ -4102,17 +4133,17 @@
                   <span>Живой экран</span>
                 </label>
                 <div class="compact-nav-grid" role="group" aria-label="Кнопки Android">
-                  <button class="btn" type="button" data-keyevent="BACK" ${isSim ? "disabled" : ""} aria-label="Назад (BACK)" title="Назад">◀</button>
-                  <button class="btn" type="button" data-keyevent="HOME" ${isSim ? "disabled" : ""} aria-label="Домой (HOME)" title="Домой">●</button>
-                  <button class="btn" type="button" data-keyevent="RECENTS" ${isSim ? "disabled" : ""} aria-label="Недавние (RECENTS)" title="Меню">■</button>
-                  <button class="btn" type="button" data-keyevent="VOLUME_DOWN" ${isSim ? "disabled" : ""} aria-label="Тише (VOLUME_DOWN)" title="Тише">🔉</button>
-                  <button class="btn" type="button" data-keyevent="VOLUME_UP" ${isSim ? "disabled" : ""} aria-label="Громче (VOLUME_UP)" title="Громче">🔊</button>
-                  <button class="btn" type="button" data-keyevent="POWER" ${isSim ? "disabled" : ""} aria-label="Питание (POWER)" title="Питание">⏻</button>
+                  <button class="btn" type="button" data-keyevent="BACK" aria-label="Назад (BACK)" title="Назад">◀</button>
+                  <button class="btn" type="button" data-keyevent="HOME" aria-label="Домой (HOME)" title="Домой">●</button>
+                  <button class="btn" type="button" data-keyevent="RECENTS" aria-label="Недавние (RECENTS)" title="Меню">■</button>
+                  <button class="btn" type="button" data-keyevent="VOLUME_DOWN" aria-label="Тише (VOLUME_DOWN)" title="Тише">🔉</button>
+                  <button class="btn" type="button" data-keyevent="VOLUME_UP" aria-label="Громче (VOLUME_UP)" title="Громче">🔊</button>
+                  <button class="btn" type="button" data-keyevent="POWER" aria-label="Питание (POWER)" title="Питание">⏻</button>
                 </div>
                 <form id="ctrl-input-text-form" class="inline-form">
                   <label for="ctrl-input-text" class="sr-only">Ввести текст на телефон</label>
-                  <input id="ctrl-input-text" type="text" maxlength="500" placeholder="Ввести текст…" ${isSim ? "disabled" : ""} />
-                  <button class="btn sm primary" type="submit" ${isSim ? "disabled" : ""}>Ввод</button>
+                  <input id="ctrl-input-text" type="text" maxlength="500" placeholder="Ввести текст…" />
+                  <button class="btn sm primary" type="submit">Ввод</button>
                 </form>
               </div>
             </aside>
@@ -4137,7 +4168,7 @@
 
                 <div id="pane-actions" role="tabpanel" aria-labelledby="tab-actions" data-cpane="actions" ${t === "actions" ? "" : "hidden"}>
                   <div class="quick-tiles">
-                    <button class="quick-tile" type="button" data-cmd="screenshot" ${isSim ? "disabled" : ""}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg><span>Снимок</span></button>
+                    <button class="quick-tile" type="button" data-cmd="screenshot"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg><span>Снимок</span></button>
                     <button class="quick-tile" type="button" data-cmd="ring"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></svg><span>Сигнал</span></button>
                     <button class="quick-tile" type="button" data-cmd="vibrate"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 8 2 2-2 2 2 2-2 2"/><path d="m22 8-2 2 2 2-2 2 2 2"/><rect width="8" height="14" x="8" y="5" rx="1"/></svg><span>Вибрация</span></button>
                     <button class="quick-tile" type="button" data-cmd="ping"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg><span>Связь</span></button>
@@ -4196,7 +4227,7 @@
                         <div class="inline-form">
                           <input id="app" value="${esc(defaultApp)}" placeholder="${esc(defaultApp)}" />
                           <button class="btn primary" type="button" id="launch">Запустить</button>
-                          <button class="btn" type="button" id="terminate" ${isSim ? "disabled" : ""}>Стоп</button>
+                          <button class="btn" type="button" id="terminate">Стоп</button>
                         </div>
                         <div class="preset-row" id="ctrl-app-chips">${chipsHtml}</div>
                       </div>
@@ -4912,7 +4943,17 @@
         const img = track.img;
         const rect = track.rect;
         const d = state.detail && state.detail.device;
-        if (!d || d.kind === "simulator") return;
+        if (!d || d.kind === "bridge") return;
+        const wrap = img.closest(".phone-shot-wrap");
+        if (wrap) {
+          const wRect = wrap.getBoundingClientRect();
+          const ripple = document.createElement("span");
+          ripple.className = "touch-ripple";
+          ripple.style.left = Math.round(event.clientX - wRect.left) + "px";
+          ripple.style.top = Math.round(event.clientY - wRect.top) + "px";
+          wrap.appendChild(ripple);
+          setTimeout(function () { ripple.remove(); }, 460);
+        }
         const targetW = (d.screenWidth && d.screenHeight) ? d.screenWidth : ((img.naturalWidth && img.naturalHeight) ? img.naturalWidth : 1080);
         const targetH = (d.screenWidth && d.screenHeight) ? d.screenHeight : ((img.naturalWidth && img.naturalHeight) ? img.naturalHeight : 2400);
         const scalePt = function (cx, cy) {
@@ -5610,6 +5651,24 @@
         if (nextUrl.searchParams.get("device")) state.deviceId = nextUrl.searchParams.get("device");
         history.pushState({}, "", href);
         render();
+      });
+
+      document.addEventListener("keydown", function (event) {
+        if (currentPath() !== "/control" || !state.deviceId) return;
+        if (document.querySelector("dialog[open]")) return;
+        const el = event.target;
+        const tag = el && el.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (el && el.isContentEditable)) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          sendCommand("input", { mode: "keyevent", key: "BACK" });
+        } else if (event.altKey && (event.key === "h" || event.key === "H")) {
+          event.preventDefault();
+          sendCommand("input", { mode: "keyevent", key: "HOME" });
+        } else if (event.altKey && (event.key === "r" || event.key === "R")) {
+          event.preventDefault();
+          sendCommand("screenshot", { format: "jpeg", quality: 65, maxWidth: 720 });
+        }
       });
 
       window.addEventListener("popstate", render);

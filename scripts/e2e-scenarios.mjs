@@ -11,6 +11,7 @@ const mode = process.env.PULT_E2E_MODE || "harness";
 const suite = process.env.PULT_E2E_SUITE || "all";
 const harnessDir = process.env.PULT_HARNESS_DIR || "/tmp/pult-harness";
 const reportPath = process.env.PULT_E2E_REPORT || "/tmp/pult-e2e-report.json";
+const pyCmd = process.platform === "win32" ? "python" : "python3";
 const results = [];
 const children = [];
 
@@ -227,7 +228,7 @@ async function bridgeSuite() {
   const bridge = await createDevice("E2E bridge", "bridge");
   const token = process.env.BRIDGE_TOKEN || bridge.token;
   const agentEnv = mode === "harness" ? harnessEnv() : {};
-  const agent = start("python3", [path.join(root, "companion/bridge_agent.py"), "--url", base, "--token", token], agentEnv);
+  const agent = start(pyCmd, [path.join(root, "companion/bridge_agent.py"), "--url", base, "--token", token], agentEnv);
 
   const wantAndroid = suite !== "idb";
   const wantIos = suite !== "adb";
@@ -396,7 +397,7 @@ async function bridgeSuite() {
   if (android) await scenario("poor connectivity retries then completes", async () => {
     const proxy = await startProxy(3011, 2);
     const retryBridge = await createDevice("E2E retry bridge", "bridge");
-    const retryAgent = start("python3", [path.join(root, "companion/bridge_agent.py"), "--url", "http://127.0.0.1:3011", "--token", retryBridge.token], mode === "harness" ? harnessEnv() : {});
+    const retryAgent = start(pyCmd, [path.join(root, "companion/bridge_agent.py"), "--url", "http://127.0.0.1:3011", "--token", retryBridge.token], mode === "harness" ? harnessEnv() : {});
     try {
       const owned = await waitFor(() => findTarget("adb", androidSerial, retryBridge.device.id), 30000, "retry bridge target missing");
       const ping = await runCommand(owned.id, "ping", {}, 30000);
@@ -427,7 +428,7 @@ async function termuxSuite() {
   for (const apiLevel of [28, 31, 34, 35]) {
     const created = await createDevice("Termux API " + apiLevel, "android");
     const bin = path.join(root, "tests/harness/termux/bin");
-    const agent = start("python3", [path.join(root, "companion/pult_agent.py"), "--url", base, "--token", created.token], {
+    const agent = start(pyCmd, [path.join(root, "companion/pult_agent.py"), "--url", base, "--token", created.token], {
       PATH: `${bin}:${process.env.PATH}`,
       PULT_HARNESS_DIR: harnessDir,
       PULT_ANDROID_API: String(apiLevel),
@@ -526,6 +527,7 @@ async function sdkSuite() {
       });
     } finally {
       child.kill("SIGTERM");
+      await api("/api/panel/devices/" + created.device.id, { method: "DELETE" }).catch(() => {});
     }
   }
 }

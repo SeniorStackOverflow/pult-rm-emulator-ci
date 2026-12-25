@@ -95,7 +95,9 @@ async function main() {
     if (!d.model || d.model === "Pult SDK") throw new Error("expected real device model, got " + d.model);
     if (!(d.activeApp || "").includes("dev.pult.sdk.sample")) throw new Error("expected activeApp dev.pult.sdk.sample, got " + d.activeApp);
     if (!(d.storageFreeMb > 0)) throw new Error("expected storageFreeMb > 0, got " + d.storageFreeMb);
-    return `online, model=${d.model}, bat=${d.batteryPercent}%, free=${d.storageFreeMb}MB, badge=${d.badge}`;
+    if (!(d.screenWidth > 0 && d.screenHeight > 0)) throw new Error(`expected screenWidth/Height > 0, got ${d.screenWidth}x${d.screenHeight}`);
+    if (!(d.ramFreeMb > 0 && d.ramTotalMb > 0)) throw new Error(`expected ramFree/Total > 0, got ${d.ramFreeMb}/${d.ramTotalMb}`);
+    return `online, model=${d.model}, bat=${d.batteryPercent}%, free=${d.storageFreeMb}MB, screen=${d.screenWidth}x${d.screenHeight}, ram=${d.ramFreeMb}/${d.ramTotalMb}MB, temp=${d.batteryTempC}C, badge=${d.badge}`;
   }) && ok;
 
   ok = await scenario(`Patcher API ${apiLevel}: injected shizuku_status action`, async () => {
@@ -110,6 +112,29 @@ async function main() {
     if (vib.status !== "completed" || !(vib.stdout || "").includes("vibrated"))
       throw new Error(vib.stdout || vib.stderr || vib.status);
     return (vib.stdout || "").trim();
+  }) && ok;
+
+  ok = await scenario(`Patcher API ${apiLevel}: injected ring action`, async () => {
+    const ring = await runCommand("ring", { durationMs: 300 });
+    if (ring.status !== "completed")
+      throw new Error(ring.stdout || ring.stderr || ring.status);
+    return (ring.stdout || "ring ok").trim();
+  }) && ok;
+
+  ok = await scenario(`Patcher API ${apiLevel}: injected notifications_list action`, async () => {
+    const nl = await runCommand("notifications_list");
+    const msg = `${nl.stdout || ""} ${nl.stderr || ""}`.toLowerCase();
+    if (nl.status === "completed") return (nl.stdout || "ok").split("\n")[0].trim();
+    if (msg.includes("shizuku")) return "graceful Shizuku-required response";
+    throw new Error(nl.stdout || nl.stderr || nl.status);
+  }) && ok;
+
+  ok = await scenario(`Patcher API ${apiLevel}: injected input keyevent action`, async () => {
+    const inp = await runCommand("input", { mode: "keyevent", key: "VOLUME_UP" });
+    const msg = `${inp.stdout || ""} ${inp.stderr || ""}`.toLowerCase();
+    if (inp.status === "completed") return (inp.stdout || "ok").trim();
+    if (msg.includes("shizuku")) return "graceful Shizuku-required response";
+    throw new Error(inp.stdout || inp.stderr || inp.status);
   }) && ok;
 
   ok = await scenario(`Patcher API ${apiLevel}: injected actions ping`, async () => {
@@ -137,7 +162,9 @@ async function main() {
     const files = await runCommand("file_list", { path: "~" });
     if (files.status !== "completed" || !(files.stdout || "").includes("dev.pult.sdk.sample"))
       throw new Error(files.stdout || files.stderr || files.status);
-    return (files.stdout || "").split("\n")[0].trim();
+    if (!Array.isArray(files.resultPayload?.entries))
+      throw new Error("expected structured resultPayload.entries array");
+    return (files.stdout || "").split("\n")[0].trim() + ` (${files.resultPayload.entries.length} entries)`;
   }) && ok;
 
   ok = await scenario(`Patcher API ${apiLevel}: injected clipboard_set action`, async () => {

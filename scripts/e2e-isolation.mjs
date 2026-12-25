@@ -33,6 +33,7 @@ assert(ownerLogin.response.status === 200, "owner login failed");
 const owner = (ownerLogin.response.headers.get("set-cookie") || "").split(";")[0];
 
 const suffix = Date.now().toString(36);
+const createdUserIds = [];
 async function createAndLogin(username) {
   const created = await call("/api/panel/users", {
     method: "POST",
@@ -40,6 +41,7 @@ async function createAndLogin(username) {
     body: JSON.stringify({ username, password: "isolation-pass-" + username }),
   });
   assert(created.response.status === 201, "owner create " + username + " failed: " + (created.data.error || created.response.status));
+  if (created.data.userId) createdUserIds.push(created.data.userId);
   const login = await call("/api/panel/login", {
     method: "POST",
     headers: { "content-type": "application/json", "x-pult-panel": "1" },
@@ -49,6 +51,7 @@ async function createAndLogin(username) {
   return (login.response.headers.get("set-cookie") || "").split(";")[0];
 }
 
+try {
 const alice = await createAndLogin("alice_" + suffix);
 const bob = await createAndLogin("bob_" + suffix);
 
@@ -269,3 +272,12 @@ await call("/api/panel/devices/" + deviceId, {
 });
 
 console.log("isolation e2e ok");
+} finally {
+  for (const userId of createdUserIds) {
+    await call("/api/panel/users", {
+      method: "DELETE",
+      headers: { cookie: owner, "content-type": "application/json", "x-pult-panel": "1" },
+      body: JSON.stringify({ userId }),
+    }).catch(() => {});
+  }
+}
