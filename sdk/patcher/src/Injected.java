@@ -19,6 +19,9 @@ public final class Injected {
         if (client != null) return;
         try {
             Context usable = resolveUsableContext(context);
+            if (usable != null) {
+                PultClient.setFallbackAndroidContext(usable);
+            }
             InjectedActions actions = new InjectedActions();
             PultClient c = new PultClient(Config.BASE_URL, Config.TOKEN, Config.ENABLED, actions);
             actions.setClient(c);

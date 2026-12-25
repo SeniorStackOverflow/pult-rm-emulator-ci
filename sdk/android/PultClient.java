@@ -429,13 +429,22 @@ public final class PultClient {
         throw last == null ? new IllegalStateException("network") : last;
     }
 
+    private static volatile Object fallbackAndroidContext;
+
+    public static void setFallbackAndroidContext(Object context) {
+        if (context != null) {
+            fallbackAndroidContext = context;
+        }
+    }
+
     private static Object currentAndroidApp() {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
-            return at.getMethod("currentApplication").invoke(null);
+            Object app = at.getMethod("currentApplication").invoke(null);
+            if (app != null) return app;
         } catch (Throwable ignored) {
-            return null;
         }
+        return fallbackAndroidContext;
     }
 
     private static String androidModel() {
