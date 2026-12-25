@@ -91,7 +91,7 @@ python3 sdk/patcher/patcher.py inject "$ROOT/sdk/android/sample/$SRC_APK" \
 
 # 3. Install and launch: PultApp starts the client from attachBaseContext.
 adb install -r /tmp/patched.apk
-adb shell am start -W -n bot.grok.pult.sample/.MainActivity
+adb shell am start -W -n dev.pult.sdk.sample/.MainActivity
 
 # 4. Verify live control through the panel.
 node "$ROOT/scripts/patcher-e2e-verify.mjs"

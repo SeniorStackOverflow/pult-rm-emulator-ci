@@ -110,7 +110,7 @@ async function main() {
 
   ok = await scenario(`Patcher API ${apiLevel}: host package reported`, async () => {
     const apps = await runCommand("list_apps");
-    if (apps.status !== "completed" || !(apps.stdout || "").includes("bot.grok.pult.sample"))
+    if (apps.status !== "completed" || !(apps.stdout || "").includes("dev.pult.sdk.sample"))
       throw new Error(apps.stdout || apps.stderr || apps.status);
     return (apps.stdout || "").trim();
   }) && ok;

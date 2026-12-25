@@ -1,4 +1,4 @@
-package bot.grok.pult;
+package dev.pult.sdk;
 
 /**
  * JVM stand-in for an app that embedded PultClient.

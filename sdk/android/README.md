@@ -6,7 +6,7 @@
 
 ## Gradle
 
-Скопируйте `PultClient.java` и `PultActions.java` в модуль приложения, пакет `bot.grok.pult`. Отдельная зависимость не нужна.
+Скопируйте `PultClient.java` и `PultActions.java` в модуль приложения, пакет `dev.pult.sdk`. Отдельная зависимость не нужна.
 
 ```gradle
 android {
@@ -27,7 +27,7 @@ android {
 ```java
 boolean consent = /* пользователь явно разрешил удалённое управление */;
 PultClient client = new PultClient(
-    "https://pult-rm.apps.grok.bot",
+    "https://pult.example",
     deviceToken,
     consent,
     new MyActions()

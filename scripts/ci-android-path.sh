@@ -263,7 +263,7 @@ if [[ "$PATH_NAME" == "sdk" ]]; then
     HOST_URL="${HOST_URL/127.0.0.1/10.0.2.2}"
     HOST_URL="${HOST_URL/localhost/10.0.2.2}"
   fi
-  adb shell am start -n bot.grok.pult.sample/.MainActivity --es url "$HOST_URL" --es token "$TOKEN" --ez consent true
+  adb shell am start -n dev.pult.sdk.sample/.MainActivity --es url "$HOST_URL" --es token "$TOKEN" --ez consent true
   export PULT_E2E_SUITE=sdk
   node "$ROOT/scripts/e2e-scenarios.mjs"
   exit $?

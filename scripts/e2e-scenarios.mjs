@@ -480,7 +480,7 @@ async function termuxSuite() {
 async function sdkSuite() {
   const out = "/tmp/pult-sdk-classes";
   await rm(out, { recursive: true, force: true });
-  await mkdir(path.join(out, "bot/grok/pult"), { recursive: true });
+  await mkdir(path.join(out, "dev/pult/sdk"), { recursive: true });
   const sources = [
     path.join(root, "sdk/android/PultClient.java"),
     path.join(root, "sdk/android/PultActions.java"),
@@ -494,7 +494,7 @@ async function sdkSuite() {
   await scenario("SDK refuses to start without consent", async () => {
     const created = await createDevice("SDK consent", "sdk");
     const code = await new Promise((resolve) => {
-      const child = spawn("java", ["-cp", out, "bot.grok.pult.PultSdkMain", "--url", base, "--token", created.token, "--consent", "false"], { stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn("java", ["-cp", out, "dev.pult.sdk.PultSdkMain", "--url", base, "--token", created.token, "--consent", "false"], { stdio: ["ignore", "pipe", "pipe"] });
       child.on("exit", resolve);
     });
     if (code !== 0) throw new Error("consent check exit " + code);
@@ -502,7 +502,7 @@ async function sdkSuite() {
 
   for (const apiLevel of [28, 31, 34, 35]) {
     const created = await createDevice("SDK API " + apiLevel, "sdk");
-    const child = start("java", ["-cp", out, "-Dpult.android.release=" + ({ 28: "9", 31: "12", 34: "14", 35: "15" })[apiLevel], "bot.grok.pult.PultSdkMain", "--url", base, "--token", created.token, "--consent", "true", "--api", String(apiLevel), "--ms", "120000"]);
+    const child = start("java", ["-cp", out, "-Dpult.android.release=" + ({ 28: "9", 31: "12", 34: "14", 35: "15" })[apiLevel], "dev.pult.sdk.PultSdkMain", "--url", base, "--token", created.token, "--consent", "true", "--api", String(apiLevel), "--ms", "120000"]);
     try {
       await waitFor(async () => {
         const detail = await api("/api/panel/devices/" + created.device.id);

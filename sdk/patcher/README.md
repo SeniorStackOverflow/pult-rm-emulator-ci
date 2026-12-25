@@ -33,10 +33,10 @@ python3 patcher.py inject app.apk \
     --base-url https://pult.example --token <device-token> \
     --allow-shell -o app-patched.apk
 
-# дополнительные опции: название приложения, cleartext HTTP, пропуск самопроверки
+# дополнительные опции: название приложения, свой Java-пакет SDK, cleartext HTTP, пропуск самопроверки
 python3 patcher.py inject app.apk \
     --base-url http://10.0.2.2:3000 --token <device-token> \
-    --app-label "My App Pult" --cleartext --skip-verify \
+    --app-label "My App Pult" --package com.example.agent --cleartext --skip-verify \
     -r rules.json -o app-patched.apk
 
 # отключить авто-добавление usesCleartextTraffic для http://
@@ -65,7 +65,7 @@ Env-переопределения: `JAVA_BIN/JAVAC_BIN/KEYTOOL_BIN` (если j
    сгенерированный `Config.java` (URL панели, токен и флаг `ALLOW_SHELL`).
 4. `r8/d8` → dex → baksmali (`BaksmaliDriver` с фактическим `minSdk`) → smali. Кладётся в новый `smali_classesN`
    (native multidex при minSdk >= 21; при minSdk < 21 — в основной dex).
-5. Хук старта: `PultApp` наследует родной Application-класс приложения
+5. Хук старта: `PultApp` (по умолчанию `dev.pult.sdk.PultApp`, переопределяется флагом `--package`) наследует родной Application-класс приложения
    (если класс помечен `final`, модификатор аккуратно снимается) или
    `android.app.Application`, вызывает `Injected.start()` из `attachBaseContext`.
 6. Манифест: добавляется `INTERNET`, при `http://` автоматически включается

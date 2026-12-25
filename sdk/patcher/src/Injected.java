@@ -1,4 +1,4 @@
-package bot.grok.pult;
+package dev.pult.sdk;
 
 /**
  * Точка входа, вызываемая из PultApp.attachBaseContext.

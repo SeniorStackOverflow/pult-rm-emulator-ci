@@ -45,7 +45,7 @@ flowchart LR
 | Headless Android SDK 1.3.0 | Release-AAR без Shizuku, без `SYSTEM_ALERT_WINDOW` и без всплывающих запросов разрешений при запуске; Accessibility + NotificationListener + опциональный локальный Wireless ADB |
 | Диагностика | `PultSDK.diagnose()` с подсказками под конкретные прошивки и проверка возможностей `PultSDK.can()` |
 | Надёжность | Дедупликация последних 256 команд; `ConnectivityManager.NetworkCallback` усыпляет поллинг без сети и мгновенно будит его, когда сеть вернулась |
-| Публикация | `maven-publish`, координаты `bot.grok:pult-sdk-android:1.3.0` |
+| Публикация | `maven-publish`, координаты `dev.pult:pult-sdk-android:1.3.0` |
 | Встраиваемый Java-клиент | Исходники в [`sdk/android/`](sdk/android) (`PultClient.java`, `PultActions.java`, пример приложения) |
 | APK-патчер | Встройка клиента в готовый APK под вашим управлением: [`sdk/patcher/`](sdk/patcher) (хук, INTERNET, пересборка, zipalign, подпись) |
 | Компаньоны | Агент для Termux `companion/pult_agent.py`, мост ADB/IDB `companion/bridge_agent.py`, `companion/install.sh` |

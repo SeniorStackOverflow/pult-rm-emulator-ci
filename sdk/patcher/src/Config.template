@@ -1,4 +1,4 @@
-package bot.grok.pult;
+package %%PACKAGE%%;
 
 final class Config {
     static final String BASE_URL = "%%BASE_URL%%";

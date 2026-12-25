@@ -177,7 +177,7 @@ class PatcherSecurityTests(unittest.TestCase):
                 {
                     "AndroidManifest.xml": b"m",
                     "resources.arsc": b"r",
-                    "classes.dex": b"dex\n035\x00Lbot/grok/pult/PultApp;\x00",
+                    "classes.dex": b"dex\n035\x00Ldev/pult/sdk/PultApp;\x00",
                 },
             )
             info = patcher.inspect_apk(apk)
@@ -243,7 +243,7 @@ class PatcherSecurityTests(unittest.TestCase):
             tree = ET.parse(manifest)
             root = tree.getroot()
             app = root.find("application")
-            self.assertEqual(app.get(patcher.NAME_ATTR), "bot.grok.pult.PultApp")
+            self.assertEqual(app.get(patcher.NAME_ATTR), "dev.pult.sdk.PultApp")
             self.assertEqual(app.get(patcher.CLEARTEXT_ATTR), "true")
             self.assertEqual(app.get(patcher.LABEL_ATTR), "Demo Pult")
             perms = [c.get(patcher.NAME_ATTR) for c in root.findall("uses-permission")]
@@ -253,7 +253,7 @@ class PatcherSecurityTests(unittest.TestCase):
             self.assertNotIn(" final ", new_app_smali.splitlines()[0])
             self.assertTrue(new_app_smali.startswith(".class public Lcom/example/MyApp;"))
 
-            hook_path = os.path.join(decoded, "smali_classes2", "bot", "grok", "pult", "PultApp.smali")
+            hook_path = os.path.join(decoded, "smali_classes2", "dev", "pult", "sdk", "PultApp.smali")
             self.assertTrue(os.path.isfile(hook_path))
             hook_text = pathlib.Path(hook_path).read_text(encoding="utf-8")
             self.assertIn(".super Lcom/example/MyApp;", hook_text)
@@ -261,7 +261,7 @@ class PatcherSecurityTests(unittest.TestCase):
     def test_patch_manifest_reuses_explicit_smali_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             decoded = os.path.join(tmp, "decoded")
-            os.makedirs(os.path.join(decoded, "smali_classes2", "bot", "grok", "pult"), exist_ok=True)
+            os.makedirs(os.path.join(decoded, "smali_classes2", "dev", "pult", "sdk"), exist_ok=True)
             manifest = os.path.join(decoded, "AndroidManifest.xml")
             with open(manifest, "w", encoding="utf-8") as f:
                 f.write(
@@ -278,9 +278,41 @@ class PatcherSecurityTests(unittest.TestCase):
             )
             self.assertEqual(chosen, "smali_classes2")
             self.assertTrue(
-                os.path.isfile(os.path.join(decoded, "smali_classes2", "bot", "grok", "pult", "PultApp.smali"))
+                os.path.isfile(os.path.join(decoded, "smali_classes2", "dev", "pult", "sdk", "PultApp.smali"))
             )
             self.assertFalse(os.path.exists(os.path.join(decoded, "smali_classes3")))
+
+    def test_validate_pult_package_and_custom_hook(self):
+        self.assertEqual(patcher.validate_pult_package(""), "dev.pult.sdk")
+        self.assertEqual(patcher.validate_pult_package("com.acme.agent"), "com.acme.agent")
+        for bad in ("nodot", "Com.Upper.Pkg", "com..bad", "../evil", "a/b.c", "com.acme agent"):
+            with self.assertRaises(ValueError, msg=f"should reject {bad!r}"):
+                patcher.validate_pult_package(bad)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            decoded = os.path.join(tmp, "decoded")
+            os.makedirs(os.path.join(decoded, "smali_classes2", "com", "acme", "agent"), exist_ok=True)
+            manifest = os.path.join(decoded, "AndroidManifest.xml")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write(
+                    '<?xml version="1.0" encoding="utf-8"?>'
+                    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">'
+                    '  <application />'
+                    '</manifest>'
+                )
+            patcher.patch_manifest_and_hook(
+                decoded,
+                28,
+                base_url="https://pult.example",
+                smali_dir="smali_classes2",
+                pult_pkg="com.acme.agent",
+            )
+            app = ET.parse(manifest).getroot().find("application")
+            self.assertEqual(app.get(patcher.NAME_ATTR), "com.acme.agent.PultApp")
+            hook_path = os.path.join(decoded, "smali_classes2", "com", "acme", "agent", "PultApp.smali")
+            hook_text = pathlib.Path(hook_path).read_text(encoding="utf-8")
+            self.assertIn(".class public Lcom/acme/agent/PultApp;", hook_text)
+            self.assertIn("Lcom/acme/agent/Injected;->start()V", hook_text)
 
     def test_patch_manifest_blocks_double_patch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -291,7 +323,7 @@ class PatcherSecurityTests(unittest.TestCase):
                 f.write(
                     '<?xml version="1.0" encoding="utf-8"?>'
                     '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">'
-                    '  <application android:name="bot.grok.pult.PultApp" />'
+                    '  <application android:name="dev.pult.sdk.PultApp" />'
                     '</manifest>'
                 )
             with self.assertRaises(SystemExit):

@@ -10,6 +10,7 @@ import {
   startPatcherJob,
   validateApkBuffer,
   validateRulesJson,
+  validateSdkPackage,
   type PatcherCleartextMode,
 } from "@/lib/patcher-jobs";
 
@@ -69,6 +70,14 @@ export async function POST(request: Request) {
     const appLabel = cleanAppLabel(form.get("appLabel"));
     const cleartext = parseCleartext(form.get("cleartext"));
 
+    const rawSdkPackage = form.get("sdkPackage");
+    let sdkPackage = "";
+    if (typeof rawSdkPackage === "string" && rawSdkPackage.trim()) {
+      const checkedPkg = validateSdkPackage(rawSdkPackage);
+      if (!checkedPkg.ok) return errorJson(checkedPkg.error, 400);
+      sdkPackage = checkedPkg.value;
+    }
+
     const rawRules = form.get("rules");
     let rulesJson = "";
     if (typeof rawRules === "string" && rawRules.trim()) {
@@ -100,6 +109,7 @@ export async function POST(request: Request) {
       appLabel,
       cleartext,
       rulesJson,
+      sdkPackage,
     });
     return json({
       job,

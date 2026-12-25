@@ -23,6 +23,7 @@ export type PatcherJobOptions = {
   appLabel?: string;
   cleartext?: PatcherCleartextMode;
   hasRules?: boolean;
+  sdkPackage?: string;
 };
 
 export type PatcherDoctorTool = {
@@ -224,6 +225,20 @@ function toPublicJob(row: PatcherJobRow): PatcherJob {
     patchedBytes: row.patched_bytes == null ? null : Number(row.patched_bytes),
     seconds: row.seconds == null ? null : Number(row.seconds),
   };
+}
+
+const JAVA_PKG_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+
+export function validateSdkPackage(raw: string): { ok: true; value: string } | { ok: false; error: string } {
+  const clean = raw.trim();
+  if (!clean) return { ok: true, value: "" };
+  if (clean.length > 80 || !JAVA_PKG_RE.test(clean)) {
+    return {
+      ok: false,
+      error: "Некорректный Java-пакет SDK: используйте строчные латинские буквы, цифры, '_' и минимум одну точку (например, dev.pult.sdk)",
+    };
+  }
+  return { ok: true, value: clean };
 }
 
 export function validateApkBuffer(bytes: Buffer): { ok: true } | { ok: false; error: string } {
@@ -540,6 +555,7 @@ export async function startPatcherJob(input: {
   appLabel?: string;
   cleartext?: PatcherCleartextMode;
   rulesJson?: string;
+  sdkPackage?: string;
 }): Promise<PatcherJob> {
   await ensureRecovered();
   const children = activeChildren();
@@ -557,9 +573,11 @@ export async function startPatcherJob(input: {
   const apkSha256 = sha256Buffer(input.bytes);
   const cleartext: PatcherCleartextMode = input.cleartext ?? "auto";
   const appLabel = (input.appLabel ?? "").trim().slice(0, 60);
+  const sdkPackage = (input.sdkPackage ?? "").trim();
   const hasRules = Boolean(input.rulesJson && input.rulesJson.trim());
   const options: PatcherJobOptions = {
     ...(appLabel ? { appLabel } : {}),
+    ...(sdkPackage ? { sdkPackage } : {}),
     cleartext,
     hasRules,
   };
@@ -609,6 +627,7 @@ export async function startPatcherJob(input: {
   if (cleartext === "on") args.push("--cleartext");
   else if (cleartext === "off") args.push("--no-cleartext");
   if (appLabel) args.push("--app-label", appLabel);
+  if (sdkPackage) args.push("--package", sdkPackage);
   if (rulesPath) args.push("-r", rulesPath);
 
   let finished = false;

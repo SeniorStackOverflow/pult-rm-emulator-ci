@@ -1,4 +1,4 @@
-package bot.grok.pult;
+package dev.pult.sdk;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;

@@ -80,9 +80,23 @@ KEYSTORE = os.environ.get("APK_KEYSTORE", os.path.join(TOOLS, "debug.keystore"))
 SDK_JAVA_DIR = os.environ.get("PULT_SDK_JAVA") or os.path.join(HERE, "..", "android")
 SDK_EXTRA_SRC = os.environ.get("PULT_PATCHER_SRC") or os.path.join(HERE, "src")
 JAVA_OPTS = os.environ.get("JAVA_OPTS", "-Xmx2200m")
-PULT_PKG_DIR = os.path.join("bot", "grok", "pult")
-PULT_CLASS = "bot.grok.pult.PultApp"
-PULT_MARKER_BYTES = b"Lbot/grok/pult/PultApp;"
+DEFAULT_PULT_PKG = "dev.pult.sdk"
+PULT_PKG_DIR = os.path.join("dev", "pult", "sdk")
+PULT_CLASS = "dev.pult.sdk.PultApp"
+PULT_MARKER_BYTES = b"Ldev/pult/sdk/PultApp;"
+JAVA_PKG_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
+
+
+def validate_pult_package(pkg):
+    """Проверяет Java-пакет для встроенного SDK (по умолчанию dev.pult.sdk)."""
+    clean = (pkg or "").strip()
+    if not clean:
+        return DEFAULT_PULT_PKG
+    if len(clean) > 80 or not JAVA_PKG_RE.match(clean):
+        raise ValueError(
+            f"некорректный Java-пакет {clean!r}: допустимы строчные латинские буквы, цифры, '_' и минимум одна точка (напр. dev.pult.sdk)"
+        )
+    return clean
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 NAME_ATTR = "{%s}name" % ANDROID_NS
 LABEL_ATTR = "{%s}label" % ANDROID_NS
@@ -362,7 +376,7 @@ def inspect_apk(apk_path):
     if info["isSplitOrBundle"]:
         warnings.append("Похоже на XAPK/AAB или набор сплитов — рекомендуется патчить отдельный base.apk.")
     if info["alreadyPatched"]:
-        warnings.append("APK уже содержит Пульт SDK (bot.grok.pult.PultApp). Возьмите исходный непатченный APK.")
+        warnings.append("APK уже содержит Пульт SDK (dev.pult.sdk.PultApp). Возьмите исходный непатченный APK.")
     if info["dexCount"] == 0:
         warnings.append("В APK не найдены файлы classes*.dex.")
     if not info["hasResources"]:
@@ -537,14 +551,16 @@ def load_rules(path):
 
 # ------------------------------------------------------------------ SDK -> smali
 
-def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=False):
+def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=False, pult_pkg=DEFAULT_PULT_PKG):
+    pult_pkg = validate_pult_package(pult_pkg)
+    pkg_dir = os.path.join(*pult_pkg.split("."))
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
     javac = _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
     src = os.path.join(workdir, "sdk-src")
     classes = os.path.join(workdir, "sdk-classes")
     dexdir = os.path.join(workdir, "sdk-dex")
     smali = os.path.join(workdir, "sdk-smali")
-    os.makedirs(os.path.join(src, PULT_PKG_DIR), exist_ok=True)
+    os.makedirs(os.path.join(src, pkg_dir), exist_ok=True)
 
     sdk_java = [os.path.join(SDK_JAVA_DIR, n) for n in ("PultClient.java", "PultActions.java")]
     for p in sdk_java:
@@ -555,18 +571,30 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=Fals
         if not os.path.isfile(p):
             raise FileNotFoundError(f"нет {p} (задайте PULT_PATCHER_SRC)")
     for p in (*sdk_java, *extra):
-        shutil.copyfile(p, os.path.join(src, PULT_PKG_DIR, os.path.basename(p)))
+        with open(p, encoding="utf-8") as f:
+            java_src = f.read()
+        if pult_pkg != DEFAULT_PULT_PKG:
+            java_src = re.sub(
+                r"^package\s+dev\.pult\.sdk;",
+                f"package {pult_pkg};",
+                java_src,
+                count=1,
+                flags=re.MULTILINE,
+            )
+        with open(os.path.join(src, pkg_dir, os.path.basename(p)), "w", encoding="utf-8") as f:
+            f.write(java_src)
     with open(os.path.join(SDK_EXTRA_SRC, "Config.template"), encoding="utf-8") as f:
         tpl = f.read()
-    cfg = (tpl.replace("%%BASE_URL%%", base_url.replace("\\", "\\\\").replace('"', '\\"'))
+    cfg = (tpl.replace("%%PACKAGE%%", pult_pkg)
+              .replace("%%BASE_URL%%", base_url.replace("\\", "\\\\").replace('"', '\\"'))
               .replace("%%TOKEN%%", token.replace("\\", "\\\\").replace('"', '\\"'))
               .replace("%%ENABLED%%", "true" if enabled else "false")
               .replace("%%ALLOW_SHELL%%", "true" if allow_shell else "false"))
-    with open(os.path.join(src, PULT_PKG_DIR, "Config.java"), "w", encoding="utf-8") as f:
+    with open(os.path.join(src, pkg_dir, "Config.java"), "w", encoding="utf-8") as f:
         f.write(cfg)
 
-    java_files = globmod.glob(os.path.join(src, PULT_PKG_DIR, "*.java"))
-    print(f"* компилирую SDK (javac, {len(java_files)} файлов, target 8, allow_shell={allow_shell})", flush=True)
+    java_files = globmod.glob(os.path.join(src, pkg_dir, "*.java"))
+    print(f"* компилирую SDK (javac, {len(java_files)} файлов, target 8, pkg={pult_pkg}, allow_shell={allow_shell})", flush=True)
     sh([javac, "--release", "8", "-encoding", "UTF-8", "-d", classes, *java_files])
 
     print(f"* dex (d8, min-api {min_api})", flush=True)
@@ -665,7 +693,12 @@ def _strip_final_from_class(decoded, full_class_name):
     return False
 
 
-def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_label=None, smali_dir=None):
+def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_label=None, smali_dir=None, pult_pkg=DEFAULT_PULT_PKG):
+    pult_pkg = validate_pult_package(pult_pkg)
+    pult_class = f"{pult_pkg}.PultApp"
+    pkg_slash = pult_pkg.replace(".", "/")
+    pkg_dir = os.path.join(*pult_pkg.split("."))
+
     manifest = os.path.join(decoded, "AndroidManifest.xml")
     tree = ET.parse(manifest)
     root = tree.getroot()
@@ -678,9 +711,9 @@ def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_l
     orig_name = app.get(NAME_ATTR)
     if orig_name:
         resolved_orig = resolve_class(pkg, orig_name)
-        if resolved_orig == PULT_CLASS:
+        if resolved_orig in (pult_class, PULT_CLASS):
             raise SystemExit(
-                "APK уже содержит Пульт SDK (bot.grok.pult.PultApp) — возьмите исходный непатченный APK"
+                f"APK уже содержит Пульт SDK ({resolved_orig}) — возьмите исходный непатченный APK"
             )
     else:
         resolved_orig = None
@@ -720,22 +753,22 @@ def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_l
     else:
         super_cls = "android.app.Application"
         print("  [manifest] application: -> PultApp (extends android.app.Application)", flush=True)
-    app.set(NAME_ATTR, PULT_CLASS)
+    app.set(NAME_ATTR, pult_class)
 
     tree.write(manifest, encoding="utf-8", xml_declaration=True)
 
     # PultApp.smali
     super_s = "L" + super_cls.replace(".", "/") + ";"
     smali_dir = smali_dir or choose_smali_dir(decoded, min_sdk)
-    target_dir = os.path.join(decoded, smali_dir, PULT_PKG_DIR)
+    target_dir = os.path.join(decoded, smali_dir, pkg_dir)
     os.makedirs(target_dir, exist_ok=True)
     with open(os.path.join(target_dir, "PultApp.smali"), "w", encoding="utf-8") as f:
-        f.write(PULTAPP_SMALI.format(super_s=super_s))
-    print(f"  [hook] PultApp.smali -> {smali_dir} (super: {super_s})", flush=True)
+        f.write(PULTAPP_SMALI.format(pkg_slash=pkg_slash, super_s=super_s))
+    print(f"  [hook] PultApp.smali -> {smali_dir} ({pult_class}, super: {super_s})", flush=True)
     return smali_dir
 
 
-PULTAPP_SMALI = """.class public Lbot/grok/pult/PultApp;
+PULTAPP_SMALI = """.class public L{pkg_slash}/PultApp;
 .super {super_s}
 
 .method public constructor <init>()V
@@ -746,7 +779,7 @@ PULTAPP_SMALI = """.class public Lbot/grok/pult/PultApp;
 
 .method public attachBaseContext(Landroid/content/Context;)V
     .locals 0
-    invoke-static {{}}, Lbot/grok/pult/Injected;->start()V
+    invoke-static {{}}, L{pkg_slash}/Injected;->start()V
     invoke-super {{p0, p1}}, {super_s}->attachBaseContext(Landroid/content/Context;)V
     return-void
 .end method
@@ -785,15 +818,18 @@ def sign(unsigned_dir, out_apk):
 
 # ------------------------------------------------------------------ самопроверка
 
-def verify_output(out_apk, workdir, base_url, token):
+def verify_output(out_apk, workdir, base_url, token, pult_pkg=DEFAULT_PULT_PKG):
+    pult_pkg = validate_pult_package(pult_pkg)
+    pult_class = f"{pult_pkg}.PultApp"
+    pkg_dir = os.path.join(*pult_pkg.split("."))
     print("* самопроверка результата", flush=True)
     check = os.path.join(workdir, "verify-decoded")
     apktool("d", "-f", "-o", check, out_apk)
     with open(os.path.join(check, "AndroidManifest.xml"), encoding="utf-8") as f:
         text = f.read()
-    assert PULT_CLASS in text, "PultApp отсутствует в манифесте результата"
+    assert pult_class in text, f"{pult_class} отсутствует в манифесте результата"
     assert "android.permission.INTERNET" in text, "INTERNET отсутствует в манифесте результата"
-    found = globmod.glob(os.path.join(check, "smali*", PULT_PKG_DIR, "*.smali"))
+    found = globmod.glob(os.path.join(check, "smali*", pkg_dir, "*.smali"))
     names = sorted(os.path.basename(p) for p in found)
     expected = {"PultApp.smali", "Injected.smali", "InjectedActions.smali",
                 "PultClient.smali", "PultActions.smali", "Config.smali",
@@ -947,13 +983,19 @@ def cmd_apply(args):
 
 
 def cmd_inject(args):
+    try:
+        pult_pkg = validate_pult_package(getattr(args, "package", None) or DEFAULT_PULT_PKG)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    pkg_dir = os.path.join(*pult_pkg.split("."))
+
     emit_stage("validate", 5, f"проверяю входной APK {args.apk}")
     insp = inspect_apk(args.apk)
     if not insp["valid"]:
         raise SystemExit(f"некорректный APK: {insp['error']}")
     if insp["alreadyPatched"]:
         raise SystemExit(
-            "APK уже содержит Пульт SDK (bot.grok.pult.PultApp) — возьмите исходный непатченный APK"
+            f"APK уже содержит Пульт SDK ({DEFAULT_PULT_PKG}.PultApp) — возьмите исходный непатченный APK"
         )
     for warn in insp["warnings"]:
         print(f"  [warn] {warn}", flush=True)
@@ -972,9 +1014,17 @@ def cmd_inject(args):
         apply_rules(decoded, load_rules(args.rules))
 
     emit_stage("sdk", 45, "собираю Пульт SDK в smali")
-    smali = build_sdk_smali(tmp, args.base_url, args.token, True, min_sdk, allow_shell=args.allow_shell)
+    smali = build_sdk_smali(
+        tmp,
+        args.base_url,
+        args.token,
+        True,
+        min_sdk,
+        allow_shell=args.allow_shell,
+        pult_pkg=pult_pkg,
+    )
     sdk_dir = choose_smali_dir(decoded, min_sdk)
-    target = os.path.join(decoded, sdk_dir, PULT_PKG_DIR)
+    target = os.path.join(decoded, sdk_dir, pkg_dir)
     os.makedirs(target, exist_ok=True)
     count = 0
     for path in globmod.glob(os.path.join(smali, "**", "*.smali"), recursive=True):
@@ -982,7 +1032,7 @@ def cmd_inject(args):
         os.makedirs(os.path.dirname(os.path.join(target, rel)), exist_ok=True)
         shutil.copyfile(path, os.path.join(target, rel))
         count += 1
-    print(f"* {count} smali-файлов SDK -> {sdk_dir}", flush=True)
+    print(f"* {count} smali-файлов SDK -> {sdk_dir} ({pult_pkg})", flush=True)
 
     emit_stage("manifest", 60, "настраиваю AndroidManifest и хук запуска")
     patch_manifest_and_hook(
@@ -992,6 +1042,7 @@ def cmd_inject(args):
         cleartext=args.cleartext,
         app_label=args.app_label,
         smali_dir=sdk_dir,
+        pult_pkg=pult_pkg,
     )
 
     emit_stage("build", 75, "собираю APK")
@@ -1002,7 +1053,7 @@ def cmd_inject(args):
 
     if not args.skip_verify:
         emit_stage("verify", 95, "выполняю самопроверку результата")
-        verify_output(args.output, tmp, args.base_url, args.token)
+        verify_output(args.output, tmp, args.base_url, args.token, pult_pkg=pult_pkg)
     else:
         print("* самопроверка пропущена (--skip-verify)", flush=True)
 
@@ -1049,6 +1100,8 @@ def main():
     i.add_argument("--no-cleartext", dest="cleartext", action="store_false",
                    help="не добавлять android:usesCleartextTraffic=true даже для http://")
     i.add_argument("--app-label", help="переопределить android:label на экране телефона")
+    i.add_argument("--package", default=DEFAULT_PULT_PKG,
+                   help="Java-пакет встроенного SDK (по умолчанию dev.pult.sdk)")
     i.add_argument("--skip-verify", action="store_true", help="пропустить повторный decode самопроверки")
     i.add_argument("--workdir", help="сохранить промежуточный каталог")
     i.set_defaults(func=cmd_inject)

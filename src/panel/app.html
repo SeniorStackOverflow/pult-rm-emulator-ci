@@ -1758,6 +1758,7 @@
         patcherInspect: null,
         patcherInspectLoading: false,
         patcherAppLabel: "",
+        patcherSdkPackage: "",
         patcherCleartext: "auto",
         patcherRules: "",
         patcherAllowShell: false,
@@ -3306,6 +3307,11 @@
                   <input id="p-applabel" maxlength="60" value="${esc(state.patcherAppLabel)}" placeholder="Оставьте пустым, чтобы не менять" />
                 </div>
                 <div class="field">
+                  <label for="p-sdkpkg">Java-пакет встроенного SDK (необязательно)</label>
+                  <input id="p-sdkpkg" maxlength="80" value="${esc(state.patcherSdkPackage)}" placeholder="dev.pult.sdk" />
+                  <span class="xs muted">По умолчанию dev.pult.sdk (класс dev.pult.sdk.PultApp).</span>
+                </div>
+                <div class="field">
                   <label for="p-cleartext">HTTP без шифрования (usesCleartextTraffic)</label>
                   <select id="p-cleartext">
                     <option value="auto" ${state.patcherCleartext === "auto" ? "selected" : ""}>Авто — включать для http:// (рекомендуется)</option>
@@ -3560,6 +3566,8 @@
           if (hint) hint.textContent = buildCleartextHintText(state.patcherUrl);
         } else if (event.target.id === "p-applabel") {
           state.patcherAppLabel = event.target.value;
+        } else if (event.target.id === "p-sdkpkg") {
+          state.patcherSdkPackage = event.target.value;
         } else if (event.target.id === "p-rules") {
           state.patcherRules = event.target.value;
         } else if (event.target.id === "fpath" && state.deviceId) {
@@ -3784,6 +3792,8 @@
             form.set("baseUrl", ((document.getElementById("purl") || {}).value || "").trim());
             const appLabelEl = document.getElementById("p-applabel");
             if (appLabelEl && appLabelEl.value.trim()) form.set("appLabel", appLabelEl.value.trim());
+            const sdkPkgEl = document.getElementById("p-sdkpkg");
+            if (sdkPkgEl && sdkPkgEl.value.trim()) form.set("sdkPackage", sdkPkgEl.value.trim());
             const cleartextEl = document.getElementById("p-cleartext");
             if (cleartextEl && cleartextEl.value) form.set("cleartext", cleartextEl.value);
             const rulesEl = document.getElementById("p-rules");
