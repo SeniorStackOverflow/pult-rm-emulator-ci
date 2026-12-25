@@ -1,0 +1,28 @@
+import { requirePanel } from "@/lib/panel-auth";
+import { errorJson, json } from "@/lib/viewer";
+import { PATCHER_MAX_BYTES, inspectApkBuffer } from "@/lib/patcher-jobs";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 30;
+
+export async function POST(request: Request) {
+  const key = await requirePanel(request);
+  if (key instanceof Response) return key;
+  try {
+    const form = await request.formData();
+    const file = form.get("file");
+    if (!(file instanceof File)) return errorJson("Нужен файл APK", 400);
+    if (file.size <= 0 || file.size > PATCHER_MAX_BYTES) {
+      return errorJson(
+        `Размер APK должен быть от 1 байта до ${Math.round(PATCHER_MAX_BYTES / 1024 / 1024)} МБ`,
+        413,
+      );
+    }
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const inspect = await inspectApkBuffer(bytes, file.name || "app.apk");
+    return json({ inspect });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Не удалось проверить APK";
+    return errorJson(message, 400);
+  }
+}

@@ -1239,6 +1239,114 @@
       background: var(--bg);
       transition: border-color 120ms ease, background-color 120ms ease;
     }
+    .inspect-card {
+      margin-top: 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--bg-soft);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .inspect-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 8px;
+    }
+    .inspect-item {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--bg-elev);
+      padding: 8px 10px;
+      min-width: 0;
+    }
+    .inspect-item b {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 600;
+      margin-bottom: 2px;
+    }
+    .inspect-item span {
+      font-size: 13px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .stage-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .stage-bar {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bg-soft);
+      border: 1px solid var(--line);
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+    .stage-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 260ms ease;
+    }
+    .stage-bar-fill.err { background: var(--danger); }
+    .stage-bar-fill.ok { background: var(--ok); }
+    details.adv-box {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--bg);
+      padding: 10px 14px;
+      margin-bottom: 14px;
+    }
+    details.adv-box summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13.5px;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      user-select: none;
+      min-height: 28px;
+    }
+    details.adv-box summary::-webkit-details-marker { display: none; }
+    details.adv-box summary::after {
+      content: "▾";
+      color: var(--muted);
+      transition: transform 150ms ease;
+    }
+    details.adv-box[open] summary::after { transform: rotate(180deg); }
+    details.adv-box .adv-body {
+      padding-top: 12px;
+      margin-top: 10px;
+      border-top: 1px solid var(--line);
+    }
+    .doctor-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      width: 100%;
+    }
+    .doctor-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .banner.warn .doctor-pills .pill.warn {
+      background: var(--bg-elev);
+      border-color: color-mix(in oklab, var(--warn) 50%, transparent);
+    }
     .patcher-drop.drag { border-color: var(--accent); background: var(--accent-soft); }
     .patcher-drop input[type="file"] { max-width: 100%; margin-bottom: 8px; }
     .empty {
@@ -1647,6 +1755,13 @@
         patcherName: "",
         patcherNameCustom: false,
         patcherUrl: "",
+        patcherInspect: null,
+        patcherInspectLoading: false,
+        patcherAppLabel: "",
+        patcherCleartext: "auto",
+        patcherRules: "",
+        patcherAllowShell: false,
+        patcherAdvOpen: false,
         liveConnected: false,
         onboardingHidden: (function () { try { return localStorage.getItem("pult-onboarding-hidden") === "1"; } catch (e) { return false; } })(),
         lastDeviceZero: null,
@@ -2962,11 +3077,104 @@
       }
 
       /* ---------- View 4: Patcher (/patcher) ---------- */
+      const patcherStageLabels = {
+        queued: "В очереди",
+        starting: "Запуск сборки",
+        validate: "Проверка входного APK",
+        decode: "Распаковка ресурсов и smali",
+        rules: "Применение правил",
+        sdk: "Компиляция Пульт SDK",
+        manifest: "Настройка манифеста и хука",
+        build: "Пересборка APK",
+        sign: "Выравнивание и подпись",
+        verify: "Самопроверка результата",
+        done: "Готово",
+        cancelled: "Отменено пользователем",
+        failed: "Ошибка сборки"
+      };
+      const doctorMissingLabels = {
+        java: "Java (JDK 11+)",
+        javac: "Компилятор javac",
+        keytool: "Утилита keytool",
+        sdk_sources: "Исходники Пульт SDK"
+      };
+
       function patcherStatusPill(job) {
         if (!job) return "";
-        const map = { queued: "В очереди", running: "Собирается", done: "Готово", failed: "Ошибка" };
+        const map = { queued: "В очереди", running: "Собирается", done: "Готово", failed: job.stage === "cancelled" ? "Отменено" : "Ошибка" };
         const cls = job.status === "done" ? "on" : job.status === "failed" ? "err" : "warn";
         return `<span class="pill ${cls}"><span class="dot" aria-hidden="true"></span>${map[job.status] || job.status}</span>`;
+      }
+
+      function shortHash(h) {
+        if (!h) return "";
+        return h.length > 16 ? h.slice(0, 8) + "…" + h.slice(-8) : h;
+      }
+
+      function buildDoctorBannerHtml(data) {
+        if (data.available !== false) return "";
+        const doc = data.doctor;
+        const missingList = doc && Array.isArray(doc.missing) && doc.missing.length
+          ? doc.missing.map(function (m) { return doctorMissingLabels[m] || m; }).join(", ")
+          : "Python 3, JDK 11+ (java, javac, keytool) или sdk/patcher";
+        const extraPills = doc ? [
+          doc.python && doc.python.ok ? `<span class="pill on">Python ${esc(doc.python.version)}</span>` : `<span class="pill err">Python: нет</span>`,
+          doc.java && doc.java.ok ? `<span class="pill on">Java OK</span>` : `<span class="pill err">Java: нет</span>`,
+          doc.javac && doc.javac.ok ? `<span class="pill on">javac OK</span>` : `<span class="pill err">javac: нет</span>`,
+          doc.keytool && doc.keytool.ok ? `<span class="pill on">keytool OK</span>` : `<span class="pill err">keytool: нет</span>`,
+          doc.toolsReady ? `<span class="pill on">JAR готовы</span>` : `<span class="pill warn">JAR не скачаны</span>`
+        ].join("") : "";
+        return `
+          <div class="banner warn" role="status">
+            <div class="doctor-row">
+              <div style="flex:1 1 280px;min-width:0">
+                <strong>Сборка APK на этом сервере пока недоступна</strong>
+                <div class="small">Не хватает: ${esc(missingList)}. ${data.canInspect ? "Предварительная проверка APK-файла уже работает!" : ""}</div>
+                ${extraPills ? `<div class="doctor-pills">${extraPills}</div>` : ""}
+              </div>
+              <button class="btn sm" type="button" id="p-doctor-refresh">Проверить окружение заново</button>
+            </div>
+          </div>`;
+      }
+
+      function buildCleartextHintText(urlVal) {
+        return /^http:\/\//i.test(String(urlVal || "").trim())
+          ? "Обнаружен http:// — патчер автоматически включит usesCleartextTraffic для Android 9+."
+          : "Подставлен адрес этого сервера (" + location.origin + ").";
+      }
+
+      function buildInspectBoxHtml() {
+        if (state.patcherInspectLoading) {
+          return `<div class="inspect-card"><span class="small muted">Проверяю структуру APK…</span></div>`;
+        }
+        const insp = state.patcherInspect;
+        if (!insp) return "";
+        if (!insp.valid) {
+          return `<div class="banner err" style="margin-top:12px;margin-bottom:0" role="alert"><strong>Некорректный APK:</strong> ${esc(insp.error || "файл не прошёл проверку")}</div>`;
+        }
+        const warningsHtml = (insp.warnings || []).length
+          ? insp.warnings.map(function (w) {
+              return `<div class="banner warn" style="margin:0" role="status">${esc(w)}</div>`;
+            }).join("")
+          : "";
+        return `
+          <div class="inspect-card" aria-label="Сведения о выбранном APK">
+            <div class="row-between">
+              <div class="row">
+                <span class="pill ${insp.alreadyPatched ? "warn" : "on"}"><span class="dot" aria-hidden="true"></span>${insp.alreadyPatched ? "Уже содержит Пульт" : "APK корректный"}</span>
+                <span class="small" style="font-weight:600">${esc(insp.fileName)}</span>
+              </div>
+              ${insp.sha256 ? `<button class="btn sm" type="button" data-copy="${esc(insp.sha256)}">Копировать SHA-256</button>` : ""}
+            </div>
+            <div class="inspect-grid">
+              <div class="inspect-item"><b>Размер</b><span>${esc(fmtBytes(insp.sizeBytes))}</span></div>
+              <div class="inspect-item"><b>DEX-файлы</b><span>${esc(insp.dexCount)}</span></div>
+              <div class="inspect-item"><b>Архитектуры (ABI)</b><span>${esc((insp.abis && insp.abis.length) ? insp.abis.join(", ") : "универсальный")}</span></div>
+              <div class="inspect-item"><b>Подпись</b><span>${esc((insp.signatureSchemes && insp.signatureSchemes.length) ? insp.signatureSchemes.join(" + ") : "не найдена")}</span></div>
+              <div class="inspect-item"><b>SHA-256</b><span class="mono" title="${esc(insp.sha256)}">${esc(shortHash(insp.sha256))}</span></div>
+            </div>
+            ${warningsHtml}
+          </div>`;
       }
 
       async function patcherPoll() {
@@ -2981,18 +3189,33 @@
       function buildPatcherProgressHtml() {
         const job = state.patcherJob;
         if (!job) return "";
+        const pct = job.status === "done" ? 100 : Math.max(0, Math.min(100, Number(job.progress || 0)));
+        const stageText = patcherStageLabels[job.stage] || job.stage || (job.status === "running" ? "Сборка идёт" : "");
+        const barCls = job.status === "done" ? " ok" : job.status === "failed" ? " err" : "";
+        const running = job.status === "running" || job.status === "queued";
         return `
           <section class="card" style="margin-top:16px">
             <div class="row-between" style="margin-bottom:6px">
               <h2 style="margin:0">${esc(job.apkName)}</h2>
-              ${patcherStatusPill(job)}
+              <div class="row">
+                ${patcherStatusPill(job)}
+                ${running ? `<button class="btn sm danger" type="button" data-pjobcancel="${esc(job.id)}">Отменить сборку</button>` : ""}
+              </div>
             </div>
             <div class="muted small" style="margin-bottom:10px">Устройство «${esc(job.deviceName)}» · ${fmtBytes(job.apkBytes)} → ${job.patchedBytes ? fmtBytes(job.patchedBytes) : "…"}${job.seconds != null ? " · " + job.seconds + " с" : ""}</div>
-            <div class="console"><pre>${esc(state.patcherLog || (job.status === "running" ? "Сборка идёт…" : ""))}</pre></div>
+            <div class="stage-meta">
+              <span>${esc(stageText)}</span>
+              <span class="tabular">${pct}%</span>
+            </div>
+            <div class="stage-bar" role="progressbar" aria-label="Прогресс сборки APK" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+              <div class="stage-bar-fill${barCls}" style="width:${pct}%"></div>
+            </div>
+            <div class="console"><pre>${esc(state.patcherLog || (running ? "Сборка идёт…" : ""))}</pre></div>
             ${job.status === "done" ? `
               <div class="row" style="margin-top:12px">
                 <a class="btn primary" href="/api/panel/patcher/${esc(job.id)}/download">Скачать готовый APK</a>
                 <a class="btn" href="/control?device=${esc(job.deviceId)}" data-link="/control">Открыть пульт устройства</a>
+                ${job.patchedSha256 ? `<button class="btn sm" type="button" data-copy="${esc(job.patchedSha256)}" title="${esc(job.patchedSha256)}">SHA-256: ${esc(shortHash(job.patchedSha256))}</button>` : ""}
               </div>
               <p class="muted small" style="margin:8px 0 0">Установите скачанный APK на телефон и откройте приложение — оно сразу появится в списке устройств.</p>` : ""}
             ${job.status === "failed" ? `<div class="banner err" style="margin-top:12px;margin-bottom:0" role="alert">${esc(job.error || "Сборка не удалась")}</div>` : ""}
@@ -3003,7 +3226,8 @@
         const data = state.patcher || { jobs: [] };
         const jobs = data.jobs || [];
         if (!jobs.length) return `<p class="muted small">Сборок пока нет — загрузите файл APK выше, чтобы получить готовое приложение с Пультом.</p>`;
-        return jobs.slice(0, 8).map(function (item) {
+        return jobs.slice(0, 10).map(function (item) {
+          const running = item.status === "running" || item.status === "queued";
           return `
             <div class="metric" style="margin-bottom:8px">
               <div class="row-between">
@@ -3011,8 +3235,10 @@
                 ${patcherStatusPill(item)}
               </div>
               <div class="row-between" style="margin-top:6px">
-                <span class="xs muted">${esc(when(item.createdAt))}${item.seconds != null ? " · " + item.seconds + " с" : ""}</span>
+                <span class="xs muted">${esc(when(item.createdAt))}${item.seconds != null ? " · " + item.seconds + " с" : ""}${item.patchedSha256 ? " · " + esc(item.patchedSha256.slice(0, 8)) : ""}</span>
                 <div class="row">
+                  <button class="btn sm" type="button" data-pjobview="${esc(item.id)}">Лог</button>
+                  ${running ? `<button class="btn sm danger" type="button" data-pjobcancel="${esc(item.id)}">Отменить</button>` : ""}
                   ${item.status === "done" ? `<a class="btn sm" href="/api/panel/patcher/${esc(item.id)}/download">Скачать</a>` : ""}
                   ${item.status === "done" || item.status === "failed" ? `<button class="btn sm danger" type="button" data-pjobdel="${esc(item.id)}" data-name="${esc(item.apkName)}">Удалить</button>` : ""}
                 </div>
@@ -3031,20 +3257,24 @@
       function renderPatcher() {
         const data = state.patcher || { jobs: [], busy: false, available: true };
         const urlVal = state.patcherUrl || location.origin;
+        const docJava = data.doctor && data.doctor.java && data.doctor.java.ok ? data.doctor.java.version : "";
         view.innerHTML = `
           <div class="topbar">
             <div>
-              <h1>Патчер APK</h1>
-              <p>Автоматически встраивает Пульт в ваш собственный APK-файл — ничего настраивать вручную не нужно.</p>
+              <div class="row" style="margin-bottom:4px">
+                <h1>Патчер APK</h1>
+                ${data.available === true ? `<span class="pill on" title="${esc(docJava)}"><span class="dot" aria-hidden="true"></span>Окружение готово</span>` : ""}
+              </div>
+              <p>Автоматически проверяет и встраивает Пульт в ваш собственный APK-файл — с этапами сборки, отменой и проверкой SHA-256.</p>
             </div>
           </div>
           <div class="wizard-steps" aria-label="Как работает патчер">
-            <div class="wizard-step"><span class="guide-step-num">1</span><div><strong>Выберите файл .apk</strong><span>Перетащите приложение с компьютера в рамку ниже</span></div></div>
-            <div class="wizard-step"><span class="guide-step-num">2</span><div><strong>Проверьте имя и адрес</strong><span>Название возьмётся из файла, адрес сервера подставлен сам</span></div></div>
-            <div class="wizard-step"><span class="guide-step-num">3</span><div><strong>Скачайте и установите</strong><span>После сборки установите APK и откройте его на телефоне</span></div></div>
+            <div class="wizard-step"><span class="guide-step-num">1</span><div><strong>Выберите файл .apk</strong><span>Патчер сразу проверит структуру, ABI, подпись и SHA-256</span></div></div>
+            <div class="wizard-step"><span class="guide-step-num">2</span><div><strong>Проверьте имя и адрес</strong><span>Название возьмётся из файла, HTTP для Android 9+ настроится сам</span></div></div>
+            <div class="wizard-step"><span class="guide-step-num">3</span><div><strong>Скачайте и установите</strong><span>Следите за этапами сборки, при необходимости отмените её</span></div></div>
           </div>
           ${state.error ? `<div class="banner err" role="alert">${esc(state.error)}</div>` : ""}
-          ${data.available === false ? `<div class="banner warn" role="status">Патчер сейчас недоступен: на сервере панели не найдены инструменты сборки (python3 или sdk/patcher).</div>` : ""}
+          ${buildDoctorBannerHtml(data)}
           <section class="card">
             <div class="field">
               <label for="apkfile">Файл APK (до ${Math.round((data.maxBytes || 262144000) / 1048576)} МБ)</label>
@@ -3053,6 +3283,7 @@
                 <div><input type="file" id="apkfile" accept=".apk,application/vnd.android.package-archive" /></div>
                 <div class="muted small" id="dropnote">Выберите файл .apk или перетащите его мышкой в эту область</div>
               </div>
+              <div id="patcher-inspect-box">${buildInspectBoxHtml()}</div>
             </div>
             <div class="field">
               <label for="dname2">Как назвать устройство в панели</label>
@@ -3065,15 +3296,40 @@
                 <input id="purl" type="url" value="${esc(urlVal)}" />
                 <button class="btn" type="button" id="purl-reset">Сбросить на текущий адрес</button>
               </div>
-              <span class="xs muted">Подставлен адрес этого сервера (${esc(location.origin)}).</span>
+              <span class="xs muted" id="purl-hint">${esc(buildCleartextHintText(urlVal))}</span>
             </div>
-            <div class="field">
-              <label class="check-label" for="pallowshell">
-                <input id="pallowshell" type="checkbox" />
-                <span>Разрешить выполнение системных команд (sh -c) в пропатченном APK</span>
-              </label>
-              <span class="xs muted">Нужно только разработчикам для отладки. Обычным пользователям лучше оставить выключенным.</span>
-            </div>
+            <details class="adv-box" id="p-adv-details" ${state.patcherAdvOpen ? "open" : ""}>
+              <summary>Расширенные настройки (для опытных)</summary>
+              <div class="adv-body">
+                <div class="field">
+                  <label for="p-applabel">Название приложения на экране телефона (необязательно)</label>
+                  <input id="p-applabel" maxlength="60" value="${esc(state.patcherAppLabel)}" placeholder="Оставьте пустым, чтобы не менять" />
+                </div>
+                <div class="field">
+                  <label for="p-cleartext">HTTP без шифрования (usesCleartextTraffic)</label>
+                  <select id="p-cleartext">
+                    <option value="auto" ${state.patcherCleartext === "auto" ? "selected" : ""}>Авто — включать для http:// (рекомендуется)</option>
+                    <option value="on" ${state.patcherCleartext === "on" ? "selected" : ""}>Всегда включать</option>
+                    <option value="off" ${state.patcherCleartext === "off" ? "selected" : ""}>Не менять манифест</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="check-label" for="pallowshell">
+                    <input id="pallowshell" type="checkbox" ${state.patcherAllowShell ? "checked" : ""} />
+                    <span>Разрешить выполнение системных команд (sh -c) в пропатченном APK</span>
+                  </label>
+                  <span class="xs muted">Нужно только разработчикам для отладки. Обычным пользователям лучше оставить выключенным.</span>
+                </div>
+                <div class="field" style="margin-bottom:0">
+                  <div class="row-between" style="margin-bottom:6px">
+                    <label for="p-rules" style="margin:0">Дополнительные правила замены (JSON, необязательно)</label>
+                    <button class="btn sm" type="button" id="p-rules-example">Вставить пример правила</button>
+                  </div>
+                  <textarea id="p-rules" class="mono" style="min-height:165px" placeholder='{"text_replace":[{"find":"old","replace":"new"}]}'>${esc(state.patcherRules)}</textarea>
+                  <span class="xs muted">Поддерживаются секции smali_replace, text_replace, file_delete, file_add (с content).</span>
+                </div>
+              </div>
+            </details>
             <div class="row">
               <button class="btn primary" type="button" id="pbuild" ${data.busy || data.available === false ? "disabled" : ""}>Собрать APK с Пультом</button>
               ${data.busy ? `<span class="pill warn"><span class="dot" aria-hidden="true"></span>Идёт другая сборка</span>` : ""}
@@ -3087,7 +3343,31 @@
           </section>`;
         const drop = document.getElementById("drop");
         const input = document.getElementById("apkfile");
+        const adv = document.getElementById("p-adv-details");
+        if (adv) {
+          adv.addEventListener("toggle", function () {
+            state.patcherAdvOpen = adv.open;
+          });
+        }
         if (drop && input) {
+          const runInspect = async function (f) {
+            state.patcherInspectLoading = true;
+            state.patcherInspect = null;
+            const box = document.getElementById("patcher-inspect-box");
+            if (box) box.innerHTML = buildInspectBoxHtml();
+            try {
+              const form = new FormData();
+              form.set("file", f);
+              const res = await api("/api/panel/patcher/inspect", { method: "POST", body: form });
+              state.patcherInspect = res.inspect || null;
+            } catch (err) {
+              state.patcherInspect = { valid: false, error: err.message || "Не удалось проверить APK" };
+            } finally {
+              state.patcherInspectLoading = false;
+              const liveBox = document.getElementById("patcher-inspect-box");
+              if (liveBox) liveBox.innerHTML = buildInspectBoxHtml();
+            }
+          };
           const syncNote = function (f) {
             if (!f) return;
             const note = document.getElementById("dropnote");
@@ -3099,6 +3379,7 @@
               state.patcherName = autoName;
               state.patcherNameCustom = false;
             }
+            runInspect(f);
           };
           input.addEventListener("change", function () { syncNote(input.files[0]); });
           drop.addEventListener("dragover", function (e) { e.preventDefault(); drop.classList.add("drag"); });
@@ -3275,6 +3556,12 @@
           state.patcherNameCustom = event.target.value.trim().length > 0;
         } else if (event.target.id === "purl") {
           state.patcherUrl = event.target.value;
+          const hint = document.getElementById("purl-hint");
+          if (hint) hint.textContent = buildCleartextHintText(state.patcherUrl);
+        } else if (event.target.id === "p-applabel") {
+          state.patcherAppLabel = event.target.value;
+        } else if (event.target.id === "p-rules") {
+          state.patcherRules = event.target.value;
         } else if (event.target.id === "fpath" && state.deviceId) {
           state.fpathManualByDevice[state.deviceId] = true;
         }
@@ -3353,7 +3640,25 @@
             state.patcherUrl = location.origin;
             const purl = document.getElementById("purl");
             if (purl) purl.value = location.origin;
+            const hint = document.getElementById("purl-hint");
+            if (hint) hint.textContent = buildCleartextHintText(location.origin);
             toast("Адрес сброшен на текущий сервер", "ok");
+            return;
+          }
+          if (target.id === "p-doctor-refresh") {
+            state.patcher = await api("/api/panel/patcher?refresh=1");
+            toast(state.patcher.available ? "Окружение готово к сборке" : "Окружение проверено", state.patcher.available ? "ok" : "");
+            renderPatcher();
+            return;
+          }
+          if (target.id === "p-rules-example") {
+            const sample = JSON.stringify({
+              comment: "Пример текстовой замены",
+              text_replace: [{ file_glob: "res/values/strings.xml", find: "OldText", replace: "NewText" }]
+            }, null, 2);
+            state.patcherRules = sample;
+            const box = document.getElementById("p-rules");
+            if (box) { box.value = sample; box.focus(); }
             return;
           }
           if (target.dataset.platform) {
@@ -3477,6 +3782,12 @@
             form.set("file", file);
             form.set("name", enteredName || "Моё приложение");
             form.set("baseUrl", ((document.getElementById("purl") || {}).value || "").trim());
+            const appLabelEl = document.getElementById("p-applabel");
+            if (appLabelEl && appLabelEl.value.trim()) form.set("appLabel", appLabelEl.value.trim());
+            const cleartextEl = document.getElementById("p-cleartext");
+            if (cleartextEl && cleartextEl.value) form.set("cleartext", cleartextEl.value);
+            const rulesEl = document.getElementById("p-rules");
+            if (rulesEl && rulesEl.value.trim()) form.set("rules", rulesEl.value.trim());
             if ((document.getElementById("pallowshell") || {}).checked) form.set("allowShell", "true");
             const data = await api("/api/panel/patcher", { method: "POST", body: form });
             state.patcherJob = data.job;
@@ -3486,6 +3797,26 @@
             await patcherPoll();
             state.patcher = await api("/api/panel/patcher");
             updatePatcherLive();
+          }
+          if (target.dataset.pjobview) {
+            const res = await api("/api/panel/patcher/" + target.dataset.pjobview);
+            state.patcherJob = res.job;
+            state.patcherLog = res.log || "";
+            updatePatcherLive();
+            return;
+          }
+          if (target.dataset.pjobcancel) {
+            const ok = await openConfirmDialog("Отменить сборку APK?", "Текущий процесс сборки будет остановлен.", "Отменить сборку");
+            if (ok) {
+              const res = await api("/api/panel/patcher/" + target.dataset.pjobcancel + "/cancel", { method: "POST", body: "{}" });
+              if (state.patcherJob && state.patcherJob.id === target.dataset.pjobcancel) {
+                state.patcherJob = res.job;
+              }
+              state.patcher = await api("/api/panel/patcher");
+              toast("Сборка отменена", "ok");
+              updatePatcherLive();
+            }
+            return;
           }
           if (target.dataset.pjobdel) {
             const ok = await openConfirmDialog("Удалить сборку?", "История и результат сборки «" + (target.dataset.name || "") + "» будут удалены.", "Удалить");
@@ -3551,6 +3882,12 @@
           }
           if (event.target.id === "adb" && state.deviceId) {
             state.adbManualByDevice[state.deviceId] = Boolean(event.target.checked);
+          }
+          if (event.target.id === "p-cleartext") {
+            state.patcherCleartext = event.target.value;
+          }
+          if (event.target.id === "pallowshell") {
+            state.patcherAllowShell = Boolean(event.target.checked);
           }
           if (event.target.id === "pkg" && event.target.files[0]) {
             const form = new FormData();

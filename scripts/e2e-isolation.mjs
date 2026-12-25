@@ -125,9 +125,87 @@ const aliceCancel = await call("/api/panel/devices/" + deviceId + "/commands/" +
 });
 assert(aliceCancel.response.status === 200 && aliceCancel.data.command?.status === "failed", "alice must be able to cancel her command");
 
+// Minimal valid stored ZIP builder (pure JS, no deps) for APK inspection & patcher tests
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makeMinimalApkBytes(entries = { "AndroidManifest.xml": "m", "classes.dex": "dex\n035\0" }) {
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(entries)) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const dataBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+    const crc = crc32(dataBuf);
+
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(dataBuf.length, 18);
+    lh.writeUInt32LE(dataBuf.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    localParts.push(lh, nameBuf, dataBuf);
+
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(dataBuf.length, 20);
+    ch.writeUInt32LE(dataBuf.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28);
+    ch.writeUInt32LE(offset, 42);
+    cdParts.push(ch, nameBuf);
+
+    offset += lh.length + nameBuf.length + dataBuf.length;
+  }
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  const count = Object.keys(entries).length;
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(count, 8);
+  eocd.writeUInt16LE(count, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+// Garbage non-ZIP APK must be rejected with 400 and must NOT create an orphan device
+const aliceDevsBefore = await call("/api/panel/devices", { headers: { cookie: alice } });
+const badApkForm = new FormData();
+badApkForm.set("file", new Blob([Buffer.from("not-a-zip")], { type: "application/vnd.android.package-archive" }), "garbage.apk");
+badApkForm.set("name", "Should Not Exist");
+badApkForm.set("baseUrl", base);
+const badApkResp = await call("/api/panel/patcher", {
+  method: "POST",
+  headers: { cookie: alice, "x-pult-panel": "1" },
+  body: badApkForm,
+});
+assert(badApkResp.response.status === 400, "garbage APK must be rejected with 400, got " + badApkResp.response.status);
+const aliceDevsAfter = await call("/api/panel/devices", { headers: { cookie: alice } });
+assert(aliceDevsAfter.data.devices.length === aliceDevsBefore.data.devices.length, "rejected APK must not create orphan device");
+
+// Patcher inspect endpoint
+const minimalApk = makeMinimalApkBytes();
+const inspectForm = new FormData();
+inspectForm.set("file", new Blob([minimalApk], { type: "application/vnd.android.package-archive" }), "alice-test.apk");
+const inspectResp = await call("/api/panel/patcher/inspect", {
+  method: "POST",
+  headers: { cookie: alice, "x-pult-panel": "1" },
+  body: inspectForm,
+});
+assert(inspectResp.response.status === 200 && inspectResp.data.inspect?.valid === true && inspectResp.data.inspect?.dexCount === 1, "patcher inspect failed: " + JSON.stringify(inspectResp.data));
+
 // Patcher job isolation
 const form = new FormData();
-form.set("file", new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], { type: "application/vnd.android.package-archive" }), "alice-test.apk");
+form.set("file", new Blob([minimalApk], { type: "application/vnd.android.package-archive" }), "alice-test.apk");
 form.set("name", "Alice Patcher Test");
 form.set("baseUrl", base);
 const aliceJobResp = await call("/api/panel/patcher", {
@@ -145,6 +223,12 @@ assert(!(bobJobs.data.jobs || []).some((item) => item.id === jobId), "bob must n
 
 const bobJobGet = await call("/api/panel/patcher/" + jobId, { headers: { cookie: bob } });
 assert(bobJobGet.response.status === 404, "bob must not read alice patcher job");
+
+const bobJobCancel = await call("/api/panel/patcher/" + jobId + "/cancel", {
+  method: "POST",
+  headers: { cookie: bob, "x-pult-panel": "1" },
+});
+assert(bobJobCancel.response.status === 404, "bob must not cancel alice patcher job");
 
 const bobJobDelete = await call("/api/panel/patcher/" + jobId, {
   method: "DELETE",

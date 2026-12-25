@@ -10,9 +10,17 @@ import java.nio.file.Paths;
 public class BaksmaliDriver {
     public static void main(String[] args) throws Exception {
         byte[] data = Files.readAllBytes(Paths.get(args[0]));
+        int api = 28;
+        if (args.length >= 3) {
+            try {
+                api = Math.max(14, Math.min(35, Integer.parseInt(args[2])));
+            } catch (NumberFormatException ignored) {
+                api = 28;
+            }
+        }
         DexBackedDexFile dex = DexBackedDexFile.fromInputStream(
-                Opcodes.forApi(28), new ByteArrayInputStream(data));
+                Opcodes.forApi(api), new ByteArrayInputStream(data));
         Baksmali.disassembleDexFile(dex, new File(args[1]), 1, new BaksmaliOptions());
-        System.out.println("baksmali ok: " + dex.getClasses().size() + " classes");
+        System.out.println("baksmali ok: " + dex.getClasses().size() + " classes (api " + api + ")");
     }
 }

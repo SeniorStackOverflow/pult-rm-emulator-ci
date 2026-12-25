@@ -5,12 +5,20 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+import zipfile
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 PATCHER_DIR = REPO_ROOT / "sdk" / "patcher"
 sys.path.insert(0, str(PATCHER_DIR))
 
 import patcher  # noqa: E402
+
+
+def _make_zip(path, entries):
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
 
 
 class PatcherSecurityTests(unittest.TestCase):
@@ -111,7 +119,6 @@ class PatcherSecurityTests(unittest.TestCase):
         p.add_argument("-o", "--output", required=True)
         p.add_argument("--allow-shell", action="store_true")
 
-        # Verify patcher.py itself defines --allow-shell with default False
         src = (PATCHER_DIR / "patcher.py").read_text(encoding="utf-8")
         self.assertIn('"--allow-shell", action="store_true"', src)
 
@@ -134,6 +141,160 @@ class PatcherSecurityTests(unittest.TestCase):
     def test_no_hardcoded_jdk_path(self):
         src = (PATCHER_DIR / "patcher.py").read_text(encoding="utf-8")
         self.assertNotIn("/opt/data/glovo", src)
+
+    # --- Upgraded patcher tests (pure Python, no JDK required) ---
+
+    def test_inspect_apk_valid_synthetic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = os.path.join(tmp, "demo.apk")
+            _make_zip(
+                apk,
+                {
+                    "AndroidManifest.xml": b"\x03\x00\x08\x00manifest",
+                    "resources.arsc": b"res",
+                    "classes.dex": b"dex\n035\x00sample",
+                    "classes2.dex": b"dex\n035\x00more",
+                    "lib/arm64-v8a/libnative.so": b"elf",
+                    "lib/armeabi-v7a/libnative.so": b"elf",
+                    "META-INF/CERT.RSA": b"sig",
+                },
+            )
+            info = patcher.inspect_apk(apk)
+            self.assertTrue(info["valid"])
+            self.assertEqual(info["error"], "")
+            self.assertEqual(info["dexCount"], 2)
+            self.assertEqual(info["abis"], ["arm64-v8a", "armeabi-v7a"])
+            self.assertIn("v1", info["signatureSchemes"])
+            self.assertFalse(info["alreadyPatched"])
+            self.assertFalse(info["isSplitOrBundle"])
+            self.assertEqual(len(info["sha256"]), 64)
+
+    def test_inspect_apk_detects_already_patched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = os.path.join(tmp, "patched.apk")
+            _make_zip(
+                apk,
+                {
+                    "AndroidManifest.xml": b"m",
+                    "resources.arsc": b"r",
+                    "classes.dex": b"dex\n035\x00Lbot/grok/pult/PultApp;\x00",
+                },
+            )
+            info = patcher.inspect_apk(apk)
+            self.assertTrue(info["valid"])
+            self.assertTrue(info["alreadyPatched"])
+            self.assertTrue(len(info["warnings"]) >= 1)
+
+    def test_inspect_apk_detects_xapk_and_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            xapk = os.path.join(tmp, "bundle.xapk")
+            _make_zip(
+                xapk,
+                {
+                    "base.apk": b"PK\x03\x04",
+                    "config.arm64_v8a.apk": b"PK\x03\x04",
+                },
+            )
+            info = patcher.inspect_apk(xapk)
+            self.assertFalse(info["valid"])
+            self.assertTrue(info["isSplitOrBundle"])
+
+            bad = os.path.join(tmp, "not.apk")
+            with open(bad, "wb") as f:
+                f.write(b"not a zip file")
+            info_bad = patcher.inspect_apk(bad)
+            self.assertFalse(info_bad["valid"])
+            self.assertTrue(bool(info_bad["error"]))
+
+    def test_doctor_info_structure(self):
+        info = patcher.doctor_info()
+        for key in ("ok", "python", "java", "javac", "keytool", "tools", "toolsReady", "sdkSourcesOk", "diskFreeMb", "missing", "warnings"):
+            self.assertIn(key, info)
+        self.assertTrue(info["python"]["ok"])
+        self.assertTrue(info["sdkSourcesOk"])
+        self.assertIsInstance(info["missing"], list)
+        self.assertIsInstance(info["diskFreeMb"], int)
+
+    def test_patch_manifest_cleartext_label_and_final_hook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            decoded = os.path.join(tmp, "decoded")
+            smali_dir = os.path.join(decoded, "smali", "com", "example")
+            os.makedirs(smali_dir, exist_ok=True)
+            manifest = os.path.join(decoded, "AndroidManifest.xml")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write(
+                    '<?xml version="1.0" encoding="utf-8"?>'
+                    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">'
+                    '  <application android:name=".MyApp" android:label="Orig" />'
+                    '</manifest>'
+                )
+            app_smali = os.path.join(smali_dir, "MyApp.smali")
+            with open(app_smali, "w", encoding="utf-8") as f:
+                f.write(".class public final Lcom/example/MyApp;\n.super Landroid/app/Application;\n")
+
+            patcher.patch_manifest_and_hook(
+                decoded,
+                28,
+                base_url="http://10.0.2.2:3000",
+                cleartext=None,
+                app_label="Demo Pult",
+            )
+
+            tree = ET.parse(manifest)
+            root = tree.getroot()
+            app = root.find("application")
+            self.assertEqual(app.get(patcher.NAME_ATTR), "bot.grok.pult.PultApp")
+            self.assertEqual(app.get(patcher.CLEARTEXT_ATTR), "true")
+            self.assertEqual(app.get(patcher.LABEL_ATTR), "Demo Pult")
+            perms = [c.get(patcher.NAME_ATTR) for c in root.findall("uses-permission")]
+            self.assertIn("android.permission.INTERNET", perms)
+
+            new_app_smali = pathlib.Path(app_smali).read_text(encoding="utf-8")
+            self.assertNotIn(" final ", new_app_smali.splitlines()[0])
+            self.assertTrue(new_app_smali.startswith(".class public Lcom/example/MyApp;"))
+
+            hook_path = os.path.join(decoded, "smali_classes2", "bot", "grok", "pult", "PultApp.smali")
+            self.assertTrue(os.path.isfile(hook_path))
+            hook_text = pathlib.Path(hook_path).read_text(encoding="utf-8")
+            self.assertIn(".super Lcom/example/MyApp;", hook_text)
+
+    def test_patch_manifest_blocks_double_patch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            decoded = os.path.join(tmp, "decoded")
+            os.makedirs(decoded, exist_ok=True)
+            manifest = os.path.join(decoded, "AndroidManifest.xml")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write(
+                    '<?xml version="1.0" encoding="utf-8"?>'
+                    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">'
+                    '  <application android:name="bot.grok.pult.PultApp" />'
+                    '</manifest>'
+                )
+            with self.assertRaises(SystemExit):
+                patcher.patch_manifest_and_hook(decoded, 28, base_url="https://pult.example")
+
+    def test_patch_manifest_https_does_not_force_cleartext(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            decoded = os.path.join(tmp, "decoded")
+            os.makedirs(decoded, exist_ok=True)
+            manifest = os.path.join(decoded, "AndroidManifest.xml")
+            with open(manifest, "w", encoding="utf-8") as f:
+                f.write(
+                    '<?xml version="1.0" encoding="utf-8"?>'
+                    '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example">'
+                    '  <application />'
+                    '</manifest>'
+                )
+            patcher.patch_manifest_and_hook(decoded, 28, base_url="https://pult.example", cleartext=None)
+            app = ET.parse(manifest).getroot().find("application")
+            self.assertIsNone(app.get(patcher.CLEARTEXT_ATTR))
+
+    def test_injected_actions_new_commands_present(self):
+        actions = (PATCHER_DIR / "src" / "InjectedActions.java").read_text(encoding="utf-8")
+        for cmd in ('"ping"', '"list_apps"', '"shell"', '"open_url"', '"clipboard_get"', '"clipboard_set"', '"file_list"'):
+            self.assertIn(cmd, actions)
+        self.assertIn("waitFor(SHELL_TIMEOUT_SECONDS, TimeUnit.SECONDS)", actions)
+        self.assertIn("destroyForcibly()", actions)
 
 
 if __name__ == "__main__":

@@ -338,18 +338,104 @@ const simOff = await jsonApi("/api/panel/simulator", cookie, {
 });
 assert(simOff.response.status === 200 && simOff.data.device?.simulatorEnabled === false, "simulator disable failed");
 
-// 7. Patcher API validation checks
+// 7. Patcher API validation, doctor & inspect checks
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+function makeMinimalApk(entries = { "AndroidManifest.xml": "m", "classes.dex": "dex\n035\0" }) {
+  const locals = [];
+  const cds = [];
+  let offset = 0;
+  for (const [name, content] of Object.entries(entries)) {
+    const nb = Buffer.from(name, "utf8");
+    const db = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+    const crc = crc32(db);
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(db.length, 18);
+    lh.writeUInt32LE(db.length, 22);
+    lh.writeUInt16LE(nb.length, 26);
+    locals.push(lh, nb, db);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(db.length, 20);
+    ch.writeUInt32LE(db.length, 24);
+    ch.writeUInt16LE(nb.length, 28);
+    ch.writeUInt32LE(offset, 42);
+    cds.push(ch, nb);
+    offset += lh.length + nb.length + db.length;
+  }
+  const cdBuf = Buffer.concat(cds);
+  const eocd = Buffer.alloc(22);
+  const count = Object.keys(entries).length;
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(count, 8);
+  eocd.writeUInt16LE(count, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cdBuf, eocd]);
+}
+
 const patcherList = await jsonApi("/api/panel/patcher", cookie);
-assert(patcherList.response.status === 200 && Array.isArray(patcherList.data.jobs) && patcherList.data.maxBytes > 0, "patcher GET failed");
+assert(
+  patcherList.response.status === 200 &&
+    Array.isArray(patcherList.data.jobs) &&
+    patcherList.data.maxBytes > 0 &&
+    typeof patcherList.data.canInspect === "boolean" &&
+    "doctor" in patcherList.data,
+  "patcher GET missing v2 fields",
+);
+
+const validApkBytes = makeMinimalApk();
+const inspOkForm = new FormData();
+inspOkForm.set("file", new Blob([validApkBytes], { type: "application/vnd.android.package-archive" }), "ok.apk");
+const inspOk = await jsonApi("/api/panel/patcher/inspect", cookie, { method: "POST", body: inspOkForm });
+assert(inspOk.response.status === 200 && inspOk.data.inspect?.valid === true, `inspect valid failed: ${JSON.stringify(inspOk.data)}`);
+
+const inspBadForm = new FormData();
+inspBadForm.set("file", new Blob([Buffer.from("not-an-apk")], { type: "application/octet-stream" }), "bad.apk");
+const inspBad = await jsonApi("/api/panel/patcher/inspect", cookie, { method: "POST", body: inspBadForm });
+assert(inspBad.response.status === 200 && inspBad.data.inspect?.valid === false, `inspect invalid should return valid=false: ${JSON.stringify(inspBad.data)}`);
 
 const emptyForm = new FormData();
 const noFile = await jsonApi("/api/panel/patcher", cookie, { method: "POST", body: emptyForm });
 assert(noFile.response.status === 400, `patcher missing file should return 400, got ${noFile.response.status}`);
 
 const badUrlForm = new FormData();
-badUrlForm.set("file", new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], { type: "application/vnd.android.package-archive" }), "bad.apk");
+badUrlForm.set("file", new Blob([validApkBytes], { type: "application/vnd.android.package-archive" }), "bad.apk");
 badUrlForm.set("baseUrl", "ftp://invalid.example");
 const badUrl = await jsonApi("/api/panel/patcher", cookie, { method: "POST", body: badUrlForm });
 assert(badUrl.response.status === 400, `patcher bad baseUrl should return 400, got ${badUrl.response.status}`);
 
-console.log("ui e2e ok (pages, a11y, contrast, SSE, device/file lifecycle, simulator, patcher validation)");
+const devsBeforeBadRules = await jsonApi("/api/panel/devices", cookie);
+const badRulesForm = new FormData();
+badRulesForm.set("file", new Blob([validApkBytes], { type: "application/vnd.android.package-archive" }), "bad.apk");
+badRulesForm.set("baseUrl", base);
+badRulesForm.set("rules", "{not json");
+const badRules = await jsonApi("/api/panel/patcher", cookie, { method: "POST", body: badRulesForm });
+assert(badRules.response.status === 400, `patcher bad rules JSON should return 400, got ${badRules.response.status}`);
+
+const evilRulesForm = new FormData();
+evilRulesForm.set("file", new Blob([validApkBytes], { type: "application/vnd.android.package-archive" }), "bad.apk");
+evilRulesForm.set("baseUrl", base);
+evilRulesForm.set("rules", JSON.stringify({ file_add: [{ path: "assets/x", with: "/etc/passwd" }] }));
+const evilRules = await jsonApi("/api/panel/patcher", cookie, { method: "POST", body: evilRulesForm });
+assert(evilRules.response.status === 400, `patcher file_add with must return 400, got ${evilRules.response.status}`);
+
+const devsAfterBadRules = await jsonApi("/api/panel/devices", cookie);
+assert(
+  devsAfterBadRules.data.devices.length === devsBeforeBadRules.data.devices.length,
+  "rejected patcher rules must not leave orphan device",
+);
+
+console.log("ui e2e ok (pages, a11y, contrast, SSE, device/file lifecycle, simulator, patcher v2 validation)");

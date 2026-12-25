@@ -3,17 +3,20 @@
 Универсальный APK-патчер для Пульт SDK.
 
 Что делает `inject`:
-  1. apktool d          — распаковка APK в smali + ресурсы
-  2. правила (optional) — замены строк/файлов из JSON (-r rules.json)
-  3. SDK -> smali       — javac + d8 + baksmali классов PultClient/Injected/Config
-  4. хук старта         — PultApp extends Application (или родного Application
-                          класса приложения), android:name в манифесте -> PultApp
-  5. манифест           — INTERNET-разрешение, если его нет
-  6. apktool b          — пересборка
+  1. inspect            — быстрая проверка структуры APK/ZIP и SHA-256
+  2. apktool d          — распаковка APK в smali + ресурсы
+  3. правила (optional) — замены строк/файлов из JSON (-r rules.json)
+  4. SDK -> smali       — javac + d8 + baksmali классов PultClient/Injected/Config
+  5. хук старта         — PultApp extends Application (или родного Application
+                          класса приложения; снимает final при необходимости),
+                          android:name -> PultApp, INTERNET, usesCleartextTraffic (для http://)
+  6. apktool b          — пересборка (с авто-фиксом потерянных <attr>)
   7. zipalign + подпись — uber-apk-signer
   8. самопроверка       — повторный decode результата, проверка хука и классов
 
 Пример:
+  python3 patcher.py doctor --json
+  python3 patcher.py inspect app.apk --json
   python3 patcher.py inject app.apk --base-url https://pult.example --token XXX -o app-patched.apk
 
 Предназначен для приложений и устройств под вашим управлением
@@ -27,10 +30,12 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLS = os.environ.get("APK_TOOLS") or os.path.join(HERE, "tools")
@@ -76,8 +81,12 @@ SDK_EXTRA_SRC = os.environ.get("PULT_PATCHER_SRC") or os.path.join(HERE, "src")
 JAVA_OPTS = os.environ.get("JAVA_OPTS", "-Xmx2200m")
 PULT_PKG_DIR = os.path.join("bot", "grok", "pult")
 PULT_CLASS = "bot.grok.pult.PultApp"
+PULT_MARKER_BYTES = b"Lbot/grok/pult/PultApp;"
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 NAME_ATTR = "{%s}name" % ANDROID_NS
+LABEL_ATTR = "{%s}label" % ANDROID_NS
+CLEARTEXT_ATTR = "{%s}usesCleartextTraffic" % ANDROID_NS
+NET_SEC_ATTR = "{%s}networkSecurityConfig" % ANDROID_NS
 
 RULE_SECTIONS = {"smali_replace", "text_replace", "file_replace", "file_delete", "file_add"}
 
@@ -93,6 +102,14 @@ TOOL_SHA256 = {
     "r8.jar": "4733945987ee0a840fafc34080b135259e01678412e07212b23f706334290294",
     "uber-apk-signer.jar": "e1299fd6fcf4da527dd53735b56127e8ea922a321128123b9c32d619bba1d835",
 }
+
+
+def emit_stage(stage, percent, message=""):
+    """Печатает машинно-читаемый маркер этапа для веб-панели и опциональное сообщение."""
+    pct = max(0, min(100, int(percent)))
+    print(f"::stage::{stage} {pct}", flush=True)
+    if message:
+        print(f"* {message}", flush=True)
 
 
 def _sha256_file(path):
@@ -112,6 +129,247 @@ def _verify_tool(name, path):
     return _sha256_file(path).lower() == expected.lower()
 
 
+def _probe_cmd_version(bin_path, args):
+    if not bin_path or not os.path.isfile(bin_path):
+        return {"ok": False, "path": bin_path or "", "version": ""}
+    try:
+        proc = subprocess.run(
+            [bin_path, *args],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        first = ""
+        for line in out.splitlines():
+            clean = line.strip()
+            if clean:
+                first = clean
+                break
+        return {"ok": proc.returncode == 0 or bool(first), "path": bin_path, "version": first}
+    except Exception:
+        return {"ok": False, "path": bin_path, "version": ""}
+
+
+def _sdk_sources_ok():
+    sdk_java = [os.path.join(SDK_JAVA_DIR, n) for n in ("PultClient.java", "PultActions.java")]
+    extra = [os.path.join(SDK_EXTRA_SRC, n) for n in ("Injected.java", "InjectedActions.java", "Config.template")]
+    return all(os.path.isfile(p) for p in (*sdk_java, *extra))
+
+
+def doctor_info():
+    """Проверяет окружение сборки без скачивания JAR-файлов."""
+    java_path = _find_jdk_tool("JAVA_BIN", "java")
+    javac_path = _find_jdk_tool("JAVAC_BIN", "javac")
+    keytool_path = _find_jdk_tool("KEYTOOL_BIN", "keytool")
+
+    java_info = _probe_cmd_version(java_path, ["-version"])
+    javac_info = _probe_cmd_version(javac_path, ["-version"])
+    keytool_ok = bool(keytool_path and os.path.isfile(keytool_path))
+    keytool_info = {
+        "ok": keytool_ok,
+        "path": keytool_path or "",
+        "version": "found" if keytool_ok else "",
+    }
+
+    tools = {}
+    tools_ready = True
+    for name, path in (("apktool.jar", APKTOOL), ("r8.jar", R8), ("uber-apk-signer.jar", SIGNER)):
+        exists = os.path.isfile(path)
+        sha_ok = _verify_tool(name, path) if exists else False
+        tools[name] = {"exists": exists, "sha256Ok": sha_ok, "path": path}
+        if not (exists and sha_ok):
+            tools_ready = False
+
+    sdk_ok = _sdk_sources_ok()
+
+    disk_target = TOOLS if os.path.exists(TOOLS) else os.path.dirname(TOOLS)
+    while disk_target and not os.path.exists(disk_target):
+        parent = os.path.dirname(disk_target)
+        if parent == disk_target:
+            break
+        disk_target = parent
+    try:
+        disk_free_mb = shutil.disk_usage(disk_target or HERE).free // (1024 * 1024)
+    except Exception:
+        disk_free_mb = 0
+
+    missing = []
+    if not java_info["ok"]:
+        missing.append("java")
+    if not javac_info["ok"]:
+        missing.append("javac")
+    if not keytool_info["ok"]:
+        missing.append("keytool")
+    if not sdk_ok:
+        missing.append("sdk_sources")
+
+    warnings = []
+    if not tools_ready:
+        warnings.append("Инструменты apktool/r8/uber-apk-signer ещё не скачаны (загрузятся автоматически или командой `patcher.py tools`).")
+    if 0 < disk_free_mb < 500:
+        warnings.append(f"Мало свободного места на диске ({disk_free_mb} МБ) — для сборки APK рекомендуется минимум 500 МБ.")
+
+    return {
+        "ok": len(missing) == 0,
+        "python": {"ok": True, "path": sys.executable, "version": sys.version.split()[0]},
+        "java": java_info,
+        "javac": javac_info,
+        "keytool": keytool_info,
+        "toolsDir": TOOLS,
+        "tools": tools,
+        "toolsReady": tools_ready,
+        "keystore": {"exists": os.path.isfile(KEYSTORE), "path": KEYSTORE},
+        "sdkSourcesOk": sdk_ok,
+        "diskFreeMb": disk_free_mb,
+        "missing": missing,
+        "warnings": warnings,
+    }
+
+
+def _detect_apk_sig_block_v2(apk_path):
+    """O(1)-проверка наличия APK Signing Block (v2/v3) перед Central Directory."""
+    try:
+        size = os.path.getsize(apk_path)
+        tail_size = min(size, 65557)
+        with open(apk_path, "rb") as f:
+            f.seek(size - tail_size)
+            tail = f.read(tail_size)
+            eocd_pos = tail.rfind(b"PK\x05\x06")
+            if eocd_pos < 0 or eocd_pos + 20 > len(tail):
+                return False
+            cd_offset = struct.unpack_from("<I", tail, eocd_pos + 16)[0]
+            if cd_offset < 24 or cd_offset > size:
+                return False
+            f.seek(cd_offset - 16)
+            magic = f.read(16)
+            return magic == b"APK Sig Block 42"
+    except Exception:
+        return False
+
+
+def _zip_entry_contains(zf, name, needle, max_bytes=32 * 1024 * 1024):
+    """Потоковый поиск подстроки в записи ZIP с перекрытием на границе чанков."""
+    overlap = len(needle) - 1
+    prev = b""
+    total = 0
+    with zf.open(name, "r") as stream:
+        while total < max_bytes:
+            chunk = stream.read(262144)
+            if not chunk:
+                break
+            total += len(chunk)
+            buf = prev + chunk
+            if needle in buf:
+                return True
+            prev = buf[-overlap:] if overlap > 0 else b""
+    return False
+
+
+def inspect_apk(apk_path):
+    """Быстрая проверка APK на чистом Python (без JDK и apktool)."""
+    info = {
+        "valid": False,
+        "error": "",
+        "fileName": os.path.basename(apk_path),
+        "sizeBytes": 0,
+        "sha256": "",
+        "hasManifest": False,
+        "hasResources": False,
+        "dexCount": 0,
+        "abis": [],
+        "isSplitOrBundle": False,
+        "signatureSchemes": [],
+        "alreadyPatched": False,
+        "warnings": [],
+    }
+    if not os.path.isfile(apk_path):
+        info["error"] = "Файл не найден"
+        return info
+
+    info["sizeBytes"] = os.path.getsize(apk_path)
+    info["sha256"] = _sha256_file(apk_path)
+
+    if not zipfile.is_zipfile(apk_path):
+        info["error"] = "Файл не является корректным ZIP/APK-архивом"
+        return info
+
+    dex_re = re.compile(r"^classes(\d*)\.dex$")
+    abi_re = re.compile(r"^lib/([^/]+)/[^/]+\.so$")
+    v1_sig_re = re.compile(r"^META-INF/[^/]+\.(RSA|DSA|EC)$", re.IGNORECASE)
+
+    abis = set()
+    dex_names = []
+    has_v1 = False
+
+    try:
+        with zipfile.ZipFile(apk_path, "r") as zf:
+            names = zf.namelist()
+            name_set = set(names)
+            info["hasManifest"] = "AndroidManifest.xml" in name_set
+            info["hasResources"] = "resources.arsc" in name_set
+
+            for name in names:
+                if dex_re.match(name):
+                    dex_names.append(name)
+                m_abi = abi_re.match(name)
+                if m_abi:
+                    abis.add(m_abi.group(1))
+                if v1_sig_re.match(name):
+                    has_v1 = True
+                lower = name.lower()
+                if (
+                    name == "base/manifest/AndroidManifest.xml"
+                    or name == "BundleConfig.pb"
+                    or lower.endswith(".apk")
+                ):
+                    info["isSplitOrBundle"] = True
+
+            info["dexCount"] = len(dex_names)
+            info["abis"] = sorted(abis)
+
+            for dex_name in dex_names:
+                try:
+                    if _zip_entry_contains(zf, dex_name, PULT_MARKER_BYTES):
+                        info["alreadyPatched"] = True
+                        break
+                except Exception:
+                    continue
+    except zipfile.BadZipFile:
+        info["error"] = "Повреждённый ZIP/APK-архив"
+        return info
+    except Exception as exc:
+        info["error"] = f"Не удалось прочитать APK: {exc}"
+        return info
+
+    schemes = []
+    if has_v1:
+        schemes.append("v1")
+    if _detect_apk_sig_block_v2(apk_path):
+        schemes.append("v2/v3")
+    info["signatureSchemes"] = schemes
+
+    if not info["hasManifest"]:
+        if info["isSplitOrBundle"]:
+            info["error"] = "Обнаружен AAB/XAPK/сплит-архив без корневого AndroidManifest.xml — сначала извлеките base.apk"
+        else:
+            info["error"] = "В архиве отсутствует AndroidManifest.xml — это не APK"
+        return info
+
+    info["valid"] = True
+    warnings = []
+    if info["isSplitOrBundle"]:
+        warnings.append("Похоже на XAPK/AAB или набор сплитов — рекомендуется патчить отдельный base.apk.")
+    if info["alreadyPatched"]:
+        warnings.append("APK уже содержит Пульт SDK (bot.grok.pult.PultApp). Возьмите исходный непатченный APK.")
+    if info["dexCount"] == 0:
+        warnings.append("В APK не найдены файлы classes*.dex.")
+    if not info["hasResources"]:
+        warnings.append("В APK отсутствует resources.arsc (редкий формат или неполный архив).")
+    info["warnings"] = warnings
+    return info
+
+
 def check_tools(auto_download=True):
     _require_jdk_tool(JAVA, "JAVA_BIN", "java")
     _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
@@ -126,7 +384,7 @@ def check_tools(auto_download=True):
         return
     if not auto_download:
         raise SystemExit(f"проблема с инструментами в {TOOLS}: {bad} — запустите `patcher.py tools`")
-    print(f"* обновляю инструменты в {TOOLS}: {bad}")
+    print(f"* обновляю инструменты в {TOOLS}: {bad}", flush=True)
     cmd_tools()
 
 
@@ -136,11 +394,11 @@ def cmd_tools(_args=None):
     for name, url in TOOL_URLS.items():
         dest = os.path.join(TOOLS, name)
         if os.path.isfile(dest) and _verify_tool(name, dest):
-            print(f"  уже есть {name} (sha256 ok)")
+            print(f"  уже есть {name} (sha256 ok)", flush=True)
             continue
         if os.path.isfile(dest):
-            print(f"  перекачиваю {name} (sha256 не совпал)")
-        print(f"  качаю {name} <- {url}")
+            print(f"  перекачиваю {name} (sha256 не совпал)", flush=True)
+        print(f"  качаю {name} <- {url}", flush=True)
         tmp_dest = dest + ".tmp"
         try:
             urllib.request.urlretrieve(url, tmp_dest)
@@ -151,16 +409,16 @@ def cmd_tools(_args=None):
                     f"SHA-256 mismatch for {name}: expected {expected}, got {actual}"
                 )
             os.replace(tmp_dest, dest)
-            print(f"  проверен {name} (sha256 ok)")
+            print(f"  проверен {name} (sha256 ok)", flush=True)
         except Exception:
             if os.path.exists(tmp_dest):
                 os.remove(tmp_dest)
             raise
-    print("инструменты готовы")
+    print("инструменты готовы", flush=True)
 
 
 def sh(cmd, **kw):
-    print("  $", " ".join(cmd[:5]), "..." if len(cmd) > 5 else "", file=sys.stderr)
+    print("  $", " ".join(cmd[:5]), "..." if len(cmd) > 5 else "", file=sys.stderr, flush=True)
     return subprocess.run(cmd, check=True, **kw)
 
 
@@ -228,7 +486,7 @@ def apply_text_rules(decoded, rules, section, subdir, default_pattern):
             ok = total >= wanted if str(expect).startswith(">=") else total == wanted
             if not ok:
                 raise RuntimeError(f"правило {section}:{find[:60]!r}: ожидалось {expect}, сделано {total}")
-        print(f"  [{section}] {find[:50]!r} -> {repl[:30]!r}: {total} замен в {files_hit} файлах")
+        print(f"  [{section}] {find[:50]!r} -> {repl[:30]!r}: {total} замен в {files_hit} файлах", flush=True)
 
 
 def apply_file_rules(decoded, rules):
@@ -237,14 +495,14 @@ def apply_file_rules(decoded, rules):
         if not os.path.isfile(target):
             raise FileNotFoundError(f"file_replace: нет {r['path']}")
         shutil.copyfile(r["with"], target)
-        print(f"  [file_replace] {r['path']}")
+        print(f"  [file_replace] {r['path']}", flush=True)
     for p in rules.get("file_delete", []):
         target = _safe_subpath(decoded, p)
         if os.path.isfile(target):
             os.remove(target)
-            print(f"  [file_delete] {p}")
+            print(f"  [file_delete] {p}", flush=True)
         else:
-            print(f"  [file_delete] {p} — не найден (пропуск)")
+            print(f"  [file_delete] {p} — не найден (пропуск)", flush=True)
     for r in rules.get("file_add", []):
         target = _safe_subpath(decoded, r["path"])
         os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -253,11 +511,11 @@ def apply_file_rules(decoded, rules):
         else:
             with open(target, "w", encoding="utf-8") as f:
                 f.write(r.get("content", ""))
-        print(f"  [file_add] {r['path']}")
+        print(f"  [file_add] {r['path']}", flush=True)
 
 
 def apply_rules(decoded, rules):
-    print("* применяю правила")
+    print("* применяю правила", flush=True)
     apply_text_rules(decoded, rules, "smali_replace", "smali", "**/*.smali")
     apply_text_rules(decoded, rules, "text_replace", "", "**/*")
     apply_file_rules(decoded, rules)
@@ -283,19 +541,16 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=Fals
     smali = os.path.join(workdir, "sdk-smali")
     os.makedirs(os.path.join(src, PULT_PKG_DIR), exist_ok=True)
 
-    # исходники: PultClient/PultActions из sdk/android + Injected/InjectedActions/Config из src/
     sdk_java = [os.path.join(SDK_JAVA_DIR, n) for n in ("PultClient.java", "PultActions.java")]
     for p in sdk_java:
         if not os.path.isfile(p):
             raise FileNotFoundError(f"нет {p} (задайте PULT_SDK_JAVA)")
-    extra = [os.path.join(SDK_EXTRA_SRC, n) for n in
-             ("Injected.java", "InjectedActions.java")]
+    extra = [os.path.join(SDK_EXTRA_SRC, n) for n in ("Injected.java", "InjectedActions.java")]
     for p in extra:
         if not os.path.isfile(p):
             raise FileNotFoundError(f"нет {p} (задайте PULT_PATCHER_SRC)")
     for p in (*sdk_java, *extra):
         shutil.copyfile(p, os.path.join(src, PULT_PKG_DIR, os.path.basename(p)))
-    # Config.java из шаблона
     with open(os.path.join(SDK_EXTRA_SRC, "Config.template"), encoding="utf-8") as f:
         tpl = f.read()
     cfg = (tpl.replace("%%BASE_URL%%", base_url.replace("\\", "\\\\").replace('"', '\\"'))
@@ -306,10 +561,10 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=Fals
         f.write(cfg)
 
     java_files = globmod.glob(os.path.join(src, PULT_PKG_DIR, "*.java"))
-    print(f"* компилирую SDK (javac, {len(java_files)} файлов, target 8, allow_shell={allow_shell})")
+    print(f"* компилирую SDK (javac, {len(java_files)} файлов, target 8, allow_shell={allow_shell})", flush=True)
     sh([javac, "--release", "8", "-encoding", "UTF-8", "-d", classes, *java_files])
 
-    print(f"* dex (d8, min-api {min_api})")
+    print(f"* dex (d8, min-api {min_api})", flush=True)
     class_files = globmod.glob(os.path.join(classes, "**", "*.class"), recursive=True)
     os.makedirs(dexdir, exist_ok=True)
     sh([java, JAVA_OPTS, "-cp", R8, "com.android.tools.r8.D8",
@@ -318,18 +573,19 @@ def build_sdk_smali(workdir, base_url, token, enabled, min_api, allow_shell=Fals
     if not os.path.isfile(dex):
         raise RuntimeError("d8 не создал classes.dex")
 
-    print("* dex -> smali (baksmali, драйвер к apktool.jar)")
+    print(f"* dex -> smali (baksmali, api {min_api})", flush=True)
     driver_cls = ensure_baksmali_driver()
     sh([java, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
-        "BaksmaliDriver", dex, smali])
+        "BaksmaliDriver", dex, smali, str(min_api)])
     return smali
 
 
 def ensure_baksmali_driver():
-    """Компилирует (один раз) Java-драйвер к baksmali, встроенному в apktool.jar."""
+    """Компилирует (или перекомпилирует при изменении исходника) Java-драйвер к baksmali."""
     drv_src = os.path.join(HERE, "drv", "BaksmaliDriver.java")
     drv_out = os.path.join(HERE, "drv-classes")
-    if os.path.isfile(os.path.join(drv_out, "BaksmaliDriver.class")):
+    drv_cls = os.path.join(drv_out, "BaksmaliDriver.class")
+    if os.path.isfile(drv_cls) and os.path.getmtime(drv_src) <= os.path.getmtime(drv_cls):
         return drv_out
     os.makedirs(drv_out, exist_ok=True)
     javac = _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
@@ -369,18 +625,55 @@ def choose_smali_dir(decoded, min_sdk):
             if m:
                 idx = max(idx, int(m.group(1)) + 1)
         return f"smali_classes{idx}"
-    # legacy multidex: класс из манифеста обязан быть в classes.dex
     return "smali"
 
 
-def patch_manifest_and_hook(decoded, min_sdk):
+def _strip_final_from_class(decoded, full_class_name):
+    """Убирает модификатор final у родного Application-класса, чтобы PultApp мог от него наследоваться."""
+    rel = full_class_name.replace(".", os.sep) + ".smali"
+    for entry in sorted(os.listdir(decoded)):
+        if not (entry == "smali" or entry.startswith("smali_classes")):
+            continue
+        path = os.path.join(decoded, entry, rel)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+        changed = False
+        for i, line in enumerate(lines):
+            if line.startswith(".class "):
+                updated, n = re.subn(r"^(\.class\b[^\n]*?)\bfinal\s+", r"\1", line)
+                if n:
+                    lines[i] = updated
+                    changed = True
+                break
+        if changed:
+            with open(path, "w", encoding="utf-8") as f:
+                f.writelines(lines)
+            print(f"  [hook] снят модификатор final с {full_class_name}", flush=True)
+            return True
+    return False
+
+
+def patch_manifest_and_hook(decoded, min_sdk, base_url="", cleartext=None, app_label=None):
     manifest = os.path.join(decoded, "AndroidManifest.xml")
     tree = ET.parse(manifest)
     root = tree.getroot()
-    pkg = root.get("package")
+    pkg = root.get("package") or ""
     app = root.find("application")
     if app is None or root.tag != "manifest":
         raise SystemExit("неожиданная структура AndroidManifest.xml")
+
+    # Защита от двойного патчинга
+    orig_name = app.get(NAME_ATTR)
+    if orig_name:
+        resolved_orig = resolve_class(pkg, orig_name)
+        if resolved_orig == PULT_CLASS:
+            raise SystemExit(
+                "APK уже содержит Пульт SDK (bot.grok.pult.PultApp) — возьмите исходный непатченный APK"
+            )
+    else:
+        resolved_orig = None
 
     # INTERNET, если нет
     if not any(c.tag == "uses-permission" and c.get(NAME_ATTR) == "android.permission.INTERNET"
@@ -388,16 +681,35 @@ def patch_manifest_and_hook(decoded, min_sdk):
         perm = ET.Element("uses-permission")
         perm.set(NAME_ATTR, "android.permission.INTERNET")
         root.insert(list(root).index(app), perm)
-        print("  [manifest] добавлено INTERNET")
+        print("  [manifest] добавлено INTERNET", flush=True)
+
+    # usesCleartextTraffic для локальных/тестовых http:// URL на Android 9+
+    enable_cleartext = (cleartext is True) or (
+        cleartext is None and str(base_url).strip().lower().startswith("http://")
+    )
+    if enable_cleartext and app.get(CLEARTEXT_ATTR) != "true":
+        app.set(CLEARTEXT_ATTR, "true")
+        print('  [manifest] включён usesCleartextTraffic="true"', flush=True)
+        if app.get(NET_SEC_ATTR):
+            print(
+                f"  [warn] приложение задаёт свой networkSecurityConfig ({app.get(NET_SEC_ATTR)}) — он может переопределять HTTP",
+                flush=True,
+            )
+
+    # Опциональное имя приложения на экране телефона
+    if app_label and str(app_label).strip():
+        clean_label = str(app_label).strip()[:60]
+        app.set(LABEL_ATTR, clean_label)
+        print(f"  [manifest] android:label -> {clean_label}", flush=True)
 
     # super-класс PultApp: родной Application приложения или базовый
-    orig_name = app.get(NAME_ATTR)
-    if orig_name:
-        super_cls = resolve_class(pkg, orig_name)
-        print(f"  [manifest] application: {orig_name} -> PultApp (extends {super_cls})")
+    if resolved_orig:
+        super_cls = resolved_orig
+        _strip_final_from_class(decoded, super_cls)
+        print(f"  [manifest] application: {orig_name} -> PultApp (extends {super_cls})", flush=True)
     else:
         super_cls = "android.app.Application"
-        print("  [manifest] application: -> PultApp (extends android.app.Application)")
+        print("  [manifest] application: -> PultApp (extends android.app.Application)", flush=True)
     app.set(NAME_ATTR, PULT_CLASS)
 
     tree.write(manifest, encoding="utf-8", xml_declaration=True)
@@ -409,7 +721,7 @@ def patch_manifest_and_hook(decoded, min_sdk):
     os.makedirs(target_dir, exist_ok=True)
     with open(os.path.join(target_dir, "PultApp.smali"), "w", encoding="utf-8") as f:
         f.write(PULTAPP_SMALI.format(super_s=super_s))
-    print(f"  [hook] PultApp.smali -> {smali_dir} (super: {super_s})")
+    print(f"  [hook] PultApp.smali -> {smali_dir} (super: {super_s})", flush=True)
     return smali_dir
 
 
@@ -436,7 +748,7 @@ PULTAPP_SMALI = """.class public Lbot/grok/pult/PultApp;
 def ensure_keystore():
     if os.path.exists(KEYSTORE):
         return
-    print(f"* создаю debug-keystore {KEYSTORE}")
+    print(f"* создаю debug-keystore {KEYSTORE}", flush=True)
     keytool = _require_jdk_tool(KEYTOOL, "KEYTOOL_BIN", "keytool")
     sh([keytool, "-keystore", KEYSTORE, "-genkeypair", "-storepass", "android",
         "-keypass", "android", "-alias", "androiddebugkey",
@@ -449,7 +761,7 @@ def sign(unsigned_dir, out_apk):
     if not os.path.isfile(unsigned):
         raise RuntimeError(f"нет {unsigned}")
     ensure_keystore()
-    print("* zipalign + подпись (uber-apk-signer)")
+    print("* zipalign + подпись (uber-apk-signer)", flush=True)
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
     sh([java, JAVA_OPTS, "-jar", SIGNER, "-a", unsigned,
         "--ks", KEYSTORE, "--ksAlias", "androiddebugkey",
@@ -464,7 +776,7 @@ def sign(unsigned_dir, out_apk):
 # ------------------------------------------------------------------ самопроверка
 
 def verify_output(out_apk, workdir, base_url, token):
-    print("* самопроверка результата")
+    print("* самопроверка результата", flush=True)
     check = os.path.join(workdir, "verify-decoded")
     apktool("d", "-f", "-o", check, out_apk)
     with open(os.path.join(check, "AndroidManifest.xml"), encoding="utf-8") as f:
@@ -484,7 +796,7 @@ def verify_output(out_apk, workdir, base_url, token):
             body += f.read()
     assert base_url.rstrip("/") in body, "URL панели не найден в smali результата"
     assert token in body, "токен не найден в smali результата"
-    print(f"  OK: манифест с PultApp + INTERNET, {len(names)} smali-классов SDK, url/токен на месте, подпись валидна")
+    print(f"  OK: манифест с PultApp + INTERNET, {len(names)} smali-классов SDK, url/токен на месте, подпись валидна", flush=True)
 
 
 # ------------------------------------------------------------------ сборка с авто-фиксом attrs
@@ -550,7 +862,7 @@ def build_apk(decoded, out_apk, max_fixes=4):
             sys.stderr.write(output[-3000:])
             raise RuntimeError(f"apktool b не смог собрать (attempt {attempt + 1})")
         fixed = [f"{n}={formats[n]}" for n in sorted(set(formats))]
-        print(f"  [autofix] attr: {', '.join(fixed)} — пересобираю")
+        print(f"  [autofix] attr: {', '.join(fixed)} — пересобираю", flush=True)
         attrs_file = os.path.join(decoded, "res", "values", "pult_missing_attrs.xml")
         lines = ['<?xml version="1.0" encoding="utf-8"?>', "<resources>"]
         for name in sorted(formats):
@@ -562,10 +874,49 @@ def build_apk(decoded, out_apk, max_fixes=4):
 
 # ------------------------------------------------------------------ команды
 
+def cmd_doctor(args):
+    info = doctor_info()
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False))
+        return
+    print(f"Python:   {info['python']['version']} ({info['python']['path']})")
+    print(f"Java:     {'OK ' + info['java']['version'] if info['java']['ok'] else 'MISSING'}")
+    print(f"Javac:    {'OK ' + info['javac']['version'] if info['javac']['ok'] else 'MISSING'}")
+    print(f"Keytool:  {'OK' if info['keytool']['ok'] else 'MISSING'}")
+    print(f"SDK src:  {'OK' if info['sdkSourcesOk'] else 'MISSING'}")
+    print(f"Disk:     {info['diskFreeMb']} MB free")
+    print(f"Tools:    {info['toolsDir']}")
+    for name, st in info["tools"].items():
+        state = "OK (sha256)" if (st["exists"] and st["sha256Ok"]) else ("BAD SHA256" if st["exists"] else "missing")
+        print(f"  - {name}: {state}")
+    for w in info["warnings"]:
+        print(f"WARN: {w}")
+    if not info["ok"]:
+        raise SystemExit(f"Не хватает зависимостей: {', '.join(info['missing'])}")
+
+
+def cmd_inspect(args):
+    info = inspect_apk(args.apk)
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False))
+        return
+    if not info["valid"]:
+        print(f"INVALID: {info['error']}")
+        raise SystemExit(1)
+    print(f"Файл:     {info['fileName']} ({info['sizeBytes']} байт)")
+    print(f"SHA-256:  {info['sha256']}")
+    print(f"DEX:      {info['dexCount']}")
+    print(f"ABI:      {', '.join(info['abis']) or 'нет (чистый Java/Kotlin)'}")
+    print(f"Подпись:  {', '.join(info['signatureSchemes']) or 'не обнаружена'}")
+    print(f"Патчен:   {'да (PultApp найден)' if info['alreadyPatched'] else 'нет'}")
+    for w in info["warnings"]:
+        print(f"WARN: {w}")
+
+
 def cmd_decode(args):
     out = args.out or (os.path.splitext(args.apk)[0] + ".decoded")
     apktool("d", "-f", "-o", out, args.apk)
-    print(f"готово: {out}")
+    print(f"готово: {out}", flush=True)
 
 
 def cmd_apply(args):
@@ -573,28 +924,43 @@ def cmd_apply(args):
     tmp = args.workdir or tempfile.mkdtemp(prefix="apkpatch_")
     os.makedirs(tmp, exist_ok=True)
     decoded = os.path.join(tmp, "decoded")
-    print(f"* декодирую {args.apk}")
+    emit_stage("decode", 20, f"декодирую {args.apk}")
     apktool("d", "-f", "-o", decoded, args.apk)
+    emit_stage("rules", 45, "применяю правила")
     apply_rules(decoded, rules)
-    print("* собираю APK")
-    apktool("b", decoded, "-o", os.path.join(tmp, "unsigned.apk"))
+    emit_stage("build", 70, "собираю APK")
+    build_apk(decoded, os.path.join(tmp, "unsigned.apk"))
+    emit_stage("sign", 90, "подписываю APK")
     sign(tmp, args.output)
-    print(f"готово: {args.output}")
+    emit_stage("done", 100, f"готово: {args.output}")
 
 
 def cmd_inject(args):
+    emit_stage("validate", 5, f"проверяю входной APK {args.apk}")
+    insp = inspect_apk(args.apk)
+    if not insp["valid"]:
+        raise SystemExit(f"некорректный APK: {insp['error']}")
+    if insp["alreadyPatched"]:
+        raise SystemExit(
+            "APK уже содержит Пульт SDK (bot.grok.pult.PultApp) — возьмите исходный непатченный APK"
+        )
+    for warn in insp["warnings"]:
+        print(f"  [warn] {warn}", flush=True)
+
     tmp = args.workdir or tempfile.mkdtemp(prefix="apkpatch_")
     os.makedirs(tmp, exist_ok=True)
     decoded = os.path.join(tmp, "decoded")
 
-    print(f"* декодирую {args.apk}")
+    emit_stage("decode", 15, f"декодирую {args.apk}")
     apktool("d", "-f", "-o", decoded, args.apk)
     min_sdk = read_min_sdk(decoded)
-    print(f"  minSdk: {min_sdk}")
+    print(f"  minSdk: {min_sdk}", flush=True)
 
     if args.rules:
+        emit_stage("rules", 30, "применяю дополнительные правила")
         apply_rules(decoded, load_rules(args.rules))
 
+    emit_stage("sdk", 45, "собираю Пульт SDK в smali")
     smali = build_sdk_smali(tmp, args.base_url, args.token, True, min_sdk, allow_shell=args.allow_shell)
     sdk_dir = choose_smali_dir(decoded, min_sdk)
     target = os.path.join(decoded, sdk_dir, PULT_PKG_DIR)
@@ -605,23 +971,47 @@ def cmd_inject(args):
         os.makedirs(os.path.dirname(os.path.join(target, rel)), exist_ok=True)
         shutil.copyfile(path, os.path.join(target, rel))
         count += 1
-    print(f"* {count} smali-файлов SDK -> {sdk_dir}")
+    print(f"* {count} smali-файлов SDK -> {sdk_dir}", flush=True)
 
-    patch_manifest_and_hook(decoded, min_sdk)
+    emit_stage("manifest", 60, "настраиваю AndroidManifest и хук запуска")
+    patch_manifest_and_hook(
+        decoded,
+        min_sdk,
+        base_url=args.base_url,
+        cleartext=args.cleartext,
+        app_label=args.app_label,
+    )
 
-    print("* собираю APK")
+    emit_stage("build", 75, "собираю APK")
     build_apk(decoded, os.path.join(tmp, "unsigned.apk"))
+
+    emit_stage("sign", 88, "выравниваю и подписываю APK")
     sign(tmp, args.output)
-    verify_output(args.output, tmp, args.base_url, args.token)
+
+    if not args.skip_verify:
+        emit_stage("verify", 95, "выполняю самопроверку результата")
+        verify_output(args.output, tmp, args.base_url, args.token)
+    else:
+        print("* самопроверка пропущена (--skip-verify)", flush=True)
+
     if not args.workdir:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"\nготово: {args.output}")
+    emit_stage("done", 100, f"готово: {args.output}")
 
 
 def main():
     ap = argparse.ArgumentParser(
         description="Универсальный APK-патчер: Пульт SDK + правила-замены + пересборка + подпись")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    doc = sub.add_parser("doctor", help="проверить Python/JDK/JAR-инструменты и диск")
+    doc.add_argument("--json", action="store_true", help="вывести результат в JSON")
+    doc.set_defaults(func=cmd_doctor)
+
+    insp = sub.add_parser("inspect", help="быстрая проверка структуры APK (без JDK)")
+    insp.add_argument("apk")
+    insp.add_argument("--json", action="store_true", help="вывести результат в JSON")
+    insp.set_defaults(func=cmd_inspect)
 
     d = sub.add_parser("decode", help="распаковать APK в smali/ресурсы")
     d.add_argument("apk")
@@ -642,6 +1032,12 @@ def main():
     i.add_argument("-o", "--output", required=True)
     i.add_argument("-r", "--rules", help="JSON с дополнительными правилами-заменами")
     i.add_argument("--allow-shell", action="store_true", help="разрешить команду shell (sh -c) в пропатченном APK")
+    i.add_argument("--cleartext", dest="cleartext", action="store_true", default=None,
+                   help="принудительно включить android:usesCleartextTraffic=true")
+    i.add_argument("--no-cleartext", dest="cleartext", action="store_false",
+                   help="не добавлять android:usesCleartextTraffic=true даже для http://")
+    i.add_argument("--app-label", help="переопределить android:label на экране телефона")
+    i.add_argument("--skip-verify", action="store_true", help="пропустить повторный decode самопроверки")
     i.add_argument("--workdir", help="сохранить промежуточный каталог")
     i.set_defaults(func=cmd_inject)
 
@@ -649,7 +1045,7 @@ def main():
     t.set_defaults(func=cmd_tools)
 
     args = ap.parse_args()
-    if args.cmd != "tools":
+    if args.cmd not in ("tools", "inspect", "doctor"):
         check_tools()
     args.func(args)
 

@@ -18,13 +18,15 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   if (!info) return errorJson("Результат уже удалён", 410);
   const bytes = await readFile(outPath);
   const apkName = (job.apkName || "app.apk").replace(/\.apk$/i, "") + "-pult.apk";
-  return new Response(new Uint8Array(bytes), {
-    headers: {
-      "content-type": "application/vnd.android.package-archive",
-      "content-disposition": contentDisposition(apkName, false),
-      "content-length": String(info.size),
-      "cache-control": "private, no-store",
-      "x-content-type-options": "nosniff",
-    },
-  });
+  const headers: Record<string, string> = {
+    "content-type": "application/vnd.android.package-archive",
+    "content-disposition": contentDisposition(apkName, false),
+    "content-length": String(info.size),
+    "cache-control": "private, no-store",
+    "x-content-type-options": "nosniff",
+  };
+  if (job.patchedSha256) {
+    headers["x-apk-sha256"] = job.patchedSha256;
+  }
+  return new Response(new Uint8Array(bytes), { headers });
 }

@@ -1,18 +1,67 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, constants, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sql } from "./db";
+import { emitUserUpdate } from "./events-bus";
 import { iso } from "./validate";
 
 /**
- * Патчер-задачи: приём APK, запуск sdk/patcher/patcher.py в фоне,
- * статус/лог/скачивание результата. Метаданные хранятся в БД с изоляцией по user_id.
+ * Патчер-задачи: приём и проверка APK, диагностика окружения,
+ * запуск sdk/patcher/patcher.py в фоне с прогрессом по этапам, отменой и SHA-256.
+ * Метаданные хранятся в БД с изоляцией по user_id.
  */
 
 export const PATCHER_MAX_BYTES = 250 * 1024 * 1024;
+export const PATCHER_MAX_RULES_BYTES = 100 * 1024;
 
 export type PatcherJobStatus = "queued" | "running" | "done" | "failed";
+export type PatcherCleartextMode = "auto" | "on" | "off";
+
+export type PatcherJobOptions = {
+  appLabel?: string;
+  cleartext?: PatcherCleartextMode;
+  hasRules?: boolean;
+};
+
+export type PatcherDoctorTool = {
+  ok: boolean;
+  path: string;
+  version: string;
+};
+
+export type PatcherDoctor = {
+  ok: boolean;
+  python: PatcherDoctorTool;
+  java: PatcherDoctorTool;
+  javac: PatcherDoctorTool;
+  keytool: PatcherDoctorTool;
+  toolsDir: string;
+  tools: Record<string, { exists: boolean; sha256Ok: boolean; path: string }>;
+  toolsReady: boolean;
+  keystore: { exists: boolean; path: string };
+  sdkSourcesOk: boolean;
+  diskFreeMb: number;
+  missing: string[];
+  warnings: string[];
+};
+
+export type ApkInspectResult = {
+  valid: boolean;
+  error: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  hasManifest: boolean;
+  hasResources: boolean;
+  dexCount: number;
+  abis: string[];
+  isSplitOrBundle: boolean;
+  signatureSchemes: string[];
+  alreadyPatched: boolean;
+  warnings: string[];
+};
 
 export type PatcherJob = {
   id: string;
@@ -23,6 +72,11 @@ export type PatcherJob = {
   baseUrl: string;
   allowShell: boolean;
   status: PatcherJobStatus;
+  stage: string;
+  progress: number;
+  apkSha256: string;
+  patchedSha256: string;
+  options: PatcherJobOptions;
   createdAt: string;
   updatedAt: string;
   error: string;
@@ -41,12 +95,23 @@ type PatcherJobRow = {
   base_url: string;
   allow_shell: boolean;
   status: PatcherJobStatus;
+  stage?: string;
+  progress?: number;
+  apk_sha256?: string;
+  patched_sha256?: string;
+  options_json?: PatcherJobOptions | string | null;
   created_at: string | Date;
   updated_at: string | Date;
   error: string;
   exit_code: number | null;
   patched_bytes: number | null;
   seconds: number | null;
+};
+
+type ChildEntry = {
+  child: ChildProcess;
+  userId: string;
+  cancel: () => Promise<void>;
 };
 
 const JOBS_ROOT = path.join(os.tmpdir(), "pult-patcher");
@@ -56,15 +121,37 @@ const JOB_TTL_MS = 6 * 60 * 60 * 1000;
 const KEEP_JOBS = 20;
 const MAX_CONCURRENCY = Math.max(1, Number(process.env.PULT_PATCHER_CONCURRENCY || 1));
 const JOB_TIMEOUT_MS = Math.max(10_000, Number(process.env.PULT_PATCHER_TIMEOUT_MS || 5 * 60 * 1000));
+const DOCTOR_CACHE_MS = 30_000;
 const JOB_ID_RE = /^pj[a-z0-9]+$/i;
+const STAGE_LINE_RE = /^::stage::([a-z0-9_-]+)\s+(\d{1,3})$/i;
+const ALLOWED_RULE_KEYS = new Set([
+  "smali_replace",
+  "text_replace",
+  "file_replace",
+  "file_delete",
+  "file_add",
+  "comment",
+]);
 
-const globalState = globalThis as unknown as {
-  pultPatcherChildren?: Map<string, ChildProcess>;
-  pultPatcherRecovered?: Promise<void>;
+type EnvCache = {
+  at: number;
+  value: {
+    script: boolean;
+    python: boolean;
+    ready: boolean;
+    canInspect: boolean;
+    doctor: PatcherDoctor | null;
+  };
 };
 
-function activeChildren(): Map<string, ChildProcess> {
-  globalState.pultPatcherChildren ??= new Map<string, ChildProcess>();
+const globalState = globalThis as unknown as {
+  pultPatcherChildren?: Map<string, ChildEntry>;
+  pultPatcherRecovered?: Promise<void>;
+  pultPatcherEnvCache?: EnvCache;
+};
+
+function activeChildren(): Map<string, ChildEntry> {
+  globalState.pultPatcherChildren ??= new Map<string, ChildEntry>();
   return globalState.pultPatcherChildren;
 }
 
@@ -85,7 +172,37 @@ function newId(): string {
   return "pj" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
+function sha256Buffer(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+async function sha256File(filePath: string): Promise<string> {
+  try {
+    const data = await readFile(filePath);
+    return sha256Buffer(data);
+  } catch {
+    return "";
+  }
+}
+
+function parseOptions(raw: PatcherJobRow["options_json"]): PatcherJobOptions {
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as PatcherJobOptions)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+}
+
 function toPublicJob(row: PatcherJobRow): PatcherJob {
+  const status = row.status;
+  const fallbackProgress = status === "done" ? 100 : status === "running" ? 10 : 0;
   return {
     id: row.id,
     deviceId: row.device_id,
@@ -94,7 +211,12 @@ function toPublicJob(row: PatcherJobRow): PatcherJob {
     apkBytes: Number(row.apk_bytes),
     baseUrl: row.base_url,
     allowShell: Boolean(row.allow_shell),
-    status: row.status,
+    status,
+    stage: row.stage || (status === "done" ? "done" : status === "failed" ? "failed" : "queued"),
+    progress: row.progress == null ? fallbackProgress : Math.max(0, Math.min(100, Number(row.progress))),
+    apkSha256: row.apk_sha256 ?? "",
+    patchedSha256: row.patched_sha256 ?? "",
+    options: parseOptions(row.options_json),
     createdAt: iso(row.created_at) ?? new Date().toISOString(),
     updatedAt: iso(row.updated_at) ?? new Date().toISOString(),
     error: row.error ?? "",
@@ -104,20 +226,182 @@ function toPublicJob(row: PatcherJobRow): PatcherJob {
   };
 }
 
+export function validateApkBuffer(bytes: Buffer): { ok: true } | { ok: false; error: string } {
+  if (bytes.length < 4) {
+    return { ok: false, error: "Файл пуст или слишком мал — это не APK" };
+  }
+  if (bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+    return { ok: false, error: "Файл не является ZIP/APK-архивом (неверная сигнатура)" };
+  }
+  return { ok: true };
+}
+
+function isSafeRelativeRulePath(rel: unknown): rel is string {
+  if (typeof rel !== "string" || !rel.trim() || rel.includes("\0")) return false;
+  if (rel.startsWith("/") || rel.startsWith("\\")) return false;
+  if (/^[a-zA-Z]:/.test(rel)) return false;
+  const parts = rel.replace(/\\/g, "/").split("/");
+  if (parts.some((p) => p === ".." || p === "")) return false;
+  return true;
+}
+
+export function validateRulesJson(raw: string): { ok: true; normalized: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, normalized: "" };
+  if (Buffer.byteLength(trimmed, "utf8") > PATCHER_MAX_RULES_BYTES) {
+    return { ok: false, error: "Размер правил JSON превышает 100 КБ" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, error: "Некорректный JSON в дополнительных правилах" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "Правила должны быть JSON-объектом" };
+  }
+  const obj = parsed as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!ALLOWED_RULE_KEYS.has(key)) {
+      return { ok: false, error: `Неизвестная секция правил: ${key}` };
+    }
+  }
+  if (obj.file_replace !== undefined) {
+    return { ok: false, error: "Секция file_replace отключена в веб-интерфейсе по соображениям безопасности" };
+  }
+  for (const section of ["smali_replace", "text_replace"] as const) {
+    const val = obj[section];
+    if (val === undefined) continue;
+    if (!Array.isArray(val)) return { ok: false, error: `Секция ${section} должна быть массивом` };
+    for (const item of val) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return { ok: false, error: `Элемент ${section} должен быть объектом` };
+      }
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.find !== "string" || !rec.find) {
+        return { ok: false, error: `В ${section} у каждого правила должна быть непустая строка find` };
+      }
+      if (rec.replace !== undefined && typeof rec.replace !== "string") {
+        return { ok: false, error: `В ${section} поле replace должно быть строкой` };
+      }
+      if (rec.file_glob !== undefined) {
+        if (typeof rec.file_glob !== "string" || rec.file_glob.startsWith("/") || rec.file_glob.replace(/\\/g, "/").split("/").includes("..")) {
+          return { ok: false, error: `Некорректный file_glob в ${section}` };
+        }
+      }
+    }
+  }
+  if (obj.file_delete !== undefined) {
+    if (!Array.isArray(obj.file_delete)) return { ok: false, error: "Секция file_delete должна быть массивом" };
+    for (const p of obj.file_delete) {
+      if (!isSafeRelativeRulePath(p)) {
+        return { ok: false, error: "Некорректный относительный путь в file_delete" };
+      }
+    }
+  }
+  if (obj.file_add !== undefined) {
+    if (!Array.isArray(obj.file_add)) return { ok: false, error: "Секция file_add должна быть массивом" };
+    for (const item of obj.file_add) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return { ok: false, error: "Элемент file_add должен быть объектом" };
+      }
+      const rec = item as Record<string, unknown>;
+      if (rec.with !== undefined) {
+        return { ok: false, error: "Поле with в file_add запрещено в веб-интерфейсе — используйте content" };
+      }
+      if (!isSafeRelativeRulePath(rec.path)) {
+        return { ok: false, error: "Некорректный относительный путь в file_add" };
+      }
+      if (typeof rec.content !== "string") {
+        return { ok: false, error: "В file_add поле content должно быть строкой" };
+      }
+    }
+  }
+  return { ok: true, normalized: JSON.stringify(obj, null, 2) };
+}
+
+function runPythonJson<T>(args: string[], timeoutMs: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const python = defaultPython();
+    const child = spawn(python, [PATCHER_SCRIPT, ...args], {
+      cwd: REPO_ROOT,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      reject(new Error("Таймаут запуска Python-патчера"));
+    }, timeoutMs);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", (err) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reject(new Error(`Не удалось запустить ${python}: ${err.message}`));
+    });
+    child.on("close", (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      const trimmed = stdout.trim();
+      if (!trimmed) {
+        reject(new Error(stderr.trim() || `Python завершился с кодом ${code}`));
+        return;
+      }
+      try {
+        resolve(JSON.parse(trimmed) as T);
+      } catch {
+        reject(new Error(`Не удалось разобрать JSON-ответ патчера (код ${code})`));
+      }
+    });
+  });
+}
+
+export async function inspectApkBuffer(bytes: Buffer, filename: string): Promise<ApkInspectResult> {
+  await mkdir(JOBS_ROOT, { recursive: true });
+  const tmpName = `inspect-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.apk`;
+  const tmpPath = path.join(JOBS_ROOT, tmpName);
+  try {
+    await writeFile(tmpPath, bytes);
+    const result = await runPythonJson<ApkInspectResult>(["inspect", tmpPath, "--json"], 15_000);
+    return {
+      ...result,
+      fileName: filename || result.fileName || "app.apk",
+    };
+  } finally {
+    await rm(tmpPath, { force: true }).catch(() => {});
+  }
+}
+
 async function ensureRecovered(): Promise<void> {
   globalState.pultPatcherRecovered ??= (async () => {
     const runningIds = [...activeChildren().keys()];
     if (runningIds.length === 0) {
       await sql(
         `update patcher_jobs
-         set status = 'failed', error = $1, updated_at = now()
+         set status = 'failed', stage = 'failed', error = $1, updated_at = now()
          where status in ('running', 'queued')`,
         ["Сервер перезапущен во время сборки"],
       );
     } else {
       await sql(
         `update patcher_jobs
-         set status = 'failed', error = $1, updated_at = now()
+         set status = 'failed', stage = 'failed', error = $1, updated_at = now()
          where status in ('running', 'queued') and not (id = any($2::text[]))`,
         ["Сервер перезапущен во время сборки", runningIds],
       );
@@ -168,7 +452,7 @@ async function appendLog(id: string, chunk: string): Promise<void> {
   await writeFile(path.join(jobDir(id), "log.txt"), chunk, { flag: "a" }).catch(() => {});
 }
 
-export async function readLogTail(id: string, bytes = 4000): Promise<string> {
+export async function readLogTail(id: string, bytes = 8000): Promise<string> {
   if (!JOB_ID_RE.test(id)) return "";
   const file = path.join(jobDir(id), "log.txt");
   const text = await readFile(file, "utf8").catch(() => "");
@@ -212,6 +496,30 @@ export async function removePatcherJob(userId: string, id: string): Promise<bool
   return true;
 }
 
+export async function cancelPatcherJob(userId: string, id: string): Promise<PatcherJob | null> {
+  const job = await getPatcherJob(userId, id);
+  if (!job) return null;
+  if (job.status !== "running" && job.status !== "queued") {
+    throw new Error("not_running");
+  }
+  const entry = activeChildren().get(id);
+  if (entry && entry.userId === userId) {
+    await entry.cancel();
+  } else {
+    await sql(
+      `update patcher_jobs
+       set status = 'failed',
+           stage = 'cancelled',
+           error = 'Отменено пользователем',
+           updated_at = now()
+       where id = $1 and user_id = $2 and status in ('running', 'queued')`,
+      [id, userId],
+    );
+    emitUserUpdate(userId);
+  }
+  return getPatcherJob(userId, id);
+}
+
 export async function patcherBusy(): Promise<boolean> {
   await ensureRecovered();
   return activeChildren().size >= MAX_CONCURRENCY;
@@ -219,8 +527,6 @@ export async function patcherBusy(): Promise<boolean> {
 
 /**
  * Ставит задачу: сохраняет APK в tmp, записывает задачу в БД и запускает patcher.py inject в фоне.
- * Токен устройства вшивается в APK; устройство появится в панели,
- * как только пропатченный APK запустят на телефоне.
  */
 export async function startPatcherJob(input: {
   userId: string;
@@ -231,6 +537,9 @@ export async function startPatcherJob(input: {
   deviceName: string;
   token: string;
   allowShell?: boolean;
+  appLabel?: string;
+  cleartext?: PatcherCleartextMode;
+  rulesJson?: string;
 }): Promise<PatcherJob> {
   await ensureRecovered();
   const children = activeChildren();
@@ -245,11 +554,27 @@ export async function startPatcherJob(input: {
   await writeFile(inputPath, input.bytes);
   const outPath = await outputApkPath(id);
   const allowShell = Boolean(input.allowShell);
+  const apkSha256 = sha256Buffer(input.bytes);
+  const cleartext: PatcherCleartextMode = input.cleartext ?? "auto";
+  const appLabel = (input.appLabel ?? "").trim().slice(0, 60);
+  const hasRules = Boolean(input.rulesJson && input.rulesJson.trim());
+  const options: PatcherJobOptions = {
+    ...(appLabel ? { appLabel } : {}),
+    cleartext,
+    hasRules,
+  };
+
+  let rulesPath = "";
+  if (hasRules && input.rulesJson) {
+    rulesPath = path.join(dir, "rules.json");
+    await writeFile(rulesPath, input.rulesJson, "utf8");
+  }
 
   const inserted = await sql<PatcherJobRow>(
     `insert into patcher_jobs (
-       id, user_id, device_id, device_name, apk_name, apk_bytes, base_url, allow_shell, status
-     ) values ($1, $2, $3, $4, $5, $6, $7, $8, 'running')
+       id, user_id, device_id, device_name, apk_name, apk_bytes, base_url, allow_shell,
+       status, stage, progress, apk_sha256, options_json
+     ) values ($1, $2, $3, $4, $5, $6, $7, $8, 'running', 'starting', 2, $9, $10::jsonb)
      returning *`,
     [
       id,
@@ -260,9 +585,13 @@ export async function startPatcherJob(input: {
       input.bytes.length,
       input.baseUrl,
       allowShell,
+      apkSha256,
+      JSON.stringify(options),
     ],
   );
   const job = toPublicJob(inserted[0]);
+  emitUserUpdate(input.userId);
+
   const started = Date.now();
   const python = defaultPython();
   const args = [
@@ -276,17 +605,25 @@ export async function startPatcherJob(input: {
     "-o",
     outPath,
   ];
-  if (allowShell) {
-    args.push("--allow-shell");
-  }
+  if (allowShell) args.push("--allow-shell");
+  if (cleartext === "on") args.push("--cleartext");
+  else if (cleartext === "off") args.push("--no-cleartext");
+  if (appLabel) args.push("--app-label", appLabel);
+  if (rulesPath) args.push("-r", rulesPath);
 
   let finished = false;
   let timedOut = false;
+  let cancelled = false;
   let killTimer: NodeJS.Timeout | null = null;
+  let stdoutRemainder = "";
+
   const finalize = async (
     status: "done" | "failed",
+    stage: string,
+    progress: number,
     exitCode: number | null,
     patchedBytes: number | null,
+    patchedSha256: string,
     errorText: string,
   ) => {
     if (finished) return;
@@ -298,14 +635,29 @@ export async function startPatcherJob(input: {
     await sql(
       `update patcher_jobs
        set status = $2,
-           exit_code = $3,
-           patched_bytes = $4,
-           error = $5,
-           seconds = $6,
+           stage = $3,
+           progress = $4,
+           exit_code = $5,
+           patched_bytes = $6,
+           patched_sha256 = $7,
+           error = $8,
+           seconds = $9,
            updated_at = now()
        where id = $1`,
-      [id, status, exitCode, patchedBytes, errorText.slice(0, 4000), seconds],
+      [id, status, stage, progress, exitCode, patchedBytes, patchedSha256, errorText.slice(0, 4000), seconds],
     ).catch(() => {});
+    emitUserUpdate(input.userId);
+  };
+
+  const updateStage = (stage: string, pct: number) => {
+    if (finished) return;
+    const clamped = Math.max(0, Math.min(99, Math.round(pct)));
+    sql(
+      `update patcher_jobs set stage = $2, progress = $3, updated_at = now() where id = $1 and status = 'running'`,
+      [id, stage, clamped],
+    )
+      .then(() => emitUserUpdate(input.userId))
+      .catch(() => {});
   };
 
   const child = spawn(python, args, {
@@ -313,61 +665,132 @@ export async function startPatcherJob(input: {
     env: process.env,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  children.set(id, child);
 
-  const timeoutTimer = setTimeout(() => {
+  const killChild = (reason: string, isCancel: boolean) => {
     if (finished) return;
-    timedOut = true;
-    appendLog(id, `[timeout] превышен лимит ${Math.round(JOB_TIMEOUT_MS / 1000)} с, останавливаю процесс\n`).catch(() => {});
+    if (isCancel) cancelled = true;
+    else timedOut = true;
+    appendLog(id, `${reason}\n`).catch(() => {});
     try {
       child.kill("SIGTERM");
     } catch {
       // ignore
     }
+    if (killTimer) clearTimeout(killTimer);
     killTimer = setTimeout(() => {
       try {
         child.kill("SIGKILL");
       } catch {
         // ignore
       }
-    }, 5000);
+    }, isCancel ? 4000 : 5000);
+  };
+
+  children.set(id, {
+    child,
+    userId: input.userId,
+    cancel: async () => {
+      killChild("[cancel] сборка отменена пользователем", true);
+      await finalize("failed", "cancelled", 0, 130, null, "", "Отменено пользователем");
+    },
+  });
+
+  const timeoutTimer = setTimeout(() => {
+    killChild(`[timeout] превышен лимит ${Math.round(JOB_TIMEOUT_MS / 1000)} с, останавливаю процесс`, false);
   }, JOB_TIMEOUT_MS);
 
-  const pump = (stream: NodeJS.ReadableStream, tag: string) => {
-    stream.on("data", (chunk: Buffer) => {
-      appendLog(id, `[${tag}] ${chunk.toString("utf8")}`).catch(() => {});
+  if (child.stdout) {
+    child.stdout.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      stdoutRemainder += text;
+      const lines = stdoutRemainder.split(/\r?\n/);
+      stdoutRemainder = lines.pop() ?? "";
+      const visible: string[] = [];
+      for (const line of lines) {
+        const m = STAGE_LINE_RE.exec(line.trim());
+        if (m) {
+          updateStage(m[1].toLowerCase(), Number(m[2]));
+        } else {
+          visible.push(line);
+        }
+      }
+      if (visible.length) {
+        appendLog(id, `[out] ${visible.join("\n")}\n`).catch(() => {});
+      }
     });
-  };
-  if (child.stdout) pump(child.stdout, "out");
-  if (child.stderr) pump(child.stderr, "err");
+  }
+  if (child.stderr) {
+    child.stderr.on("data", (chunk: Buffer) => {
+      appendLog(id, `[err] ${chunk.toString("utf8")}`).catch(() => {});
+    });
+  }
 
   child.on("error", async (error) => {
     const msg = `не удалось запустить ${python}: ${error.message}`;
     await appendLog(id, `[fatal] ${msg}\n`);
-    await finalize("failed", null, null, msg);
+    await finalize("failed", "failed", 0, null, null, "", msg);
   });
 
   child.on("close", async (code) => {
+    if (stdoutRemainder.trim()) {
+      const m = STAGE_LINE_RE.exec(stdoutRemainder.trim());
+      if (!m) await appendLog(id, `[out] ${stdoutRemainder}\n`);
+    }
+    if (cancelled) {
+      await finalize("failed", "cancelled", 0, code ?? 130, null, "", "Отменено пользователем");
+      return;
+    }
     if (timedOut) {
-      await finalize("failed", code, null, "Превышен таймаут сборки");
+      await finalize("failed", "failed", 0, code, null, "", "Превышен таймаут сборки");
       return;
     }
     const info = await stat(outPath).then((s) => s.size).catch(() => null);
     if (code === 0 && info) {
-      await finalize("done", code, info, "");
+      const patchedSha256 = await sha256File(outPath);
+      await finalize("done", "done", 100, code, info, patchedSha256, "");
     } else {
       let msg = code === 0 ? "патчер не создал APK" : `патчер завершился с кодом ${code}`;
       const tail = await readLogTail(id, 1200).catch(() => "");
       if (tail) msg += `:\n${tail}`;
-      await finalize("failed", code, null, msg);
+      await finalize("failed", "failed", 0, code, null, "", msg);
     }
   });
 
   return job;
 }
 
-/** Проверка окружения: python и патчер-скрипт на месте. */
-export async function patcherAvailable() {
+/** Проверка окружения с реальной диагностикой Python/JDK/JAR (кэш 30 с). */
+export async function patcherAvailable(forceRefresh = false): Promise<{
+  script: boolean;
+  python: boolean;
+  ready: boolean;
+  canInspect: boolean;
+  doctor: PatcherDoctor | null;
+}> {
+  const cached = globalState.pultPatcherEnvCache;
+  if (!forceRefresh && cached && Date.now() - cached.at < DOCTOR_CACHE_MS) {
+    return cached.value;
+  }
   const script = await access(PATCHER_SCRIPT, constants.R_OK).then(() => true, () => false);
-  return { script, python: Boolean(defaultPython()) };
+  const pythonConfigured = Boolean(defaultPython());
+  let doctor: PatcherDoctor | null = null;
+  let canInspect = false;
+  if (script && pythonConfigured) {
+    try {
+      doctor = await runPythonJson<PatcherDoctor>(["doctor", "--json"], 8_000);
+      canInspect = true;
+    } catch {
+      doctor = null;
+      canInspect = false;
+    }
+  }
+  const value = {
+    script,
+    python: pythonConfigured && (doctor ? doctor.python.ok : false),
+    ready: Boolean(doctor?.ok),
+    canInspect,
+    doctor,
+  };
+  globalState.pultPatcherEnvCache = { at: Date.now(), value };
+  return value;
 }
