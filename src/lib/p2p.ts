@@ -5,7 +5,7 @@ import { findUserById } from "./accounts";
 import { sql } from "./db";
 import { discoverHostTargets, hostTools, syncLocalBridge } from "./host-tools";
 import { hashesEqual, hashToken, newId } from "./ids";
-import { completeCommandDirect, updateDeviceP2pEndpoint } from "./store";
+import { completeCommandDirect, setScreenshot, updateDeviceP2pEndpoint } from "./store";
 import type { CommandType, DeviceRow, PublicDevice } from "./types";
 import { asRecord, iso, parseJsonField } from "./validate";
 
@@ -685,6 +685,66 @@ export async function tryDirectP2PCommand(
   } catch {
     ensureAutoDiscovery(userId);
     return { delivered: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Lightweight direct P2P frame capture for live screen streaming.
+ * Does NOT create a row in `commands` so streaming doesn't spam command history.
+ */
+export async function tryDirectP2PScreenFrame(
+  userId: string,
+  device: DeviceRow,
+  opts?: { quality?: number; maxWidth?: number },
+): Promise<{ fileId: string; latencyMs: number } | null> {
+  const endpoint = (device.p2p_endpoint || "").trim().replace(/\/+$/, "");
+  if (!endpoint || !isSafeP2pPeerUrl(endpoint)) return null;
+
+  const cfg = await ensureNodeRow(userId);
+  if (!cfg.direct_enabled) return null;
+
+  const quality = Math.max(30, Math.min(90, Math.round(Number(opts?.quality) || 60)));
+  const maxWidth = Math.max(240, Math.min(1080, Math.round(Number(opts?.maxWidth) || 640)));
+  const bodyStr = JSON.stringify({
+    id: `live_${Date.now()}`,
+    type: "screenshot",
+    payload: { format: "jpeg", quality, maxWidth },
+  });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = createHmac("sha256", device.token_hash).update(`${ts}:${bodyStr}`, "utf8").digest("hex");
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("p2p_frame_timeout")), 12_000);
+
+  try {
+    const res = await fetch(`${endpoint}/p2p/exec`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-pult-p2p-ts": ts,
+        "x-pult-p2p-sig": sig,
+      },
+      body: bodyStr,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      ensureAutoDiscovery(userId);
+      return null;
+    }
+    const data = asRecord(await res.json());
+    const latencyMs = Date.now() - started;
+    const exitCode = typeof data.exitCode === "number" ? data.exitCode : data.ok === false ? 1 : 0;
+    const resultPayload = parseJsonField(data.payload);
+    const fileId = typeof resultPayload.fileId === "string" ? resultPayload.fileId.trim() : "";
+    if (exitCode !== 0 || !fileId) return null;
+    await setScreenshot(device.id, fileId);
+    await sql(`update devices set last_heartbeat_at = now() where id = $1`, [device.id]);
+    return { fileId, latencyMs };
+  } catch {
+    ensureAutoDiscovery(userId);
+    return null;
   } finally {
     clearTimeout(timer);
   }

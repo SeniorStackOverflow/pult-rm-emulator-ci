@@ -750,6 +750,8 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
+      content-visibility: auto;
+      contain-intrinsic-size: auto none auto 480px;
     }
     .phone-chassis {
       position: relative;
@@ -856,11 +858,54 @@
       border-radius: 14px;
       overflow: hidden;
       border: 1px solid var(--phone-screen-line);
-      background: var(--phone-screen-soft);
+      background: #090d14;
+      min-height: 220px;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
+    }
+    .phone-stream-hud {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      z-index: 4;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(9, 13, 20, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #f1f5f9;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      line-height: 1.2;
+      pointer-events: none;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .phone-stream-hud .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #94a3b8;
+      flex: none;
+    }
+    .phone-stream-hud.live .dot {
+      background: #22c55e;
+      box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.65);
+      animation: pult-pulse 1.8s infinite;
+    }
+    .phone-stream-hud.connecting .dot,
+    .phone-stream-hud.retrying .dot {
+      background: #f59e0b;
+    }
+    .phone-stream-hud.paused .dot {
+      background: #94a3b8;
     }
     .touch-ripple {
       position: absolute;
@@ -2503,8 +2548,12 @@
         currentPathByDevice: {},
         pendingDownloadCmdIds: {},
         downloadedCmdIds: {},
-        liveScreenEnabled: false,
+        liveScreenEnabled: (function () { try { return localStorage.getItem("pult_live_screen") !== "0"; } catch (e) { return true; } })(),
         liveScreenInFlightCmdId: "",
+        liveStreamState: "idle",
+        liveStreamFps: 0,
+        liveStreamLatencyMs: 0,
+        liveStreamTransport: "",
         pair: null,
         pairPlatform: "android",
         pairName: "Мой Android",
@@ -2583,6 +2632,11 @@
       let liveScreenPollTimer = null;
       let liveScreenPosting = false;
       let liveScreenPostSeq = 0;
+      let liveStreamAbort = null;
+      let liveStreamLastObjectUrl = "";
+      let liveStreamLastFrameAt = 0;
+      let liveScreenOffscreen = false;
+      let liveScreenObserver = null;
       let pointerTrack = null;
 
       /* ---------- Theme (Modern Web Guidance two-state override) ---------- */
@@ -2831,13 +2885,15 @@
         dlgToken.showModal();
       }
 
-      function openScreenshotDialog(fileId, device) {
+      function openScreenshotDialog(fileIdOrUrl, device) {
         if (!dlgScreenshot || !dlgScreenshotImg) return;
-        dlgScreenshotImg.src = "/api/panel/files/" + encodeURIComponent(fileId) + "?inline=1";
+        const raw = String(fileIdOrUrl || "");
+        const src = (raw.startsWith("blob:") || raw.startsWith("/") || raw.startsWith("data:"))
+          ? raw
+          : ("/api/panel/files/" + encodeURIComponent(raw) + "?inline=1");
+        dlgScreenshotImg.src = src;
         if (dlgScreenshotMeta) {
-          dlgScreenshotMeta.textContent = device
-            ? (device.name + (device.lastHeartbeatAt ? " · " + when(device.lastHeartbeatAt) : ""))
-            : "";
+          dlgScreenshotMeta.textContent = formatStreamMeta(device);
         }
         dlgScreenshot.showModal();
       }
@@ -3343,10 +3399,180 @@
         syncDocumentTitle();
       }
 
-      /* ---------- Live Screen auto-refresh (/control) ---------- */
+      /* ---------- Live Screen Stream (/control) ---------- */
+      function formatStreamMeta(device) {
+        const parts = [];
+        if (device && device.name) parts.push(device.name);
+        if (state.liveStreamState === "live") {
+          const metrics = [];
+          if (state.liveStreamFps > 0) metrics.push(state.liveStreamFps.toFixed(1) + " fps");
+          if (state.liveStreamLatencyMs > 0) metrics.push(state.liveStreamLatencyMs + " мс");
+          parts.push("LIVE" + (metrics.length ? " · " + metrics.join(" · ") : ""));
+        } else if (device && device.lastHeartbeatAt) {
+          parts.push(when(device.lastHeartbeatAt));
+        }
+        return parts.join(" · ");
+      }
+
+      function computeStreamHudInfo() {
+        const d = state.detail && state.detail.device;
+        if (!d || d.kind === "simulator" || d.kind === "bridge") {
+          return { cls: "paused", text: "" };
+        }
+        if (!d.online) return { cls: "paused", text: "Офлайн" };
+        if (!state.liveScreenEnabled) return { cls: "paused", text: "Пауза" };
+        if (state.liveStreamState === "live") {
+          const bits = ["LIVE"];
+          if (state.liveStreamFps > 0) bits.push(state.liveStreamFps.toFixed(1) + " fps");
+          else if (state.liveStreamLatencyMs > 0) bits.push(state.liveStreamLatencyMs + " мс");
+          return { cls: "live", text: bits.join(" · ") };
+        }
+        if (state.liveStreamState === "retrying") return { cls: "retrying", text: "Повтор…" };
+        return { cls: "connecting", text: "Подключение…" };
+      }
+
+      function renderStreamHudHtml() {
+        const info = computeStreamHudInfo();
+        if (!info.text) return "";
+        return `<div class="phone-stream-hud ${info.cls}" id="ctrl-stream-hud"><span class="dot" aria-hidden="true"></span><span>${esc(info.text)}</span></div>`;
+      }
+
+      function updateStreamHud() {
+        const hud = document.getElementById("ctrl-stream-hud");
+        if (hud) {
+          const info = computeStreamHudInfo();
+          if (!info.text) {
+            hud.hidden = true;
+          } else {
+            hud.hidden = false;
+            const cls = "phone-stream-hud " + info.cls;
+            if (hud.className !== cls) hud.className = cls;
+            replaceHtmlIfChanged(hud, `<span class="dot" aria-hidden="true"></span><span>${esc(info.text)}</span>`);
+          }
+        }
+        const btn = document.getElementById("toggle-live-stream");
+        if (btn) {
+          const nextLabel = state.liveScreenEnabled ? "Пауза" : "Стрим";
+          if (btn.textContent !== nextLabel) btn.textContent = nextLabel;
+          btn.setAttribute("aria-pressed", state.liveScreenEnabled ? "true" : "false");
+        }
+        const toggle = document.getElementById("live-screen-toggle");
+        if (toggle && toggle.checked !== state.liveScreenEnabled) {
+          toggle.checked = state.liveScreenEnabled;
+        }
+        if (dlgScreenshot && dlgScreenshot.open && dlgScreenshotMeta) {
+          const d = state.detail && state.detail.device;
+          dlgScreenshotMeta.textContent = formatStreamMeta(d);
+        }
+      }
+
+      function revokeLastLiveObjectUrl(keepUrl) {
+        if (liveStreamLastObjectUrl && liveStreamLastObjectUrl !== keepUrl) {
+          try { URL.revokeObjectURL(liveStreamLastObjectUrl); } catch (e) {}
+          liveStreamLastObjectUrl = "";
+        }
+      }
+
+      async function applyLiveFrameUrl(url, opts) {
+        if (!url) return;
+        const isBlob = url.startsWith("blob:");
+        const targetDeviceId = state.deviceId;
+        const loader = new Image();
+        loader.src = url;
+        try {
+          if (typeof loader.decode === "function") {
+            await loader.decode();
+          } else {
+            await new Promise(function (resolve, reject) {
+              loader.onload = resolve;
+              loader.onerror = reject;
+            });
+          }
+        } catch (e) {
+          if (isBlob && (!opts || !opts.keepObjectUrl)) {
+            try { URL.revokeObjectURL(url); } catch (err) {}
+          }
+          return;
+        }
+        if (state.deviceId !== targetDeviceId || currentPath() !== "/control") {
+          if (isBlob && (!opts || !opts.keepObjectUrl)) {
+            try { URL.revokeObjectURL(url); } catch (err) {}
+          }
+          return;
+        }
+        const shot = document.getElementById("ctrl-screenshot");
+        if (!shot) {
+          if (isBlob && (!opts || !opts.keepObjectUrl)) {
+            try { URL.revokeObjectURL(url); } catch (err) {}
+          }
+          return;
+        }
+        const prevObjectUrl = liveStreamLastObjectUrl;
+        const existingImg = shot.querySelector(".phone-shot-wrap img[data-shot-img]");
+        if (existingImg) {
+          existingImg.hidden = false;
+          existingImg.src = url;
+          const fb = shot.querySelector(".phone-shot-fallback");
+          if (fb) fb.hidden = true;
+        } else {
+          const d = state.detail && state.detail.device;
+          const isReal = d && d.kind !== "bridge" && d.kind !== "simulator";
+          replaceHtmlIfChanged(shot, `
+            <div class="phone-shot-wrap">
+              ${renderStreamHudHtml()}
+              <img alt="Снимок экрана устройства" draggable="false" src="${esc(url)}" data-shot-img="1" />
+              <div class="phone-shot-fallback" hidden>Снимок экрана устарел или недоступен. ${d && d.kind !== "bridge" ? "Нажмите «Снимок»." : ""}</div>
+            </div>
+            <div class="phone-shot-actions">
+              ${isReal ? `<button class="btn sm" type="button" id="toggle-live-stream" aria-pressed="${state.liveScreenEnabled ? "true" : "false"}">${state.liveScreenEnabled ? "Пауза" : "Стрим"}</button>` : ""}
+              ${d && d.kind !== "bridge" ? `<button class="btn sm" type="button" data-cmd="screenshot">Снимок</button>` : ""}
+              <button class="btn sm primary" type="button" id="open-shot-modal">Открыть крупно</button>
+            </div>`);
+        }
+        if (dlgScreenshot && dlgScreenshot.open && dlgScreenshotImg) {
+          dlgScreenshotImg.src = url;
+        }
+        if (isBlob) {
+          liveStreamLastObjectUrl = url;
+          if (prevObjectUrl && prevObjectUrl !== url) {
+            try { URL.revokeObjectURL(prevObjectUrl); } catch (e) {}
+          }
+        } else if (!opts || !opts.keepObjectUrl) {
+          revokeLastLiveObjectUrl(url);
+        }
+        updateStreamHud();
+      }
+
+      function setLiveScreenEnabled(enabled) {
+        state.liveScreenEnabled = Boolean(enabled);
+        try { localStorage.setItem("pult_live_screen", state.liveScreenEnabled ? "1" : "0"); } catch (e) {}
+        if (state.liveScreenEnabled) {
+          state.liveStreamState = "connecting";
+          updateStreamHud();
+          checkLiveScreenProgress();
+        } else {
+          state.liveStreamState = "paused";
+          state.liveStreamFps = 0;
+          liveStreamLastFrameAt = 0;
+          stopLiveScreenTimers();
+          updateStreamHud();
+        }
+      }
+
+      function nudgeLiveScreen(delayMs) {
+        const wait = typeof delayMs === "number" ? delayMs : 220;
+        if (!canRunLiveScreen() || state.liveScreenInFlightCmdId || liveScreenPosting) return;
+        if (liveScreenTimer) clearTimeout(liveScreenTimer);
+        liveScreenTimer = setTimeout(triggerLiveScreenshot, wait);
+      }
+
       function stopLiveScreenTimers() {
         if (liveScreenTimer) { clearTimeout(liveScreenTimer); liveScreenTimer = null; }
         if (liveScreenPollTimer) { clearTimeout(liveScreenPollTimer); liveScreenPollTimer = null; }
+        if (liveStreamAbort) {
+          try { liveStreamAbort.abort(); } catch (e) {}
+          liveStreamAbort = null;
+        }
         state.liveScreenInFlightCmdId = "";
       }
 
@@ -3356,6 +3582,7 @@
           state.liveScreenEnabled &&
           currentPath() === "/control" &&
           !document.hidden &&
+          !liveScreenOffscreen &&
           d &&
           d.id === state.deviceId &&
           d.online &&
@@ -3370,31 +3597,88 @@
         const targetDeviceId = state.deviceId;
         const seq = ++liveScreenPostSeq;
         liveScreenPosting = true;
+        if (state.liveStreamState !== "live") {
+          state.liveStreamState = "connecting";
+          updateStreamHud();
+        }
+        const controller = new AbortController();
+        liveStreamAbort = controller;
+        const started = performance.now();
         try {
-          const data = await api("/api/panel/devices/" + targetDeviceId + "/commands", {
-            method: "POST",
-            body: JSON.stringify({ type: "screenshot", payload: { format: "jpeg", quality: 65, maxWidth: 720 } })
-          });
-          if (state.deviceId !== targetDeviceId || !state.liveScreenEnabled || currentPath() !== "/control") return;
-          const cmd = data.command;
-          if (cmd && (cmd.status === "completed" || cmd.status === "failed")) {
-            await loadDetail();
-            updateControlLive();
-            if (canRunLiveScreen()) {
-              liveScreenTimer = setTimeout(triggerLiveScreenshot, 1500);
+          const res = await fetch(
+            "/api/panel/devices/" + encodeURIComponent(targetDeviceId) + "/frame?quality=60&maxWidth=640",
+            {
+              method: "GET",
+              credentials: "same-origin",
+              cache: "no-store",
+              headers: { "x-pult-panel": "1" },
+              signal: controller.signal
             }
-          } else if (cmd && cmd.id) {
-            state.liveScreenInFlightCmdId = cmd.id;
-            scheduleLiveScreenFallbackPoll();
+          );
+          if (state.deviceId !== targetDeviceId || !state.liveScreenEnabled || currentPath() !== "/control") return;
+          if (res.status === 200) {
+            const blob = await res.blob();
+            if (state.deviceId !== targetDeviceId || !state.liveScreenEnabled || currentPath() !== "/control") return;
+            const elapsed = Math.max(1, Math.round(performance.now() - started));
+            const hdrLatency = Number(res.headers.get("x-pult-latency-ms") || 0);
+            const hdrTransport = res.headers.get("x-pult-transport") || "";
+            const hdrFileId = res.headers.get("x-pult-file-id") || "";
+            state.liveStreamLatencyMs = hdrLatency > 0 ? hdrLatency : elapsed;
+            state.liveStreamTransport = hdrTransport;
+            const now = performance.now();
+            if (liveStreamLastFrameAt > 0) {
+              const dt = Math.max(100, now - liveStreamLastFrameAt);
+              const instFps = 1000 / dt;
+              state.liveStreamFps = state.liveStreamFps > 0
+                ? (state.liveStreamFps * 0.65 + instFps * 0.35)
+                : instFps;
+            }
+            liveStreamLastFrameAt = now;
+            state.liveStreamState = "live";
+            if (hdrFileId && state.detail && state.detail.device && state.detail.device.id === targetDeviceId) {
+              state.detail.device.screenshotFileId = hdrFileId;
+              state.lastShotKey = shotKeyForDevice(state.detail.device);
+            }
+            const objectUrl = URL.createObjectURL(blob);
+            await applyLiveFrameUrl(objectUrl);
+            if (canRunLiveScreen()) {
+              const delay = elapsed < 450 ? 150 : (elapsed < 1200 ? 350 : 500);
+              liveScreenTimer = setTimeout(triggerLiveScreenshot, delay);
+            }
+          } else if (res.status === 202) {
+            const data = await res.json().catch(function () { return {}; });
+            if (state.deviceId !== targetDeviceId || !state.liveScreenEnabled || currentPath() !== "/control") return;
+            if (data && data.commandId) {
+              state.liveScreenInFlightCmdId = data.commandId;
+              state.liveStreamTransport = data.transport || "relay";
+              updateStreamHud();
+              scheduleLiveScreenFallbackPoll();
+            } else if (canRunLiveScreen()) {
+              liveScreenTimer = setTimeout(triggerLiveScreenshot, 1200);
+            }
+          } else if (res.status === 409) {
+            state.liveStreamState = "paused";
+            state.liveStreamFps = 0;
+            updateStreamHud();
+          } else {
+            state.liveStreamState = "retrying";
+            updateStreamHud();
+            if (canRunLiveScreen()) {
+              liveScreenTimer = setTimeout(triggerLiveScreenshot, 1800);
+            }
           }
         } catch (err) {
+          if (err && err.name === "AbortError") return;
           if (state.deviceId === targetDeviceId) {
             state.liveScreenInFlightCmdId = "";
+            state.liveStreamState = "retrying";
+            updateStreamHud();
             if (canRunLiveScreen()) {
-              liveScreenTimer = setTimeout(triggerLiveScreenshot, 2500);
+              liveScreenTimer = setTimeout(triggerLiveScreenshot, 1800);
             }
           }
         } finally {
+          if (liveStreamAbort === controller) liveStreamAbort = null;
           if (liveScreenPostSeq === seq) liveScreenPosting = false;
         }
       }
@@ -3412,7 +3696,7 @@
           if (state.liveScreenInFlightCmdId && state.liveScreenEnabled) {
             scheduleLiveScreenFallbackPoll();
           }
-        }, 2000);
+        }, 1200);
       }
 
       function checkLiveScreenProgress() {
@@ -3427,14 +3711,64 @@
           if (cmd && (cmd.status === "completed" || cmd.status === "failed")) {
             state.liveScreenInFlightCmdId = "";
             if (liveScreenPollTimer) { clearTimeout(liveScreenPollTimer); liveScreenPollTimer = null; }
+            if (cmd.status === "completed") {
+              const now = performance.now();
+              if (liveStreamLastFrameAt > 0) {
+                const dt = Math.max(200, now - liveStreamLastFrameAt);
+                const instFps = 1000 / dt;
+                state.liveStreamFps = state.liveStreamFps > 0
+                  ? (state.liveStreamFps * 0.65 + instFps * 0.35)
+                  : instFps;
+              }
+              liveStreamLastFrameAt = now;
+              state.liveStreamState = "live";
+            } else {
+              state.liveStreamState = "retrying";
+            }
+            updateStreamHud();
             if (!liveScreenTimer && canRunLiveScreen()) {
-              liveScreenTimer = setTimeout(triggerLiveScreenshot, 1500);
+              liveScreenTimer = setTimeout(triggerLiveScreenshot, 450);
             }
           }
         } else if (!liveScreenTimer && !liveScreenPosting) {
           triggerLiveScreenshot();
         }
       }
+
+      function setupPhoneStageVisibilityObserver() {
+        if (liveScreenObserver) {
+          liveScreenObserver.disconnect();
+          liveScreenObserver = null;
+        }
+        const stage = document.querySelector(".phone-stage");
+        if (!stage) return;
+        if (!("contentVisibility" in document.documentElement.style) && typeof IntersectionObserver === "function") {
+          liveScreenObserver = new IntersectionObserver(function (entries) {
+            entries.forEach(function (entry) {
+              liveScreenOffscreen = !entry.isIntersecting;
+              if (liveScreenOffscreen) {
+                if (liveScreenTimer) { clearTimeout(liveScreenTimer); liveScreenTimer = null; }
+              } else if (state.liveScreenEnabled && currentPath() === "/control") {
+                checkLiveScreenProgress();
+              }
+            });
+          }, { rootMargin: "200px" });
+          liveScreenObserver.observe(stage);
+        } else {
+          liveScreenOffscreen = false;
+        }
+      }
+
+      document.addEventListener("contentvisibilityautostatechange", function (event) {
+        if (event.target && event.target.matches && event.target.matches(".phone-stage")) {
+          liveScreenOffscreen = Boolean(event.skipped);
+          if (liveScreenOffscreen) {
+            if (liveScreenTimer) { clearTimeout(liveScreenTimer); liveScreenTimer = null; }
+          } else if (state.liveScreenEnabled && currentPath() === "/control") {
+            checkLiveScreenProgress();
+          }
+        }
+      }, { capture: true });
 
       document.addEventListener("visibilitychange", function () {
         if (document.hidden) {
@@ -3451,6 +3785,7 @@
         if (patcherTimer) { clearInterval(patcherTimer); patcherTimer = null; }
         if (labTimer) { clearInterval(labTimer); labTimer = null; }
         stopLiveScreenTimers();
+        if (liveScreenObserver) { liveScreenObserver.disconnect(); liveScreenObserver = null; }
         liveScreenPosting = false;
         liveScreenPostSeq += 1;
         state.liveConnected = false;
@@ -4081,14 +4416,17 @@
 
       function buildScreenshotHtml(device) {
         if (!device) return "";
+        const isReal = device.kind !== "bridge" && device.kind !== "simulator";
         if (device.screenshotFileId) {
           return `
             <div class="phone-shot-wrap">
+              ${renderStreamHudHtml()}
               <img alt="Снимок экрана устройства" draggable="false" src="/api/panel/files/${esc(device.screenshotFileId)}?inline=1" data-shot-img="1" />
-              <div class="phone-shot-fallback" hidden>Снимок экрана устарел или недоступен. ${device.kind !== "bridge" ? "Нажмите «Обновить экран»." : ""}</div>
+              <div class="phone-shot-fallback" hidden>Снимок экрана устарел или недоступен. ${device.kind !== "bridge" ? "Нажмите «Снимок»." : ""}</div>
             </div>
             <div class="phone-shot-actions">
-              ${device.kind !== "bridge" ? `<button class="btn sm" type="button" data-cmd="screenshot">Обновить экран</button>` : ""}
+              ${isReal ? `<button class="btn sm" type="button" id="toggle-live-stream" aria-pressed="${state.liveScreenEnabled ? "true" : "false"}">${state.liveScreenEnabled ? "Пауза" : "Стрим"}</button>` : ""}
+              ${device.kind !== "bridge" ? `<button class="btn sm" type="button" data-cmd="screenshot">Снимок</button>` : ""}
               <button class="btn sm primary" type="button" id="open-shot-modal">Открыть крупно</button>
             </div>`;
         }
@@ -4108,6 +4446,21 @@
               <strong>Это мост на компьютере</strong>
               <p>Чтобы видеть экран телефона, выберите подключённый телефон в списке устройств или найдите подключённые цели.</p>
               <button class="btn sm primary" type="button" data-cmd="list_targets">Список целей</button>
+            </div>`;
+        }
+        if (device.online && state.liveScreenEnabled) {
+          return `
+            <div class="phone-shot-wrap">
+              ${renderStreamHudHtml()}
+              <div class="phone-home-preview" style="border:0;background:transparent">
+                <span class="pill on"><span class="dot pulse-dot" aria-hidden="true"></span>Подключение к стриму экрана…</span>
+                <strong>${esc(device.name)}</strong>
+                <p>Первый кадр появится автоматически.</p>
+              </div>
+            </div>
+            <div class="phone-shot-actions">
+              <button class="btn sm" type="button" id="toggle-live-stream" aria-pressed="true">Пауза</button>
+              <button class="btn sm" type="button" data-cmd="screenshot">Снимок</button>
             </div>`;
         }
         return `
@@ -4450,9 +4803,16 @@
         const shot = document.getElementById("ctrl-screenshot");
         const nextShotKey = shotKeyForDevice(d);
         if (shot && d && nextShotKey !== state.lastShotKey) {
+          const prevDeviceId = state.lastShotKey.split("|")[0] || "";
           state.lastShotKey = nextShotKey;
-          replaceHtmlIfChanged(shot, buildScreenshotHtml(d));
+          const existingImg = shot.querySelector(".phone-shot-wrap img[data-shot-img]");
+          if (d.screenshotFileId && existingImg && prevDeviceId === d.id) {
+            applyLiveFrameUrl("/api/panel/files/" + encodeURIComponent(d.screenshotFileId) + "?inline=1", { keepObjectUrl: true });
+          } else {
+            replaceHtmlIfChanged(shot, buildScreenshotHtml(d));
+          }
         }
+        updateStreamHud();
         const chipsEl = document.getElementById("ctrl-app-chips");
         if (chipsEl && d) {
           const nextChipsHtml = buildAppChipsHtml(d, cmds);
@@ -5002,6 +5362,8 @@
           seedLastHtml("ai-settings-body", buildAiSettingsBodyHtml());
         }
         autoLoadControlContext(t);
+        setupPhoneStageVisibilityObserver();
+        checkLiveScreenProgress();
       }
 
       /* ---------- View 3: Pair (/pair) ---------- */
@@ -5971,6 +6333,7 @@
           const durationMs = Math.max(100, Math.min(2000, Date.now() - track.startAt));
           await sendCommand("input", { mode: "swipe", x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, durationMs: durationMs });
         }
+        nudgeLiveScreen(220);
       });
 
       view.addEventListener("dragover", function (event) {
@@ -6155,6 +6518,7 @@
           if (text) {
             await sendCommand("input", { mode: "text", text: text });
             input.value = "";
+            nudgeLiveScreen(220);
           }
           return;
         }
@@ -6299,9 +6663,18 @@
             if (nameInput) { nameInput.value = state.pairName; nameInput.focus(); }
             return;
           }
+          if (target.id === "toggle-live-stream") {
+            setLiveScreenEnabled(!state.liveScreenEnabled);
+            return;
+          }
           if (target.id === "open-shot-modal") {
             const d = state.detail && state.detail.device;
-            if (d && d.screenshotFileId) openScreenshotDialog(d.screenshotFileId, d);
+            const liveImg = document.querySelector("#ctrl-screenshot img[data-shot-img]");
+            const liveSrc = liveImg && liveImg.getAttribute("src") ? liveImg.src : "";
+            const ref = (liveStreamLastObjectUrl && liveSrc.startsWith("blob:"))
+              ? liveStreamLastObjectUrl
+              : ((d && d.screenshotFileId) ? d.screenshotFileId : liveSrc);
+            if (ref) openScreenshotDialog(ref, d);
             return;
           }
           if (target.id === "purl-reset") {
@@ -6453,6 +6826,7 @@
           }
           if (target.dataset.keyevent) {
             await sendCommand("input", { mode: "keyevent", key: target.dataset.keyevent });
+            nudgeLiveScreen(220);
             return;
           }
           if (target.dataset.fbCd && state.deviceId) {
@@ -6843,6 +7217,11 @@
         try {
           if (event.target.id === "device") {
             stopLiveScreenTimers();
+            revokeLastLiveObjectUrl("");
+            state.liveStreamState = "idle";
+            state.liveStreamFps = 0;
+            state.liveStreamLatencyMs = 0;
+            liveStreamLastFrameAt = 0;
             state.deviceId = event.target.value;
             saveLastDeviceId(state.deviceId);
             syncControlUrl(state.deviceId);
@@ -6852,12 +7231,7 @@
             connectLive();
           }
           if (event.target.id === "live-screen-toggle") {
-            state.liveScreenEnabled = Boolean(event.target.checked);
-            if (state.liveScreenEnabled) {
-              checkLiveScreenProgress();
-            } else {
-              stopLiveScreenTimers();
-            }
+            setLiveScreenEnabled(Boolean(event.target.checked));
           }
           if (event.target.dataset && event.target.dataset.devSelect) {
             const id = event.target.dataset.devSelect;

@@ -257,6 +257,7 @@ assert(rawAppSource.includes('id="p-foreground"') && rawAppSource.includes('id="
 assert(rawAppSource.includes('data-ctab="ai"') && rawAppSource.includes('id="ai-goal"') && rawAppSource.includes('id="ai-provider"') && rawAppSource.includes('id="ai-trace"') && rawAppSource.includes("/api/panel/ai/config"), "panel missing experimental AI Agent tab UI");
 assert(rawAppSource.includes("function replaceHtmlIfChanged") && rawAppSource.includes("data-card-menu=") && rawAppSource.includes("devicesLiveDeferred") && rawAppSource.includes('id="p-progress-card"'), "panel missing live DOM preservation guards for popup menus and patcher progress");
 assert(rawAppSource.includes("function patcherPhoneDownloadUrl") && rawAppSource.includes('"/dl/"') && rawAppSource.includes("job.downloadToken"), "panel missing public signed /dl/ QR download link helper");
+assert(rawAppSource.includes('id="ctrl-stream-hud"') && rawAppSource.includes('id="toggle-live-stream"') && rawAppSource.includes("/frame?quality=") && rawAppSource.includes("contentvisibilityautostatechange"), "panel missing zero-flicker live screen stream UI");
 
 // 4. Live SSE wakeup check (/api/panel/live)
 {
@@ -358,6 +359,16 @@ const simOn = await jsonApi("/api/panel/simulator", cookie, {
 });
 assert(simOn.response.status === 200 && simOn.data.device?.id, "simulator enable failed");
 const simId = simOn.data.device.id;
+
+// Live stream frame endpoint auth & simulator guard checks
+{
+  const unauthFrame = await fetch(`${base}/api/panel/devices/${simId}/frame`);
+  assert(unauthFrame.status === 401, `expected unauth /frame 401, got ${unauthFrame.status}`);
+  const simFrame = await fetch(`${base}/api/panel/devices/${simId}/frame`, {
+    headers: { cookie, "x-pult-panel": "1" },
+  });
+  assert(simFrame.status === 400, `expected simulator /frame 400, got ${simFrame.status}`);
+}
 
 for (const cmdType of ["ping", "list_apps"]) {
   const res = await jsonApi(`/api/panel/devices/${simId}/commands`, cookie, {

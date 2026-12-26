@@ -407,7 +407,25 @@ export async function completeCommandDirect(
   );
   const row = rows[0] ?? null;
   if (row) {
-    await sql(`update devices set last_heartbeat_at = now() where id = $1`, [row.device_id]);
+    const fileId = typeof result.payload.fileId === "string" ? result.payload.fileId.trim() : "";
+    const hasClipboard =
+      row.type === "clipboard_get" ||
+      result.payload.text !== undefined ||
+      result.payload.clipboard !== undefined;
+    if (row.type === "screenshot" && fileId) {
+      await sql(
+        `update devices set last_heartbeat_at = now(), screenshot_file_id = $2 where id = $1`,
+        [row.device_id, fileId],
+      );
+    } else if (hasClipboard) {
+      const clipText = String(result.payload.text ?? result.payload.clipboard ?? "").slice(0, 8000);
+      await sql(
+        `update devices set last_heartbeat_at = now(), clipboard_text = $2 where id = $1`,
+        [row.device_id, clipText],
+      );
+    } else {
+      await sql(`update devices set last_heartbeat_at = now() where id = $1`, [row.device_id]);
+    }
     if (row.user_id) emitUserUpdate(row.user_id);
   }
   return row;
@@ -747,7 +765,11 @@ export async function deviceForActor(actor: DeviceRow, deviceId: string): Promis
 }
 
 export async function setScreenshot(deviceId: string, fileId: string): Promise<void> {
-  await sql(`update devices set screenshot_file_id = $2 where id = $1`, [deviceId, fileId]);
+  const rows = await sql<{ user_id: string | null }>(
+    `update devices set screenshot_file_id = $2 where id = $1 returning user_id`,
+    [deviceId, fileId],
+  );
+  if (rows[0]?.user_id) emitUserUpdate(rows[0].user_id);
 }
 
 export type BridgeTarget = {

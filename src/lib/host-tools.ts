@@ -846,6 +846,35 @@ async function executeIdb(device: DeviceRow, udid: string, type: string, payload
   return { exitCode: 1, stdout: "", stderr: `команда ${type} недоступна через IDB`, payload: {} };
 }
 
+export async function captureLocalScreenFrame(
+  device: DeviceRow,
+): Promise<{ bytes: Buffer; mime: string } | null> {
+  if (device.kind !== "target" || !device.bridge_id || !device.target_id) return null;
+  const bridge = await getDevice(device.bridge_id);
+  if (!bridge || bridge.platform !== "local") return null;
+  if (device.platform === "adb") {
+    const shot = await adb(device.target_id, ["exec-out", "screencap", "-p"], 12_000, true);
+    if (shot.code === 0 && shot.raw && shot.raw.length > 0) {
+      return { bytes: shot.raw, mime: "image/png" };
+    }
+    return null;
+  }
+  if (device.platform === "ios") {
+    const dir = await mkdtemp(path.join(tmpdir(), "pult-frame-"));
+    const local = path.join(dir, "frame.png");
+    try {
+      const shot = await idb(device.target_id, ["screenshot", local], 12_000);
+      if (shot.code !== 0) return null;
+      const bytes = await readFile(local);
+      if (!bytes.length) return null;
+      return { bytes, mime: "image/png" };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+  return null;
+}
+
 export async function drainLocalCommands(device: DeviceRow): Promise<void> {
   if (device.kind !== "target") return;
   const bridge = device.bridge_id ? await getDevice(device.bridge_id) : null;
