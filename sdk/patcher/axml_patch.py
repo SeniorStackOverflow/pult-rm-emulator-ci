@@ -27,6 +27,7 @@ NO_INDEX = 0xFFFFFFFF
 UTF8_FLAG = 0x0100
 
 TYPE_NULL = 0x00
+TYPE_REFERENCE = 0x01
 TYPE_STRING = 0x03
 TYPE_INT_DEC = 0x10
 TYPE_INT_HEX = 0x11
@@ -42,12 +43,21 @@ ATTR_RES_IDS: dict[str, int] = {
     "exported": 0x01010010,
     "multiprocess": 0x01010013,
     "authorities": 0x01010018,
+    "value": 0x01010024,
+    "resource": 0x01010025,
     "minSdkVersion": 0x0101020C,
     "targetSdkVersion": 0x01010270,
+    "accessibilityEventTypes": 0x01010380,
+    "accessibilityFeedbackType": 0x01010382,
+    "notificationTimeout": 0x01010383,
+    "accessibilityFlags": 0x01010384,
+    "canRetrieveWindowContent": 0x01010385,
     "usesCleartextTraffic": 0x010104EC,
+    "canPerformGestures": 0x0101050D,
     "networkSecurityConfig": 0x01010527,
     "isSplitRequired": 0x01010591,
     "foregroundServiceType": 0x01010599,
+    "canTakeScreenshot": 0x0101060F,
     "requiredSplitTypes": 0x0101064E,
     "splitTypes": 0x0101064F,
 }
@@ -553,6 +563,72 @@ def _set_hex_attr(ev: AxmlEvent, name: str, value: int, ns: str | None = ANDROID
     )
 
 
+def _set_int_attr(ev: AxmlEvent, name: str, value: int, ns: str | None = ANDROID_NS) -> None:
+    rid = ATTR_RES_IDS.get(name, 0) if ns == ANDROID_NS else 0
+    existing = _get_attr(ev, name, ns)
+    if existing is not None:
+        existing.res_id = rid or existing.res_id
+        existing.raw_value = None
+        existing.value_type = TYPE_INT_DEC
+        existing.value_data = value
+        existing.string_value = None
+        return
+    ev.attrs.append(
+        AxmlAttr(
+            ns=ns,
+            name=name,
+            res_id=rid,
+            raw_value=None,
+            value_type=TYPE_INT_DEC,
+            value_data=value,
+            string_value=None,
+        )
+    )
+
+
+def _set_ref_attr(ev: AxmlEvent, name: str, res_id_val: int, ns: str | None = ANDROID_NS) -> None:
+    rid = ATTR_RES_IDS.get(name, 0) if ns == ANDROID_NS else 0
+    existing = _get_attr(ev, name, ns)
+    if existing is not None:
+        existing.res_id = rid or existing.res_id
+        existing.raw_value = None
+        existing.value_type = TYPE_REFERENCE
+        existing.value_data = res_id_val
+        existing.string_value = None
+        return
+    ev.attrs.append(
+        AxmlAttr(
+            ns=ns,
+            name=name,
+            res_id=rid,
+            raw_value=None,
+            value_type=TYPE_REFERENCE,
+            value_data=res_id_val,
+            string_value=None,
+        )
+    )
+
+
+def build_accessibility_config_axml() -> bytes:
+    """Build compiled binary AXML for res/xml/pult_a11y_service.xml."""
+    root = AxmlEvent(kind=RES_XML_START_ELEMENT_TYPE, line_number=1, ns=None, name="accessibility-service")
+    _set_hex_attr(root, "accessibilityEventTypes", 0xFFFFFFFF)
+    _set_hex_attr(root, "accessibilityFeedbackType", 0x00000010)  # feedbackGeneric
+    # flagDefault (0x1) | flagIncludeNotImportantViews (0x2) | flagReportViewIds (0x10) | flagRetrieveInteractiveWindows (0x40)
+    _set_hex_attr(root, "accessibilityFlags", 0x00000053)
+    _set_bool_attr(root, "canRetrieveWindowContent", True)
+    _set_bool_attr(root, "canPerformGestures", True)
+    _set_bool_attr(root, "canTakeScreenshot", True)
+    _set_int_attr(root, "notificationTimeout", 100)
+    events = [
+        AxmlEvent(kind=RES_XML_START_NAMESPACE_TYPE, line_number=1, prefix="android", uri=ANDROID_NS),
+        root,
+        AxmlEvent(kind=RES_XML_END_ELEMENT_TYPE, line_number=1, ns=None, name="accessibility-service"),
+        AxmlEvent(kind=RES_XML_END_NAMESPACE_TYPE, line_number=1, prefix="android", uri=ANDROID_NS),
+    ]
+    return AxmlDocument(events).serialize()
+
+
 def _make_element_pair(tag: str, attrs: list[AxmlAttr], line_no: int = 1) -> list[AxmlEvent]:
     return [
         AxmlEvent(kind=RES_XML_START_ELEMENT_TYPE, line_number=line_no, ns=None, name=tag, attrs=attrs),
@@ -670,6 +746,8 @@ def patch_binary_manifest(
     enable_shizuku: bool = True,
     foreground_service: bool = False,
     autostart: bool = False,
+    enable_accessibility: bool = False,
+    a11y_res_id: int = 0,
 ) -> tuple[bytes, str | None, str, int]:
     """
     Patch binary AndroidManifest.xml directly while preserving ALL unknown API tags/attrs.
@@ -709,10 +787,21 @@ def patch_binary_manifest(
                 "android.permission.FOREGROUND_SERVICE",
                 "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
                 "android.permission.POST_NOTIFICATIONS",
+                "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+                "android.permission.WAKE_LOCK",
             ]
         )
     if autostart:
         wanted_perms.append("android.permission.RECEIVE_BOOT_COMPLETED")
+    if enable_accessibility:
+        wanted_perms.extend(
+            [
+                "android.permission.MANAGE_EXTERNAL_STORAGE",
+                "android.permission.REQUEST_INSTALL_PACKAGES",
+                "android.permission.READ_EXTERNAL_STORAGE",
+                "android.permission.WRITE_EXTERNAL_STORAGE",
+            ]
+        )
 
     existing_perms = set(info["permissions"])
     missing_perms = [p for p in wanted_perms if p not in existing_perms]
@@ -818,6 +907,37 @@ def patch_binary_manifest(
                 AxmlEvent(kind=RES_XML_END_ELEMENT_TYPE, line_number=1, ns=None, name="receiver")
             )
             print(f"  [manifest] добавлен receiver {rcv_name}", flush=True)
+
+    if enable_accessibility and a11y_res_id:
+        a11y_name = f"{pult_pkg}.PultAccessibilityService"
+        if a11y_name not in info["services"]:
+            s_ev = AxmlEvent(kind=RES_XML_START_ELEMENT_TYPE, line_number=1, ns=None, name="service")
+            _set_str_attr(s_ev, "name", a11y_name)
+            _set_str_attr(s_ev, "permission", "android.permission.BIND_ACCESSIBILITY_SERVICE")
+            _set_bool_attr(s_ev, "exported", True)
+            _set_str_attr(s_ev, "label", "Пульт")
+            app_children.append(s_ev)
+            app_children.append(
+                AxmlEvent(kind=RES_XML_START_ELEMENT_TYPE, line_number=1, ns=None, name="intent-filter")
+            )
+            a_ev = AxmlEvent(kind=RES_XML_START_ELEMENT_TYPE, line_number=1, ns=None, name="action")
+            _set_str_attr(a_ev, "name", "android.accessibilityservice.AccessibilityService")
+            app_children.extend(
+                [a_ev, AxmlEvent(kind=RES_XML_END_ELEMENT_TYPE, line_number=1, ns=None, name="action")]
+            )
+            app_children.append(
+                AxmlEvent(kind=RES_XML_END_ELEMENT_TYPE, line_number=1, ns=None, name="intent-filter")
+            )
+            m_ev = AxmlEvent(kind=RES_XML_START_ELEMENT_TYPE, line_number=1, ns=None, name="meta-data")
+            _set_str_attr(m_ev, "name", "android.accessibilityservice")
+            _set_ref_attr(m_ev, "resource", a11y_res_id)
+            app_children.extend(
+                [m_ev, AxmlEvent(kind=RES_XML_END_ELEMENT_TYPE, line_number=1, ns=None, name="meta-data")]
+            )
+            app_children.append(
+                AxmlEvent(kind=RES_XML_END_ELEMENT_TYPE, line_number=1, ns=None, name="service")
+            )
+            print(f"  [manifest] добавлен сервис {a11y_name} (без Shizuku/root, res=0x{a11y_res_id:08x})", flush=True)
 
     # Insert app children right before </application>
     if app_children:

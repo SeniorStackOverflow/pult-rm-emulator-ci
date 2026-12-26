@@ -79,13 +79,17 @@ export async function POST(request: Request) {
     if (!/^https?:\/\//.test(baseUrl)) return errorJson("baseUrl должен начинаться с http:// или https://", 400);
 
     const rawAllowShell = form.get("allowShell");
-    const allowShell = typeof rawAllowShell === "string" && (rawAllowShell === "true" || rawAllowShell === "1");
+    const allowShell = !(typeof rawAllowShell === "string" && (rawAllowShell === "false" || rawAllowShell === "0"));
     const rawShizuku = form.get("enableShizuku");
     const enableShizuku = !(typeof rawShizuku === "string" && (rawShizuku === "false" || rawShizuku === "0"));
     const rawForeground = form.get("foregroundService");
-    const foregroundService = typeof rawForeground === "string" && (rawForeground === "true" || rawForeground === "1");
+    const foregroundService = !(typeof rawForeground === "string" && (rawForeground === "false" || rawForeground === "0"));
     const rawAutostart = form.get("autostart");
-    const autostart = typeof rawAutostart === "string" && (rawAutostart === "true" || rawAutostart === "1");
+    const autostart = !(typeof rawAutostart === "string" && (rawAutostart === "false" || rawAutostart === "0"));
+    const rawAutoPerms = form.get("autoPermissions");
+    const autoPermissions = !(typeof rawAutoPerms === "string" && (rawAutoPerms === "false" || rawAutoPerms === "0"));
+    const rawA11y = form.get("enableAccessibility");
+    const enableAccessibility = !(typeof rawA11y === "string" && (rawA11y === "false" || rawA11y === "0"));
     const appLabel = cleanAppLabel(form.get("appLabel"));
     const cleartext = parseCleartext(form.get("cleartext"));
 
@@ -150,6 +154,8 @@ export async function POST(request: Request) {
       enableShizuku,
       foregroundService,
       autostart,
+      autoPermissions,
+      enableAccessibility,
       keystoreBytes,
       ksAlias: checkedKs.ksAlias,
       ksPass: checkedKs.ksPass,

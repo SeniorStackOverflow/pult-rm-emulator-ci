@@ -6,10 +6,12 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Zero-dependency Binder client for the official Shizuku service
@@ -53,6 +55,15 @@ final class ShizukuBridge {
     private static volatile int serverUid = -1;
     private static volatile int serverVersion = -1;
     private static volatile String lastPackageName;
+    private static volatile String suPath;
+    private static volatile boolean rootGranted;
+    private static final String[] SU_PATHS = {
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/su/bin/su",
+        "/vendor/bin/su",
+    };
     private static final ShizukuAppBinder APP_BINDER = new ShizukuAppBinder();
 
     static final class ExecResult {
@@ -104,12 +115,18 @@ final class ShizukuBridge {
         serverVersion = data.getInt(BIND_VERSION, -1);
         permissionGranted = data.getBoolean(BIND_PERMISSION_GRANTED, false);
         attached = true;
+        if (permissionGranted) {
+            PultPermissionBootstrap.grantSelfPrivilegedPermissionsAsync(null);
+        }
     }
 
     static void onPermissionResult(int requestCode, Bundle data) {
         if (data == null) return;
         permissionGranted = data.getBoolean(REPLY_ALLOWED, false);
-        if (permissionGranted && serverUid < 0) refreshState();
+        if (permissionGranted) {
+            if (serverUid < 0) refreshState();
+            PultPermissionBootstrap.grantSelfPrivilegedPermissionsAsync(null);
+        }
     }
 
     static IBinder getBinder() {
@@ -144,17 +161,56 @@ final class ShizukuBridge {
         return getBinder() != null;
     }
 
+    static boolean hasSuBinary() {
+        String cached = suPath;
+        if (cached != null) return true;
+        for (int i = 0; i < SU_PATHS.length; i++) {
+            try {
+                File f = new File(SU_PATHS[i]);
+                if (f.exists() && f.canExecute()) {
+                    suPath = SU_PATHS[i];
+                    return true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    static boolean probeRootSu() {
+        if (!hasSuBinary()) return false;
+        try {
+            ExecResult res = execViaSu(suPath, new String[]{"id"}, null, 5);
+            boolean ok = res.exitCode == 0 && res.stdoutText().contains("uid=0");
+            rootGranted = ok;
+            return ok;
+        } catch (Throwable ignored) {
+            rootGranted = false;
+            return false;
+        }
+    }
+
+    static boolean isRootReady() {
+        return rootGranted && suPath != null;
+    }
+
     static boolean isReady() {
         IBinder b = getBinder();
-        if (b == null) return false;
-        if (permissionGranted) return true;
-        refreshState();
-        return permissionGranted;
+        if (b != null) {
+            if (permissionGranted) return true;
+            refreshState();
+            if (permissionGranted) return true;
+        }
+        return isRootReady();
     }
 
     static int getServerUid() {
-        if (serverUid < 0) refreshState();
-        return serverUid;
+        if (getBinder() != null) {
+            if (serverUid < 0) refreshState();
+            if (serverUid >= 0) return serverUid;
+        }
+        if (isRootReady()) return 0;
+        return -1;
     }
 
     static void refreshState() {
@@ -204,7 +260,11 @@ final class ShizukuBridge {
     static String[] capabilities() {
         List<String> list = new ArrayList<String>();
         if (isReady()) {
-            list.add("shizuku_ready");
+            if (getBinder() != null && permissionGranted) {
+                list.add("shizuku_ready");
+            } else if (isRootReady()) {
+                list.add("root_su");
+            }
             int uid = getServerUid();
             if (uid >= 0) list.add("adb_uid" + uid);
             list.add("screenshot");
@@ -227,8 +287,12 @@ final class ShizukuBridge {
     }
 
     static String statusSummary() {
+        if (isRootReady() && !(getBinder() != null && permissionGranted)) {
+            return "Root (su, uid=0) активен: доступны screencap, uiautomator, input, pm install, am force-stop, list_apps и shell.";
+        }
         if (!isConnected()) {
-            return "Shizuku не подключён. Установите и запустите Shizuku через «Беспроводную отладку» (Android 11+), "
+            return "Shizuku не подключён" + (hasSuBinary() ? " (обнаружен su — запрос root выполняется при запуске)" : "")
+                    + ". Установите и запустите Shizuku через «Беспроводную отладку» (Android 11+), "
                     + "затем перезапустите это приложение. Пока доступны стандартные функции Android.";
         }
         if (!isReady()) {
@@ -247,10 +311,88 @@ final class ShizukuBridge {
         return execWithStdin(cmd, null, timeoutSeconds);
     }
 
+    private static String shellQuote(String s) {
+        if (s == null) return "''";
+        return "'" + s.replace("'", "'\"'\"'") + "'";
+    }
+
+    private static ExecResult execViaSu(String binary, String[] cmd, final byte[] stdinBytes, long timeoutSeconds) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < cmd.length; i++) {
+            if (i > 0) sb.append(' ');
+            sb.append(shellQuote(cmd[i]));
+        }
+        Process proc = Runtime.getRuntime().exec(new String[]{binary, "-c", sb.toString()});
+        try {
+            final ByteArrayOutputStream stdoutBuf = new ByteArrayOutputStream();
+            final ByteArrayOutputStream stderrBuf = new ByteArrayOutputStream();
+            Thread tOut = startStreamReader(proc.getInputStream(), stdoutBuf, MAX_STDOUT_BYTES);
+            Thread tErr = startStreamReader(proc.getErrorStream(), stderrBuf, MAX_STDERR_BYTES);
+            if (stdinBytes != null) {
+                OutputStream os = proc.getOutputStream();
+                try {
+                    os.write(stdinBytes);
+                    os.flush();
+                } finally {
+                    try {
+                        os.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            boolean finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            if (!finished) {
+                proc.destroyForcibly();
+                tOut.join(1000);
+                tErr.join(1000);
+                return new ExecResult(124, stdoutBuf.toByteArray(),
+                        new String(stderrBuf.toByteArray(), "UTF-8") + "\n[timeout " + timeoutSeconds + "s]");
+            }
+            int code = proc.exitValue();
+            tOut.join(3000);
+            tErr.join(2000);
+            return new ExecResult(code, stdoutBuf.toByteArray(), new String(stderrBuf.toByteArray(), "UTF-8"));
+        } finally {
+            try {
+                proc.destroy();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static Thread startStreamReader(final InputStream in, final ByteArrayOutputStream sink, final int maxBytes) {
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    byte[] buf = new byte[8192];
+                    int total = 0;
+                    int n;
+                    while ((n = in.read(buf)) >= 0) {
+                        int allow = Math.min(n, maxBytes - total);
+                        if (allow > 0) {
+                            sink.write(buf, 0, allow);
+                            total += allow;
+                        }
+                        if (total >= maxBytes) break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+
     static ExecResult execWithStdin(String[] cmd, final byte[] stdinBytes, long timeoutSeconds) throws Exception {
         IBinder service = getBinder();
-        if (service == null) throw new IllegalStateException("shizuku not connected");
-        if (!isReady()) throw new IllegalStateException("shizuku permission denied");
+        if (service == null || !permissionGranted) {
+            if (isRootReady()) {
+                return execViaSu(suPath, cmd, stdinBytes, timeoutSeconds);
+            }
+            if (service == null) throw new IllegalStateException("shizuku not connected");
+            if (!isReady()) throw new IllegalStateException("shizuku permission denied");
+        }
 
         IBinder proc = newRemoteProcess(service, cmd);
         if (proc == null) throw new IllegalStateException("shizuku newProcess returned null");

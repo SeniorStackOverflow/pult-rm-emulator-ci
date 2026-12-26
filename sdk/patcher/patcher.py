@@ -844,7 +844,7 @@ def _zip_dir_to_jar(src_dir, jar_path):
 
 def _compute_sdk_cache_key(source_files, tpl_path, stub_files, min_api, pult_pkg, enable_shizuku, javac_bin):
     h = hashlib.sha256()
-    h.update(b"pult-sdk-cache-v2\0")
+    h.update(b"pult-sdk-cache-v4\0")
     h.update(f"{min_api}\0{pult_pkg}\0{bool(enable_shizuku)}\0".encode("utf-8"))
     javac_ver = _probe_cmd_version(javac_bin, ["-version"]).get("version", "")
     r8_sha = _sha256_file(R8) if os.path.isfile(R8) else "missing"
@@ -891,6 +891,8 @@ def build_sdk_smali(
     pult_pkg=DEFAULT_PULT_PKG,
     enable_shizuku=True,
     foreground_service=False,
+    auto_permissions=True,
+    enable_accessibility=True,
     use_cache=True,
 ):
     pult_pkg = validate_pult_package(pult_pkg)
@@ -922,9 +924,12 @@ def build_sdk_smali(
         "PultNetworkMonitor.java",
         "PultForegroundService.java",
         "PultBootReceiver.java",
+        "PultPermissionBootstrap.java",
     ]
     if enable_shizuku:
         extra_names.append("PultShizukuProvider.java")
+    if enable_accessibility:
+        extra_names.append("PultAccessibilityService.java")
     extra = [os.path.join(SDK_EXTRA_SRC, n) for n in extra_names]
     for p in extra:
         if not os.path.isfile(p):
@@ -947,6 +952,8 @@ def build_sdk_smali(
            .replace("%%ENABLED%%", "true" if enabled else "false")
            .replace("%%ALLOW_SHELL%%", "true" if allow_shell else "false")
            .replace("%%FOREGROUND_SERVICE%%", "true" if foreground_service else "false")
+           .replace("%%AUTO_PERMISSIONS%%", "true" if auto_permissions else "false")
+           .replace("%%ACCESSIBILITY_SERVICE%%", "true" if enable_accessibility else "false")
     )
     cfg_java = os.path.join(src, pkg_dir, "Config.java")
     with open(cfg_java, "w", encoding="utf-8") as f:
@@ -1240,6 +1247,7 @@ def patch_manifest_and_hook(
     enable_shizuku=True,
     foreground_service=False,
     autostart=False,
+    enable_accessibility=False,
 ):
     pult_pkg = validate_pult_package(pult_pkg)
     pult_class = f"{pult_pkg}.PultApp"
@@ -1280,9 +1288,18 @@ def patch_manifest_and_hook(
             "android.permission.FOREGROUND_SERVICE",
             "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
             "android.permission.POST_NOTIFICATIONS",
+            "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+            "android.permission.WAKE_LOCK",
         ])
     if autostart:
         wanted_perms.append("android.permission.RECEIVE_BOOT_COMPLETED")
+    if enable_accessibility:
+        wanted_perms.extend([
+            "android.permission.MANAGE_EXTERNAL_STORAGE",
+            "android.permission.REQUEST_INSTALL_PACKAGES",
+            "android.permission.READ_EXTERNAL_STORAGE",
+            "android.permission.WRITE_EXTERNAL_STORAGE",
+        ])
     existing_perms = {c.get(NAME_ATTR) for c in root.findall("uses-permission")}
     for perm_name in wanted_perms:
         if perm_name not in existing_perms:
@@ -1345,6 +1362,42 @@ def patch_manifest_and_hook(
                 act.set(NAME_ATTR, act_name)
             app.append(rcv)
             print(f"  [manifest] добавлен receiver {rcv_name}", flush=True)
+
+    # Accessibility Service для полного управления БЕЗ Shizuku и root (экран, жесты, текст, UI-дерево)
+    if enable_accessibility:
+        a11y_xml_dir = os.path.join(decoded, "res", "xml")
+        os.makedirs(a11y_xml_dir, exist_ok=True)
+        a11y_xml_path = os.path.join(a11y_xml_dir, "pult_a11y_service.xml")
+        with open(a11y_xml_path, "w", encoding="utf-8") as af:
+            af.write(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"\n'
+                '    android:accessibilityEventTypes="typeAllMask"\n'
+                '    android:accessibilityFeedbackType="feedbackGeneric"\n'
+                '    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"\n'
+                '    android:canRetrieveWindowContent="true"\n'
+                '    android:canPerformGestures="true"\n'
+                '    android:canTakeScreenshot="true"\n'
+                '    android:notificationTimeout="100" />\n'
+            )
+        a11y_name = f"{pult_pkg}.PultAccessibilityService"
+        has_a11y = any((s.get(NAME_ATTR) or "") == a11y_name for s in app.findall("service"))
+        if not has_a11y:
+            perm_attr = "{%s}permission" % ANDROID_NS
+            res_attr = "{%s}resource" % ANDROID_NS
+            svc = ET.Element("service")
+            svc.set(NAME_ATTR, a11y_name)
+            svc.set(perm_attr, "android.permission.BIND_ACCESSIBILITY_SERVICE")
+            svc.set(exported_attr, "true")
+            svc.set(LABEL_ATTR, "Пульт")
+            flt = ET.SubElement(svc, "intent-filter")
+            act = ET.SubElement(flt, "action")
+            act.set(NAME_ATTR, "android.accessibilityservice.AccessibilityService")
+            md = ET.SubElement(svc, "meta-data")
+            md.set(NAME_ATTR, "android.accessibilityservice")
+            md.set(res_attr, "@xml/pult_a11y_service")
+            app.append(svc)
+            print(f"  [manifest] добавлен сервис {a11y_name} (без Shizuku/root)", flush=True)
 
     # usesCleartextTraffic для локальных/тестовых http:// URL на Android 9+
     enable_cleartext = (cleartext is True) or (
@@ -1557,6 +1610,48 @@ def _is_sig_entry(name):
     return upper.endswith((".SF", ".RSA", ".DSA", ".EC"))
 
 
+def ensure_arsc_xml_injector():
+    """Компилирует (или перекомпилирует при изменении исходника/APKEditor.jar) ArscXmlInjector."""
+    drv_src = os.path.join(HERE, "drv", "ArscXmlInjector.java")
+    drv_out = os.path.join(HERE, "drv-classes")
+    drv_cls = os.path.join(drv_out, "ArscXmlInjector.class")
+    up_to_date = (
+        os.path.isfile(drv_cls)
+        and os.path.getmtime(drv_src) <= os.path.getmtime(drv_cls)
+        and (not os.path.isfile(APKEDITOR) or os.path.getmtime(APKEDITOR) <= os.path.getmtime(drv_cls))
+    )
+    if up_to_date:
+        return drv_out
+    os.makedirs(drv_out, exist_ok=True)
+    javac = _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
+    sh([javac, "-cp", APKEDITOR, "-d", drv_out, drv_src])
+    return drv_out
+
+
+def inject_a11y_xml_resource(arsc_bytes, tmp_dir):
+    """Регистрирует @xml/pult_a11y_service в бинарном resources.arsc без пересборки APK.
+    Возвращает (new_arsc_bytes, res_id_int)."""
+    in_arsc = os.path.join(tmp_dir, "in-resources.arsc")
+    out_arsc = os.path.join(tmp_dir, "out-resources.arsc")
+    with open(in_arsc, "wb") as f:
+        f.write(arsc_bytes)
+    drv_out = ensure_arsc_xml_injector()
+    java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
+    cmd = [
+        java, "-Xmx1024m", "-cp", APKEDITOR + os.pathsep + drv_out,
+        "ArscXmlInjector", in_arsc, out_arsc, "pult_a11y_service", "res/xml/pult_a11y_service.xml",
+    ]
+    print("  $", " ".join(cmd[:5]), "...", flush=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if proc.returncode != 0 or not os.path.isfile(out_arsc):
+        combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        raise RuntimeError(f"ArscXmlInjector завершился с ошибкой (код {proc.returncode}): {combined[-1500:]}")
+    res_id_str = (proc.stdout or "").strip().splitlines()[-1].strip()
+    res_id = int(res_id_str, 16)
+    with open(out_arsc, "rb") as f:
+        return f.read(), res_id
+
+
 def inject_binary_apk(
     target_apk,
     out_unsigned_apk,
@@ -1570,6 +1665,8 @@ def inject_binary_apk(
     enable_shizuku=True,
     foreground_service=False,
     autostart=False,
+    auto_permissions=True,
+    enable_accessibility=True,
     use_cache=True,
 ):
     """Быстрый бинарный патчинг APK БЕЗ apktool/aapt2:
@@ -1619,6 +1716,25 @@ def inject_binary_apk(
     new_dex_name = f"classes{max_dex_idx + 1}.dex"
     print(f"  [binary] прямой AXML/DEX-патчинг (minSdk={min_sdk}, target={info.get('target_sdk')}, new={new_dex_name})", flush=True)
 
+    patched_arsc = None
+    a11y_xml_bytes = None
+    a11y_res_id = 0
+    if enable_accessibility:
+        with zipfile.ZipFile(target_apk, "r") as zf_res:
+            has_arsc = "resources.arsc" in zf_res.namelist()
+            raw_arsc = zf_res.read("resources.arsc") if has_arsc else None
+        if raw_arsc and os.path.isfile(APKEDITOR):
+            try:
+                patched_arsc, a11y_res_id = inject_a11y_xml_resource(raw_arsc, tmp)
+                a11y_xml_bytes = axml_patch.build_accessibility_config_axml()
+                print(f"  [binary] @xml/pult_a11y_service зарегистрирован в resources.arsc (0x{a11y_res_id:08x})", flush=True)
+            except Exception as exc:
+                print(f"  [warn] не удалось встроить @xml/pult_a11y_service в resources.arsc ({exc}) — fallback на apktool", flush=True)
+                return False
+        else:
+            print("  [binary] нет resources.arsc или APKEditor.jar для @xml/pult_a11y_service — fallback на apktool", flush=True)
+            return False
+
     emit_stage("manifest", 40, "настраиваю бинарный AndroidManifest.xml")
     patched_manifest, resolved_orig, _pkg, min_sdk = axml_patch.patch_binary_manifest(
         raw_manifest,
@@ -1629,6 +1745,8 @@ def inject_binary_apk(
         enable_shizuku=enable_shizuku,
         foreground_service=foreground_service,
         autostart=autostart,
+        enable_accessibility=enable_accessibility,
+        a11y_res_id=a11y_res_id,
     )
 
     emit_stage("sdk", 55, "собираю Пульт SDK в отдельный DEX")
@@ -1642,6 +1760,8 @@ def inject_binary_apk(
         pult_pkg=pult_pkg,
         enable_shizuku=enable_shizuku,
         foreground_service=foreground_service,
+        auto_permissions=auto_permissions,
+        enable_accessibility=enable_accessibility,
         use_cache=use_cache,
     )
     stage_smali = os.path.join(tmp, "sdk-dex-smali")
@@ -1689,6 +1809,15 @@ def inject_binary_apk(
                 out_zi.external_attr = zi.external_attr
                 out_zf.writestr(out_zi, patched_manifest)
                 continue
+            if name == "resources.arsc" and patched_arsc is not None:
+                # Android 11+ requires resources.arsc stored uncompressed (ZIP_STORED)
+                out_zi = zipfile.ZipInfo(name, date_time=zi.date_time)
+                out_zi.compress_type = zipfile.ZIP_STORED
+                out_zi.external_attr = zi.external_attr
+                out_zf.writestr(out_zi, patched_arsc)
+                continue
+            if name == "res/xml/pult_a11y_service.xml" and a11y_xml_bytes is not None:
+                continue
             if name in modified_dexes:
                 out_zi = zipfile.ZipInfo(name, date_time=zi.date_time)
                 out_zi.compress_type = zi.compress_type
@@ -1700,6 +1829,10 @@ def inject_binary_apk(
             out_zi.external_attr = zi.external_attr
             with in_zf.open(zi, "r") as src_f, out_zf.open(out_zi, "w") as dst_f:
                 shutil.copyfileobj(src_f, dst_f, length=1024 * 1024)
+        if a11y_xml_bytes is not None:
+            xml_zi = zipfile.ZipInfo("res/xml/pult_a11y_service.xml")
+            xml_zi.compress_type = zipfile.ZIP_DEFLATED
+            out_zf.writestr(xml_zi, a11y_xml_bytes)
         new_zi = zipfile.ZipInfo(new_dex_name)
         new_zi.compress_type = zipfile.ZIP_DEFLATED
         with open(sdk_dex_path, "rb") as nf:
@@ -1716,6 +1849,7 @@ def verify_output(
     enable_shizuku=True,
     foreground_service=False,
     autostart=False,
+    enable_accessibility=True,
 ):
     pult_pkg = validate_pult_package(pult_pkg)
     pult_class = f"{pult_pkg}.PultApp"
@@ -1786,10 +1920,13 @@ def verify_output(
         "PultClient.smali", "PultActions.smali", "Config.smali",
         "ShizukuBridge.smali", "ShizukuAppBinder.smali",
         "PultNetworkMonitor.smali", "PultForegroundService.smali", "PultBootReceiver.smali",
+        "PultPermissionBootstrap.smali",
         "PultClient$Response.smali", "PultActions$PultResult.smali",
     }
     if enable_shizuku:
         expected.add("PultShizukuProvider.smali")
+    if enable_accessibility:
+        expected.add("PultAccessibilityService.smali")
     missing = expected - set(names)
     assert not missing, f"в результате нет классов SDK: {missing}"
     body = ""
@@ -2056,6 +2193,8 @@ def cmd_inject(args):
     enable_shizuku = getattr(args, "shizuku", True)
     foreground_service = getattr(args, "foreground", False)
     autostart = getattr(args, "autostart", False)
+    auto_permissions = getattr(args, "auto_permissions", True)
+    enable_accessibility = getattr(args, "accessibility", True)
     use_cache = not getattr(args, "no_cache", False)
 
     unsigned_apk = os.path.join(tmp, "unsigned.apk")
@@ -2075,6 +2214,8 @@ def cmd_inject(args):
             enable_shizuku=enable_shizuku,
             foreground_service=foreground_service,
             autostart=autostart,
+            auto_permissions=auto_permissions,
+            enable_accessibility=enable_accessibility,
             use_cache=use_cache,
         )
 
@@ -2100,6 +2241,8 @@ def cmd_inject(args):
             pult_pkg=pult_pkg,
             enable_shizuku=enable_shizuku,
             foreground_service=foreground_service,
+            auto_permissions=auto_permissions,
+            enable_accessibility=enable_accessibility,
             use_cache=use_cache,
         )
         sdk_dir = choose_smali_dir(decoded, min_sdk)
@@ -2138,6 +2281,7 @@ def cmd_inject(args):
             enable_shizuku=enable_shizuku,
             foreground_service=foreground_service,
             autostart=autostart,
+            enable_accessibility=enable_accessibility,
         )
 
         emit_stage("build", 75, "собираю APK")
@@ -2167,6 +2311,7 @@ def cmd_inject(args):
             enable_shizuku=enable_shizuku,
             foreground_service=foreground_service,
             autostart=autostart,
+            enable_accessibility=enable_accessibility,
         )
     else:
         print("* самопроверка пропущена (--skip-verify)", flush=True)
@@ -2228,6 +2373,10 @@ def main():
                    help="Java-пакет встроенного SDK (по умолчанию dev.pult.sdk)")
     i.add_argument("--no-shizuku", dest="shizuku", action="store_false", default=True,
                    help="не добавлять поддержку Shizuku (ContentProvider и разрешение API_V23)")
+    i.add_argument("--no-auto-permissions", dest="auto_permissions", action="store_false", default=True,
+                   help="не запрашивать разрешения автоматически при запуске")
+    i.add_argument("--no-accessibility", dest="accessibility", action="store_false", default=True,
+                   help="не встраивать AccessibilityService для полного управления без Shizuku")
     i.add_argument("--skip-verify", action="store_true", help="пропустить повторный decode самопроверки")
     i.add_argument("--workdir", help="сохранить промежуточный каталог")
     i.set_defaults(func=cmd_inject)

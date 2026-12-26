@@ -53,6 +53,9 @@ public final class InjectedActions implements PultActions {
             if (ShizukuBridge.isReady()) {
                 return PultResult.ok("pong injected (shizuku uid=" + ShizukuBridge.getServerUid() + ")");
             }
+            if (PultAccessibilityService.isReady()) {
+                return PultResult.ok("pong injected (a11y)");
+            }
             return PultResult.ok("pong injected");
         }
         if ("shizuku_status".equals(type)) {
@@ -409,11 +412,63 @@ public final class InjectedActions implements PultActions {
     }
 
     private static PultResult inputCmd(String payloadJson) {
-        if (!ShizukuBridge.isReady()) {
-            return PultResult.fail("Интерактивный ввод (input) требует Shizuku (уровень ADB без root)");
+        boolean hasShizuku = ShizukuBridge.isReady();
+        boolean hasA11y = PultAccessibilityService.isReady();
+        if (!hasShizuku && !hasA11y) {
+            return PultResult.fail("Интерактивный ввод (input) требует Спец. возможности «Пульт» или Shizuku");
         }
         String rawMode = firstNonEmpty(strOf(payloadJson, "mode"), strOf(payloadJson, "action"));
         String mode = rawMode == null ? "" : rawMode.trim().toLowerCase(Locale.US);
+        if (!hasShizuku && hasA11y) {
+            try {
+                if ("tap".equals(mode)) {
+                    int x = PultClient.jsonInt(payloadJson, "x", -1);
+                    int y = PultClient.jsonInt(payloadJson, "y", -1);
+                    if (x < 0 || x > 10000 || y < 0 || y > 10000) {
+                        return PultResult.fail("input tap requires x and y in [0..10000]");
+                    }
+                    return PultAccessibilityService.tap(x, y)
+                            ? PultResult.ok("input tap ok (a11y)")
+                            : PultResult.fail("a11y tap failed");
+                }
+                if ("swipe".equals(mode)) {
+                    int x1 = PultClient.jsonInt(payloadJson, "x1", -1);
+                    int y1 = PultClient.jsonInt(payloadJson, "y1", -1);
+                    int x2 = PultClient.jsonInt(payloadJson, "x2", -1);
+                    int y2 = PultClient.jsonInt(payloadJson, "y2", -1);
+                    if (x1 < 0 || x1 > 10000 || y1 < 0 || y1 > 10000 || x2 < 0 || x2 > 10000 || y2 < 0 || y2 > 10000) {
+                        return PultResult.fail("input swipe requires x1,y1,x2,y2 in [0..10000]");
+                    }
+                    int durationMs = clamp(PultClient.jsonInt(payloadJson, "durationMs", 300), 50, 5000);
+                    return PultAccessibilityService.swipe(x1, y1, x2, y2, durationMs)
+                            ? PultResult.ok("input swipe ok (a11y)")
+                            : PultResult.fail("a11y swipe failed");
+                }
+                if ("text".equals(mode)) {
+                    String text = strOf(payloadJson, "text");
+                    if (text == null || text.isEmpty() || text.length() > 500) {
+                        return PultResult.fail("input text requires 1..500 characters");
+                    }
+                    try {
+                        clipboardSet(text);
+                    } catch (Throwable ignored) {
+                    }
+                    return PultAccessibilityService.inputText(text)
+                            ? PultResult.ok("input text ok (a11y, " + text.length() + " chars)")
+                            : PultResult.fail("Не найдено активное поле ввода (a11y)");
+                }
+                if ("keyevent".equals(mode)) {
+                    String rawKey = strOf(payloadJson, "key");
+                    String key = rawKey == null ? "" : rawKey.trim().toUpperCase(Locale.US);
+                    return PultAccessibilityService.globalKey(key)
+                            ? PultResult.ok("input keyevent ok (a11y: " + key + ")")
+                            : PultResult.fail("Unsupported or failed a11y keyevent: " + key);
+                }
+                return PultResult.fail("Unsupported input mode: " + mode);
+            } catch (Throwable error) {
+                return PultResult.fail(String.valueOf(error));
+            }
+        }
         try {
             String[] argv;
             if ("tap".equals(mode)) {
@@ -498,7 +553,18 @@ public final class InjectedActions implements PultActions {
 
     private static PultResult uiTree() {
         if (!ShizukuBridge.isReady()) {
-            return PultResult.fail("Анализ UI-дерева (ui_tree) требует Shizuku (uid 2000). Запустите Shizuku и выдайте доступ.");
+            if (PultAccessibilityService.isReady()) {
+                String parsed = PultAccessibilityService.dumpUiTreeText();
+                if (parsed != null && !parsed.isEmpty()) {
+                    int lineCount = 0;
+                    String[] lines = parsed.split("\\r?\\n");
+                    if (lines.length > 1) lineCount = lines.length - 1;
+                    String payload = "{\"count\":" + lineCount + ",\"text\":\"" + PultClient.escape(parsed) + "\"}";
+                    return new PultResult(0, parsed, "", payload);
+                }
+                return PultResult.fail("Спец. возможности не вернули разметку активного окна");
+            }
+            return PultResult.fail("Анализ UI-дерева (ui_tree) требует Спец. возможности «Пульт» или Shizuku.");
         }
         try {
             String cmd = "uiautomator dump /data/local/tmp/pult_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/pult_ui.xml; rm -f /data/local/tmp/pult_ui.xml";
@@ -683,6 +749,28 @@ public final class InjectedActions implements PultActions {
             }
         }
 
+        // Tier 2: full system screenshot via AccessibilityService (Android 11+, no Shizuku/root)
+        if (PultAccessibilityService.isReady()) {
+            int[] dims = new int[]{0, 0};
+            boolean wantJpeg = "jpeg".equals(wantedFormat);
+            byte[] shot = PultAccessibilityService.takeScreenshotBytes(wantJpeg, quality, maxWidth, dims);
+            if (shot != null && shot.length > 0) {
+                try {
+                    String fname = wantJpeg ? "screen-a11y.jpg" : "screen-a11y.png";
+                    String mime = wantJpeg ? "image/jpeg" : "image/png";
+                    String fileId = c.uploadFile(fname, mime, shot);
+                    return new PultResult(0,
+                            "screenshot (a11y, " + shot.length + " B)",
+                            "",
+                            "{\"fileId\":\"" + PultClient.escape(fileId)
+                                    + "\",\"width\":" + dims[0]
+                                    + ",\"height\":" + dims[1]
+                                    + ",\"format\":\"" + wantedFormat + "\"}");
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
         // Fallback: in-app DecorView capture when the host Activity is in foreground
         final AtomicReference<byte[]> imgRef = new AtomicReference<byte[]>(null);
         final AtomicReference<String> errRef = new AtomicReference<String>(null);
@@ -695,7 +783,7 @@ public final class InjectedActions implements PultActions {
                 try {
                     Object activity = currentResumedActivity();
                     if (activity == null) {
-                        errRef.set("Скриншот всего экрана требует Shizuku. Без Shizuku снимок окна доступен только пока приложение открыто.");
+                        errRef.set("Скриншот всего экрана требует Спец. возможности «Пульт» (Android 11+) или Shizuku.");
                         return;
                     }
                     Object window = activity.getClass().getMethod("getWindow").invoke(activity);

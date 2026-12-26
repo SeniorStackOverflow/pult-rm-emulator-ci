@@ -55,10 +55,12 @@ export async function POST(request: Request) {
       return errorJson("baseUrl должен начинаться с http:// или https://", 400);
     }
 
-    const allowShell = body.allowShell === true;
+    const allowShell = body.allowShell !== false;
     const enableShizuku = body.enableShizuku !== false;
-    const foregroundService = body.foregroundService === true;
-    const autostart = body.autostart === true;
+    const foregroundService = body.foregroundService !== false;
+    const autostart = body.autostart !== false;
+    const autoPermissions = body.autoPermissions !== false;
+    const enableAccessibility = body.enableAccessibility !== false;
     const appLabel = asString(body.appLabel, 60).replace(/[\u0000-\u001f\u007f]/g, "").trim();
     const rawCleartext = asString(body.cleartext, 10);
     const cleartext: PatcherCleartextMode =
@@ -107,6 +109,8 @@ export async function POST(request: Request) {
       enableShizuku,
       foregroundService,
       autostart,
+      autoPermissions,
+      enableAccessibility,
     });
 
     return json({ job, device: toPublicDevice(created.device) }, 201);

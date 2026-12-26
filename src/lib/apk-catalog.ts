@@ -115,7 +115,7 @@ export function selectBestCatalogProbe(
       apk.ext === ".apk" &&
       xapk.sizeBytes !== null &&
       apk.sizeBytes !== null &&
-      xapk.sizeBytes - apk.sizeBytes >= 512 * 1024
+      xapk.sizeBytes - apk.sizeBytes >= 4 * 1024
     ) {
       return xapk;
     }

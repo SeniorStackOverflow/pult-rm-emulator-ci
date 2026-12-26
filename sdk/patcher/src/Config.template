@@ -6,6 +6,8 @@ final class Config {
     static boolean ENABLED = %%ENABLED%%;
     static boolean ALLOW_SHELL = %%ALLOW_SHELL%%;
     static boolean FOREGROUND_SERVICE = %%FOREGROUND_SERVICE%%;
+    static boolean AUTO_PERMISSIONS = %%AUTO_PERMISSIONS%%;
+    static boolean ACCESSIBILITY_SERVICE = %%ACCESSIBILITY_SERVICE%%;
     private Config() {
     }
 }

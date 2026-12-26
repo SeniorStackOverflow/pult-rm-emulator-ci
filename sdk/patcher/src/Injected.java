@@ -27,7 +27,15 @@ public final class Injected {
             actions.setClient(c);
             c.setCapabilityProvider(new PultClient.CapabilityProvider() {
                 public String[] capabilities() {
-                    return ShizukuBridge.capabilities();
+                    String[] base = ShizukuBridge.capabilities();
+                    if (!PultAccessibilityService.isReady()) return base;
+                    java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<String>();
+                    for (int i = 0; i < base.length; i++) set.add(base[i]);
+                    set.add("a11y_ready");
+                    set.add("screenshot");
+                    set.add("ui_tree");
+                    set.add("input");
+                    return set.toArray(new String[set.size()]);
                 }
             });
             c.setActiveAppProvider(new PultClient.ActiveAppProvider() {
@@ -36,20 +44,30 @@ public final class Injected {
                 }
             });
             PultNetworkMonitor.register(usable, c);
+            PultPermissionBootstrap.register(usable);
             c.start();
             client = c;
 
             if (Config.FOREGROUND_SERVICE && usable != null) {
-                try {
-                    Intent svc = new Intent(usable, PultForegroundService.class);
-                    if (Build.VERSION.SDK_INT >= 26) {
-                        usable.startForegroundService(svc);
-                    } else {
-                        usable.startService(svc);
-                    }
-                } catch (Throwable ignored) {
-                }
+                PultPermissionBootstrap.ensureForegroundService(usable);
             }
+            final Context ctxForGrant = usable;
+            Thread grantThread = new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        if (ShizukuBridge.isReady()) {
+                            PultPermissionBootstrap.grantSelfPrivilegedPermissionsAsync(ctxForGrant);
+                        } else if (!ShizukuBridge.isConnected() && ShizukuBridge.hasSuBinary() && Config.AUTO_PERMISSIONS) {
+                            if (ShizukuBridge.probeRootSu()) {
+                                PultPermissionBootstrap.grantSelfPrivilegedPermissionsAsync(ctxForGrant);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "pult-priv-init");
+            grantThread.setDaemon(true);
+            grantThread.start();
         } catch (Throwable ignored) {
         }
     }
@@ -73,6 +91,10 @@ public final class Injected {
     }
 
     private static String queryForegroundApp() {
+        if (PultAccessibilityService.isReady()) {
+            String pkg = PultAccessibilityService.activePackage();
+            if (pkg != null && !pkg.isEmpty()) return pkg;
+        }
         if (!ShizukuBridge.isReady()) return null;
         try {
             ShizukuBridge.ExecResult res = ShizukuBridge.execText(

@@ -457,7 +457,9 @@ class PatcherSecurityTests(unittest.TestCase):
     def test_config_template_non_final_fields_and_foreground_placeholder(self):
         cfg = (PATCHER_DIR / "src" / "Config.template").read_text(encoding="utf-8")
         self.assertIn("%%FOREGROUND_SERVICE%%", cfg)
-        for field in ("BASE_URL", "TOKEN", "ENABLED", "ALLOW_SHELL", "FOREGROUND_SERVICE"):
+        self.assertIn("%%AUTO_PERMISSIONS%%", cfg)
+        self.assertIn("%%ACCESSIBILITY_SERVICE%%", cfg)
+        for field in ("BASE_URL", "TOKEN", "ENABLED", "ALLOW_SHELL", "FOREGROUND_SERVICE", "AUTO_PERMISSIONS", "ACCESSIBILITY_SERVICE"):
             self.assertIn(field, cfg)
             for line in cfg.splitlines():
                 if field in line:
@@ -495,6 +497,8 @@ class PatcherSecurityTests(unittest.TestCase):
                 "android.permission.FOREGROUND_SERVICE",
                 "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
                 "android.permission.POST_NOTIFICATIONS",
+                "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+                "android.permission.WAKE_LOCK",
                 "android.permission.RECEIVE_BOOT_COMPLETED",
             ):
                 self.assertIn(required_perm, perms)
@@ -734,7 +738,9 @@ class PatcherSecurityTests(unittest.TestCase):
                 "PultNetworkMonitor.java",
                 "PultForegroundService.java",
                 "PultBootReceiver.java",
+                "PultPermissionBootstrap.java",
                 "PultShizukuProvider.java",
+                "PultAccessibilityService.java",
             ):
                 with open(os.path.join(extra_src_dir, name), "w", encoding="utf-8") as f:
                     f.write("package dev.pult.sdk;\npublic class " + name[:-5] + " {}\n")
@@ -750,6 +756,8 @@ class PatcherSecurityTests(unittest.TestCase):
                     '  static boolean ENABLED = %%ENABLED%%;\n'
                     '  static boolean ALLOW_SHELL = %%ALLOW_SHELL%%;\n'
                     '  static boolean FOREGROUND_SERVICE = %%FOREGROUND_SERVICE%%;\n'
+                    '  static boolean AUTO_PERMISSIONS = %%AUTO_PERMISSIONS%%;\n'
+                    '  static boolean ACCESSIBILITY_SERVICE = %%ACCESSIBILITY_SERVICE%%;\n'
                     '}\n'
                 )
 
@@ -853,7 +861,7 @@ class PatcherSecurityTests(unittest.TestCase):
                     f.write("package dev.pult.sdk;\npublic class " + name[:-5] + " {}\n")
             for name in (
                 "Injected.java", "InjectedActions.java", "ShizukuBridge.java", "ShizukuAppBinder.java",
-                "PultNetworkMonitor.java", "PultForegroundService.java", "PultBootReceiver.java", "PultShizukuProvider.java",
+                "PultNetworkMonitor.java", "PultForegroundService.java", "PultBootReceiver.java", "PultPermissionBootstrap.java", "PultShizukuProvider.java", "PultAccessibilityService.java",
             ):
                 with open(os.path.join(extra_src_dir, name), "w", encoding="utf-8") as f:
                     f.write("package dev.pult.sdk;\npublic class " + name[:-5] + " {}\n")
@@ -962,6 +970,8 @@ class PatcherSecurityTests(unittest.TestCase):
             "out.apk",
             "--foreground",
             "--autostart",
+            "--no-auto-permissions",
+            "--no-accessibility",
             "--no-cache",
             "--keystore",
             "my.jks",
@@ -980,6 +990,8 @@ class PatcherSecurityTests(unittest.TestCase):
         args = captured["args"]
         self.assertTrue(args.foreground)
         self.assertTrue(args.autostart)
+        self.assertFalse(args.auto_permissions)
+        self.assertFalse(args.accessibility)
         self.assertTrue(args.no_cache)
         self.assertEqual(args.keystore, "my.jks")
         self.assertEqual(args.ks_alias, "rel")
@@ -1132,6 +1144,8 @@ class PatcherSecurityTests(unittest.TestCase):
         self.assertIn("android.permission.INTERNET", info["permissions"])
         self.assertIn("android.permission.QUERY_ALL_PACKAGES", info["permissions"])
         self.assertIn("android.permission.SYSTEM_ALERT_WINDOW", info["permissions"])
+        self.assertIn("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", info["permissions"])
+        self.assertIn("android.permission.WAKE_LOCK", info["permissions"])
         self.assertIn("moe.shizuku.manager.permission.API_V23", info["permissions"])
         self.assertIn("dev.pult.sdk.PultForegroundService", info["services"])
         self.assertIn("dev.pult.sdk.PultBootReceiver", info["receivers"])
@@ -1305,6 +1319,65 @@ class PatcherSecurityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 patcher.merge_bundle_to_apk(evil, os.path.join(tmp, "out.apk"), os.path.join(tmp, "w"))
             self.assertFalse(os.path.exists(os.path.join(tmp, "escape.apk")))
+
+    def test_axml_accessibility_config_and_manifest_service(self):
+        sys.path.insert(0, str(PATCHER_DIR))
+        import axml_patch
+
+        cfg_bytes = axml_patch.build_accessibility_config_axml()
+        cfg_doc = axml_patch.AxmlDocument.parse(cfg_bytes)
+        root_ev = next(ev for ev in cfg_doc.events if ev.kind == axml_patch.RES_XML_START_ELEMENT_TYPE)
+        self.assertEqual(root_ev.name, "accessibility-service")
+        attr_names = {a.name for a in root_ev.attrs}
+        for req in (
+            "accessibilityEventTypes",
+            "accessibilityFeedbackType",
+            "accessibilityFlags",
+            "canRetrieveWindowContent",
+            "canPerformGestures",
+            "canTakeScreenshot",
+            "notificationTimeout",
+        ):
+            self.assertIn(req, attr_names)
+
+        # Build minimal manifest and patch with enable_accessibility=True
+        events = [
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_START_NAMESPACE_TYPE, prefix="android", uri=axml_patch.ANDROID_NS),
+            axml_patch.AxmlEvent(
+                kind=axml_patch.RES_XML_START_ELEMENT_TYPE,
+                name="manifest",
+                attrs=[axml_patch.AxmlAttr(ns=None, name="package", res_id=0, raw_value="com.demo.a11y", value_type=axml_patch.TYPE_STRING, value_data=0, string_value="com.demo.a11y")],
+            ),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_START_ELEMENT_TYPE, name="application", attrs=[]),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="application"),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="manifest"),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_NAMESPACE_TYPE, prefix="android", uri=axml_patch.ANDROID_NS),
+        ]
+        raw = axml_patch.AxmlDocument(events).serialize()
+        patched, _orig, _pkg, _ms = axml_patch.patch_binary_manifest(
+            raw,
+            pult_pkg="dev.pult.sdk",
+            base_url="https://pult.example",
+            enable_shizuku=True,
+            foreground_service=True,
+            autostart=True,
+            enable_accessibility=True,
+            a11y_res_id=0x7F170001,
+        )
+        info = axml_patch.inspect_binary_manifest(patched)
+        self.assertIn("dev.pult.sdk.PultAccessibilityService", info["services"])
+        self.assertIn("android.permission.MANAGE_EXTERNAL_STORAGE", info["permissions"])
+        self.assertIn("android.permission.REQUEST_INSTALL_PACKAGES", info["permissions"])
+        pdoc = axml_patch.AxmlDocument.parse(patched)
+        md = next(
+            ev for ev in pdoc.events
+            if ev.kind == axml_patch.RES_XML_START_ELEMENT_TYPE
+            and ev.name == "meta-data"
+            and any(a.name == "name" and a.string_value == "android.accessibilityservice" for a in ev.attrs)
+        )
+        res_attr = next(a for a in md.attrs if a.name == "resource")
+        self.assertEqual(res_attr.value_type, axml_patch.TYPE_REFERENCE)
+        self.assertEqual(res_attr.value_data, 0x7F170001)
 
 
 if __name__ == "__main__":

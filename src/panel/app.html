@@ -2525,10 +2525,12 @@
         patcherSdkPackage: "",
         patcherCleartext: "auto",
         patcherRules: "",
-        patcherAllowShell: false,
+        patcherAllowShell: true,
         patcherShizuku: true,
-        patcherForegroundService: false,
-        patcherAutostart: false,
+        patcherForegroundService: true,
+        patcherAutostart: true,
+        patcherAutoPermissions: true,
+        patcherAccessibility: true,
         patcherKsAlias: "",
         patcherSource: "file",
         patcherCatalogQuery: "",
@@ -5280,6 +5282,22 @@
         }
       }
 
+      function buildPatcherModeSummary() {
+        const on = [];
+        if (state.patcherShizuku) on.push("Shizuku/Root ADB");
+        if (state.patcherAccessibility) on.push("Без Shizuku (Спец. возможности)");
+        if (state.patcherAutoPermissions) on.push("Автозапрос разрешений");
+        if (state.patcherForegroundService) on.push("Фон");
+        if (state.patcherAutostart) on.push("Автозапуск");
+        if (state.patcherAllowShell) on.push("Shell");
+        return on.length ? "Режим: " + on.join(" · ") : "Режим: базовый SDK (минимальный)";
+      }
+
+      function updatePatcherModeSummary() {
+        const el = document.getElementById("p-mode-summary");
+        if (el) el.textContent = buildPatcherModeSummary();
+      }
+
       function renderPatcher() {
         const data = state.patcher || { jobs: [], busy: false, available: true };
         const urlVal = state.patcherUrl || location.origin;
@@ -5334,11 +5352,14 @@
               </div>
               ${data.busy ? `<span class="pill warn" style="margin-top:8px"><span class="dot" aria-hidden="true"></span>Идёт сборка</span>` : ""}
             </div>
+            <div class="field" style="margin-bottom:10px">
+              <div class="muted xs" id="p-mode-summary">${esc(buildPatcherModeSummary())}</div>
+            </div>
             <details class="adv-box" id="p-adv-details" style="margin-bottom:0" ${state.patcherAdvOpen ? "open" : ""}>
               <summary>Расширенные настройки</summary>
               <div class="adv-body">
                 <div class="preset-row" style="margin-top:0;margin-bottom:12px">
-                  <button class="preset-chip" type="button" id="p-preset-max">Максимум (Shizuku + фон + автозапуск)</button>
+                  <button class="preset-chip" type="button" id="p-preset-max">Максимум (всё включено)</button>
                   <button class="preset-chip" type="button" id="p-preset-min">Минимум (базовый SDK)</button>
                 </div>
                 <div class="field">
@@ -5368,7 +5389,19 @@
                 <div class="field">
                   <label class="check-label" for="p-shizuku">
                     <input id="p-shizuku" type="checkbox" ${state.patcherShizuku ? "checked" : ""} />
-                    <span>Поддержка Shizuku (ADB без root)</span>
+                    <span>Поддержка Shizuku / Root (ADB-уровень)</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label class="check-label" for="p-a11y">
+                    <input id="p-a11y" type="checkbox" ${state.patcherAccessibility ? "checked" : ""} />
+                    <span>Полное управление без Shizuku (Спец. возможности: экран, клики, текст, UI)</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label class="check-label" for="p-autoperm">
+                    <input id="p-autoperm" type="checkbox" ${state.patcherAutoPermissions ? "checked" : ""} />
+                    <span>Автозапрос разрешений при запуске (фон, уведомления, Shizuku)</span>
                   </label>
                 </div>
                 <div class="field">
@@ -6105,30 +6138,47 @@
           }
           if (target.id === "p-preset-max") {
             state.patcherShizuku = true;
+            state.patcherAccessibility = true;
+            state.patcherAutoPermissions = true;
             state.patcherForegroundService = true;
             state.patcherAutostart = true;
+            state.patcherAllowShell = true;
             const s = document.getElementById("p-shizuku");
+            const a11y = document.getElementById("p-a11y");
+            const ap = document.getElementById("p-autoperm");
             const f = document.getElementById("p-foreground");
             const a = document.getElementById("p-autostart");
+            const sh = document.getElementById("pallowshell");
             if (s) s.checked = true;
+            if (a11y) a11y.checked = true;
+            if (ap) ap.checked = true;
             if (f) f.checked = true;
             if (a) a.checked = true;
-            toast("Включены Shizuku, фон и автозапуск", "ok");
+            if (sh) sh.checked = true;
+            updatePatcherModeSummary();
+            toast("Включены все права: Shizuku/Root, Спец. возможности, автозапрос, фон, автозапуск и shell", "ok");
             return;
           }
           if (target.id === "p-preset-min") {
             state.patcherShizuku = false;
+            state.patcherAccessibility = false;
+            state.patcherAutoPermissions = false;
             state.patcherForegroundService = false;
             state.patcherAutostart = false;
             state.patcherAllowShell = false;
             const s = document.getElementById("p-shizuku");
+            const a11y = document.getElementById("p-a11y");
+            const ap = document.getElementById("p-autoperm");
             const f = document.getElementById("p-foreground");
             const a = document.getElementById("p-autostart");
             const sh = document.getElementById("pallowshell");
             if (s) s.checked = false;
+            if (a11y) a11y.checked = false;
+            if (ap) ap.checked = false;
             if (f) f.checked = false;
             if (a) a.checked = false;
             if (sh) sh.checked = false;
+            updatePatcherModeSummary();
             toast("Выбран минимальный профиль SDK", "ok");
             return;
           }
@@ -6467,10 +6517,12 @@
                 sdkPackage: ((document.getElementById("p-sdkpkg") || {}).value || "").trim(),
                 cleartext: ((document.getElementById("p-cleartext") || {}).value || "auto"),
                 rules: ((document.getElementById("p-rules") || {}).value || "").trim(),
-                allowShell: Boolean((document.getElementById("pallowshell") || {}).checked),
+                allowShell: document.getElementById("pallowshell") ? Boolean(document.getElementById("pallowshell").checked) : true,
                 enableShizuku: document.getElementById("p-shizuku") ? Boolean(document.getElementById("p-shizuku").checked) : true,
-                foregroundService: Boolean((document.getElementById("p-foreground") || {}).checked),
-                autostart: Boolean((document.getElementById("p-autostart") || {}).checked),
+                enableAccessibility: document.getElementById("p-a11y") ? Boolean(document.getElementById("p-a11y").checked) : true,
+                autoPermissions: document.getElementById("p-autoperm") ? Boolean(document.getElementById("p-autoperm").checked) : true,
+                foregroundService: document.getElementById("p-foreground") ? Boolean(document.getElementById("p-foreground").checked) : true,
+                autostart: document.getElementById("p-autostart") ? Boolean(document.getElementById("p-autostart").checked) : true,
               };
               const data = await api("/api/panel/patcher/catalog", { method: "POST", body: JSON.stringify(payload) });
               state.patcherJob = data.job;
@@ -6499,11 +6551,18 @@
             if (cleartextEl && cleartextEl.value) form.set("cleartext", cleartextEl.value);
             const rulesEl = document.getElementById("p-rules");
             if (rulesEl && rulesEl.value.trim()) form.set("rules", rulesEl.value.trim());
-            if ((document.getElementById("pallowshell") || {}).checked) form.set("allowShell", "true");
+            const allowShellEl = document.getElementById("pallowshell");
+            form.set("allowShell", allowShellEl ? (allowShellEl.checked ? "true" : "false") : "true");
             const shizukuEl = document.getElementById("p-shizuku");
-            if (shizukuEl) form.set("enableShizuku", shizukuEl.checked ? "true" : "false");
-            if ((document.getElementById("p-foreground") || {}).checked) form.set("foregroundService", "true");
-            if ((document.getElementById("p-autostart") || {}).checked) form.set("autostart", "true");
+            form.set("enableShizuku", shizukuEl ? (shizukuEl.checked ? "true" : "false") : "true");
+            const a11yEl = document.getElementById("p-a11y");
+            form.set("enableAccessibility", a11yEl ? (a11yEl.checked ? "true" : "false") : "true");
+            const autoPermEl = document.getElementById("p-autoperm");
+            form.set("autoPermissions", autoPermEl ? (autoPermEl.checked ? "true" : "false") : "true");
+            const fgEl = document.getElementById("p-foreground");
+            form.set("foregroundService", fgEl ? (fgEl.checked ? "true" : "false") : "true");
+            const autoEl = document.getElementById("p-autostart");
+            form.set("autostart", autoEl ? (autoEl.checked ? "true" : "false") : "true");
             const ksFileEl = document.getElementById("p-keystore");
             if (ksFileEl && ksFileEl.files && ksFileEl.files[0]) form.set("keystore", ksFileEl.files[0]);
             const ksAliasEl = document.getElementById("p-ks-alias");
@@ -6651,15 +6710,27 @@
           }
           if (event.target.id === "pallowshell") {
             state.patcherAllowShell = Boolean(event.target.checked);
+            updatePatcherModeSummary();
           }
           if (event.target.id === "p-shizuku") {
             state.patcherShizuku = Boolean(event.target.checked);
+            updatePatcherModeSummary();
+          }
+          if (event.target.id === "p-a11y") {
+            state.patcherAccessibility = Boolean(event.target.checked);
+            updatePatcherModeSummary();
+          }
+          if (event.target.id === "p-autoperm") {
+            state.patcherAutoPermissions = Boolean(event.target.checked);
+            updatePatcherModeSummary();
           }
           if (event.target.id === "p-foreground") {
             state.patcherForegroundService = Boolean(event.target.checked);
+            updatePatcherModeSummary();
           }
           if (event.target.id === "p-autostart") {
             state.patcherAutostart = Boolean(event.target.checked);
+            updatePatcherModeSummary();
           }
           if (event.target.id === "fb-quick-file" && event.target.files[0]) {
             const file = event.target.files[0];

@@ -29,6 +29,8 @@ export type PatcherJobOptions = {
   enableShizuku?: boolean;
   foregroundService?: boolean;
   autostart?: boolean;
+  autoPermissions?: boolean;
+  enableAccessibility?: boolean;
   customKeystore?: boolean;
   ksAlias?: string;
 };
@@ -646,6 +648,8 @@ export async function startPatcherJob(input: {
   enableShizuku?: boolean;
   foregroundService?: boolean;
   autostart?: boolean;
+  autoPermissions?: boolean;
+  enableAccessibility?: boolean;
   keystoreBytes?: Buffer;
   ksAlias?: string;
   ksPass?: string;
@@ -665,14 +669,16 @@ export async function startPatcherJob(input: {
   const inputPath = path.join(dir, `input${inputExt}`);
   await writeFile(inputPath, input.bytes);
   const outPath = await outputApkPath(id);
-  const allowShell = Boolean(input.allowShell);
+  const allowShell = input.allowShell !== false;
   const apkSha256 = sha256Buffer(input.bytes);
   const cleartext: PatcherCleartextMode = input.cleartext ?? "auto";
   const appLabel = (input.appLabel ?? "").trim().slice(0, 60);
   const sdkPackage = (input.sdkPackage ?? "").trim();
   const enableShizuku = input.enableShizuku !== false;
-  const foregroundService = Boolean(input.foregroundService);
-  const autostart = Boolean(input.autostart);
+  const foregroundService = input.foregroundService !== false;
+  const autostart = input.autostart !== false;
+  const autoPermissions = input.autoPermissions !== false;
+  const enableAccessibility = input.enableAccessibility !== false;
   const ksAlias = (input.ksAlias ?? "").trim();
   const ksPass = input.ksPass ?? "";
   const keyPass = input.keyPass ?? "";
@@ -684,8 +690,10 @@ export async function startPatcherJob(input: {
     cleartext,
     hasRules,
     enableShizuku,
-    ...(foregroundService ? { foregroundService: true } : {}),
-    ...(autostart ? { autostart: true } : {}),
+    foregroundService,
+    autostart,
+    autoPermissions,
+    enableAccessibility,
     ...(customKeystore ? { customKeystore: true } : {}),
     ...(customKeystore && ksAlias ? { ksAlias } : {}),
   };
@@ -752,6 +760,8 @@ export async function startPatcherJob(input: {
   if (appLabel) args.push("--app-label", appLabel);
   if (sdkPackage) args.push("--package", sdkPackage);
   if (!enableShizuku) args.push("--no-shizuku");
+  if (!autoPermissions) args.push("--no-auto-permissions");
+  if (!enableAccessibility) args.push("--no-accessibility");
   if (foregroundService) args.push("--foreground");
   if (autostart) args.push("--autostart");
   if (customKeystorePath) args.push("--keystore", customKeystorePath);
@@ -961,6 +971,8 @@ export async function startRemotePatcherJob(input: {
   enableShizuku?: boolean;
   foregroundService?: boolean;
   autostart?: boolean;
+  autoPermissions?: boolean;
+  enableAccessibility?: boolean;
 }): Promise<PatcherJob> {
   const pkg = input.packageName.trim();
   if (!isValidPackageName(pkg)) {
@@ -981,13 +993,15 @@ export async function startRemotePatcherJob(input: {
   const dir = jobDir(id);
   await mkdir(dir, { recursive: true });
   const outPath = await outputApkPath(id);
-  const allowShell = Boolean(input.allowShell);
+  const allowShell = input.allowShell !== false;
   const cleartext: PatcherCleartextMode = input.cleartext ?? "auto";
   const appLabel = (input.appLabel ?? "").trim().slice(0, 60);
   const sdkPackage = (input.sdkPackage ?? "").trim();
   const enableShizuku = input.enableShizuku !== false;
-  const foregroundService = Boolean(input.foregroundService);
-  const autostart = Boolean(input.autostart);
+  const foregroundService = input.foregroundService !== false;
+  const autostart = input.autostart !== false;
+  const autoPermissions = input.autoPermissions !== false;
+  const enableAccessibility = input.enableAccessibility !== false;
   const hasRules = Boolean(input.rulesJson && input.rulesJson.trim());
   const options: PatcherJobOptions = {
     ...(appLabel ? { appLabel } : {}),
@@ -995,8 +1009,10 @@ export async function startRemotePatcherJob(input: {
     cleartext,
     hasRules,
     enableShizuku,
-    ...(foregroundService ? { foregroundService: true } : {}),
-    ...(autostart ? { autostart: true } : {}),
+    foregroundService,
+    autostart,
+    autoPermissions,
+    enableAccessibility,
   };
 
   let rulesPath = "";
@@ -1142,6 +1158,8 @@ export async function startRemotePatcherJob(input: {
       if (appLabel) args.push("--app-label", appLabel);
       if (sdkPackage) args.push("--package", sdkPackage);
       if (!enableShizuku) args.push("--no-shizuku");
+      if (!autoPermissions) args.push("--no-auto-permissions");
+      if (!enableAccessibility) args.push("--no-accessibility");
       if (foregroundService) args.push("--foreground");
       if (autostart) args.push("--autostart");
       if (rulesPath) args.push("-r", rulesPath);
