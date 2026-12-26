@@ -6,17 +6,23 @@ import java.io.OutputStream;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Enumeration;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Random;
 import java.util.Set;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Embeddable Пульт client for an Android app the developer controls.
@@ -38,6 +44,8 @@ public final class PultClient {
     private static final int MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024;
     private static final int MAX_JSON_DOWNLOAD_BYTES = 15 * 1024 * 1024;
     private static final long OFFLINE_SLEEP_MS = 300_000L;
+    private static final int SERVER_DISCOVERY_UDP_PORT = 17656;
+    private static final long SERVER_DISCOVERY_THROTTLE_MS = 15_000L;
     private static final char[] B64_CHARS =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
 
@@ -71,6 +79,7 @@ public final class PultClient {
     private volatile boolean networkAvailable = true;
     private volatile boolean networkWoken = false;
     private volatile boolean activeListenerRegistered = false;
+    private volatile long lastServerDiscoveryMs = 0L;
     private volatile boolean running;
     private Thread worker;
 
@@ -104,6 +113,93 @@ public final class PultClient {
         if (peerUrls.size() <= 1) return;
         peerIndex = (peerIndex + 1) % peerUrls.size();
         this.baseUrl = peerUrls.get(peerIndex);
+    }
+
+    private void discoverLanServerPeers() {
+        long now = System.currentTimeMillis();
+        if (now - lastServerDiscoveryMs < SERVER_DISCOVERY_THROTTLE_MS) return;
+        lastServerDiscoveryMs = now;
+        if (token == null || token.length() < 6) return;
+
+        DatagramSocket socket = null;
+        try {
+            String tokenPrefix = token.length() > 10 ? token.substring(0, 10) : token;
+            String tokenHashHex = sha256Hex(token);
+            if (tokenHashHex.isEmpty()) return;
+            byte[] nonceBytes = new byte[8];
+            random.nextBytes(nonceBytes);
+            String nonce = toHex(nonceBytes);
+
+            socket = new DatagramSocket();
+            socket.setBroadcast(true);
+            socket.setSoTimeout(1200);
+            byte[] probe = ("PULT_SERVER_DISCOVER " + tokenPrefix + " " + nonce).getBytes(StandardCharsets.UTF_8);
+            InetAddress bcast = InetAddress.getByName("255.255.255.255");
+            socket.send(new DatagramPacket(probe, probe.length, bcast, SERVER_DISCOVERY_UDP_PORT));
+
+            byte[] buf = new byte[2048];
+            DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+            socket.receive(pkt);
+            String json = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8);
+            if (!"pult-server-v1".equals(jsonString(json, "proto"))) return;
+            if (!nonce.equals(jsonString(json, "nonce"))) return;
+            String urlsJoined = jsonString(json, "urlsJoined");
+            String proof = jsonString(json, "proof");
+            if (urlsJoined.isEmpty() || proof.isEmpty()) return;
+            String expected = hmacSha256Hex(tokenHashHex, "pult-srv:" + nonce + ":" + urlsJoined);
+            if (!constantTimeEquals(expected, proof.trim().toLowerCase(Locale.US))) return;
+
+            String[] found = urlsJoined.split(",");
+            mergePeers(found);
+            synchronized (this) {
+                for (int i = 0; i < found.length; i++) {
+                    String norm = normalizeBaseUrl(found[i]);
+                    if (norm != null) {
+                        this.baseUrl = norm;
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (socket != null) {
+                try {
+                    socket.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return toHex(md.digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String hmacSha256Hex(String key, String data) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return toHex(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String toHex(byte[] bytes) {
+        char[] hex = "0123456789abcdef".toCharArray();
+        char[] out = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xFF;
+            out[i * 2] = hex[v >>> 4];
+            out[i * 2 + 1] = hex[v & 0x0F];
+        }
+        return new String(out);
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null) return false;
+        return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String normalizeBaseUrl(String raw) {
@@ -507,6 +603,9 @@ public final class PultClient {
             } catch (Exception error) {
                 last = error;
                 rotatePeer();
+                if (attempt == 2) {
+                    discoverLanServerPeers();
+                }
                 if (attempt < 3) {
                     Thread.sleep(400L * (1L << attempt));
                 }

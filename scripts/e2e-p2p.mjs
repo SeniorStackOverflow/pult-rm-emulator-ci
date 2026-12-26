@@ -1,4 +1,5 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import dgram from "node:dgram";
 import http from "node:http";
 
 const base = process.env.PULT_URL || "http://127.0.0.1:3000";
@@ -31,6 +32,8 @@ function makeHeaders(cookie, extra = {}) {
 
 // 1. Unauthenticated checks
 assert((await raw("/api/panel/p2p")).status === 401, "/api/panel/p2p unauth must return 401");
+const unauthP2pPage = await raw("/p2p");
+assert(unauthP2pPage.status === 302 && (unauthP2pPage.headers.get("location") || "").includes("/login"), "unauth /p2p must redirect to /login");
 assert((await raw("/api/p2p/handshake")).status === 401, "/api/p2p/handshake without secret must return 401");
 assert(
   (
@@ -52,11 +55,21 @@ assert(loginRes.status === 200, "login failed: " + loginRes.status);
 const cookie = (loginRes.headers.get("set-cookie") || "").split(";")[0];
 const h = makeHeaders(cookie);
 
-// 3. /p2p page renders cleanly
-const p2pHtmlRes = await raw("/p2p", { headers: { cookie } });
-assert(p2pHtmlRes.status === 200, "/p2p HTML failed: " + p2pHtmlRes.status);
-const p2pHtml = await p2pHtmlRes.text();
-assert(p2pHtml.includes("p2p-invite-code") && p2pHtml.includes("p2p-discover-btn"), "/p2p UI markers missing");
+// 3. /p2p redirects cleanly to / and panel UI contains no manual P2P nav/settings
+const p2pRedirectRes = await raw("/p2p", { headers: { cookie } });
+assert(p2pRedirectRes.status === 302 && (p2pRedirectRes.headers.get("location") || "").endsWith("/"), `authenticated /p2p must redirect to /, got ${p2pRedirectRes.status} ${p2pRedirectRes.headers.get("location")}`);
+const homeHtmlRes = await raw("/", { headers: { cookie } });
+assert(homeHtmlRes.status === 200, "/ HTML failed: " + homeHtmlRes.status);
+const homeHtml = await homeHtmlRes.text();
+assert(!homeHtml.includes('data-link="/p2p"') && !homeHtml.includes('href="/p2p"'), "panel HTML must not expose /p2p navigation");
+assert(!homeHtml.includes('id="p-p2p"') && !homeHtml.includes('id="p2p-invite-code"'), "panel HTML must not expose manual P2P controls");
+
+// 3b. /api/panel/me returns automatic LAN URLs and starts UDP server beacon
+const meRes = await raw("/api/panel/me", { headers: h });
+assert(meRes.status === 200, "GET /api/panel/me failed");
+const meJson = await meRes.json();
+assert(Array.isArray(meJson.lanUrls), "/api/panel/me must return lanUrls array");
+assert(typeof meJson.lanOrigin === "string", "/api/panel/me must return lanOrigin string");
 
 // 4. Node config & SSRF protection
 const getRes = await raw("/api/panel/p2p", { headers: h });
@@ -196,8 +209,44 @@ assert(proxyRes.status === 200, "federated proxy command failed: " + proxyRes.st
 const proxyJson = await proxyRes.json();
 assert(proxyJson.ok === true && proxyJson.command?.id, "federated proxy missing command");
 
+// 6b. Authenticated UDP server auto-discovery beacon (port 17656)
+const serverUdpPort = Number(process.env.PULT_P2P_SERVER_UDP_PORT || 17656);
+const udpProbe = (msg, timeoutMs = 1500) =>
+  new Promise((resolve) => {
+    const sock = dgram.createSocket("udp4");
+    let done = false;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { sock.close(); } catch {}
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    sock.on("error", () => finish(null));
+    sock.on("message", (data) => finish(data.toString("utf8")));
+    sock.send(Buffer.from(msg, "utf8"), serverUdpPort, "127.0.0.1", (err) => {
+      if (err) finish(null);
+    });
+  });
+
+const nonce = randomBytes(8).toString("hex");
+const devPrefix = created.device.tokenPrefix;
+assert(devPrefix && devPrefix.length >= 6, "created device missing tokenPrefix");
+const beaconRaw = await udpProbe(`PULT_SERVER_DISCOVER ${devPrefix} ${nonce}`, 2000);
+assert(beaconRaw, "UDP server beacon did not respond to valid tokenPrefix");
+const beacon = JSON.parse(beaconRaw);
+assert(beacon.proto === "pult-server-v1", "unexpected beacon proto");
+assert(beacon.nonce === nonce, "beacon nonce mismatch");
+assert(Array.isArray(beacon.urls) && beacon.urls.length > 0 && typeof beacon.urlsJoined === "string", "beacon urls missing");
+const expectedProof = createHmac("sha256", tokenHashHex).update(`pult-srv:${nonce}:${beacon.urlsJoined}`, "utf8").digest("hex");
+assert(beacon.proof === expectedProof, "beacon HMAC proof mismatch");
+
+const silentRaw = await udpProbe("PULT_SERVER_DISCOVER pc_unknown0 1234567890abcdef", 500);
+assert(silentRaw === null, "UDP server beacon must stay silent for unknown tokenPrefix");
+
 // Cleanup temp peer & device
 assert((await raw(`/api/panel/p2p/peers/${peer.id}`, { method: "DELETE", headers: h })).status === 200, "delete peer failed");
 assert((await raw(`/api/panel/devices/${deviceId}`, { method: "DELETE", headers: h })).status === 200, "delete device failed");
 
-console.log("p2p e2e ok (auth, SSRF, direct HMAC P2P, relay fallback, mesh federation + proxy, /p2p UI)");
+console.log("p2p e2e ok (auto-discovery, silent /p2p redirect, auth, SSRF, UDP HMAC beacon, direct HMAC P2P, relay fallback, mesh federation + proxy)");

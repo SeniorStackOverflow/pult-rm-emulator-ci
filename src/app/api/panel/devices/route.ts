@@ -1,3 +1,4 @@
+import { ensureAutoDiscovery } from "@/lib/p2p";
 import { createDevice, listDevices, toPublicDevice } from "@/lib/store";
 import { asString, readJson } from "@/lib/validate";
 import { requirePanel } from "@/lib/panel-auth";
@@ -8,6 +9,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const key = await requirePanel(request);
   if (key instanceof Response) return key;
+  ensureAutoDiscovery(key);
   const devices = await listDevices(key, { includeSimulator: false });
   return json({ devices: devices.map(toPublicDevice) });
 }

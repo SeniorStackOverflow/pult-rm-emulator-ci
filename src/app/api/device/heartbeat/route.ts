@@ -1,6 +1,6 @@
 import { deviceUserId, requireDevice } from "@/lib/device-auth";
 import { parseHeartbeat } from "@/lib/heartbeat";
-import { getActivePeerUrlsForUser } from "@/lib/p2p";
+import { collectAutoPeerUrls, ensureServerDiscoveryBeacon } from "@/lib/p2p";
 import { applyHeartbeat, insertEvent, syncBridgeTargets, type BridgeTarget } from "@/lib/store";
 import { asBool, asRecord, asString, readJson } from "@/lib/validate";
 import { errorJson, json } from "@/lib/viewer";
@@ -52,7 +52,8 @@ export async function POST(request: Request) {
         asRecord(event.payload),
       );
     }
-    const peers = await getActivePeerUrlsForUser(deviceUserId(device)).catch(() => []);
+    ensureServerDiscoveryBeacon();
+    const peers = await collectAutoPeerUrls(deviceUserId(device)).catch(() => []);
     return json({ ok: true, deviceId: device.id, serverTime: new Date().toISOString(), peers });
   } catch (error) {
     const message = error instanceof Error ? error.message : "bad_request";

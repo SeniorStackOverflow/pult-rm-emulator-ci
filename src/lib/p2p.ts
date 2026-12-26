@@ -1,7 +1,9 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import dgram from "node:dgram";
 import os from "node:os";
+import { findUserById } from "./accounts";
 import { sql } from "./db";
+import { discoverHostTargets, hostTools, syncLocalBridge } from "./host-tools";
 import { hashesEqual, hashToken, newId } from "./ids";
 import { completeCommandDirect, updateDeviceP2pEndpoint } from "./store";
 import type { CommandType, DeviceRow, PublicDevice } from "./types";
@@ -9,7 +11,14 @@ import { asRecord, iso, parseJsonField } from "./validate";
 
 export const P2P_DEFAULT_HTTP_PORT = 17654;
 export const P2P_DEFAULT_UDP_PORT = 17655;
+export const P2P_SERVER_UDP_PORT = Number(process.env.PULT_P2P_SERVER_UDP_PORT || 17656);
+const AUTO_DISCOVERY_THROTTLE_MS = 20_000;
 const INVITE_PREFIX = "pult-p2p://";
+
+const p2pGlobal = globalThis as unknown as {
+  pultServerUdpBeaconStarted?: boolean;
+  pultAutoDiscoveryAt?: Map<string, number>;
+};
 
 type P2pNodeRow = {
   user_id: string;
@@ -324,6 +333,130 @@ export async function getActivePeerUrlsForUser(userId: string): Promise<string[]
   return rows.map((r) => r.url).filter((u) => isSafeP2pPeerUrl(u));
 }
 
+export async function collectAutoPeerUrls(
+  userId: string,
+  baseUrl?: string,
+  explicit?: string,
+): Promise<string[]> {
+  const normalizedBase =
+    baseUrl && isSafeP2pPeerUrl(baseUrl) ? normalizePeerUrl(baseUrl) : "";
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string) => {
+    const trimmed = (raw || "").trim();
+    if (!trimmed || !isSafeP2pPeerUrl(trimmed)) return;
+    const norm = normalizePeerUrl(trimmed);
+    if (normalizedBase && norm === normalizedBase) return;
+    if (seen.has(norm) || out.length >= 12) return;
+    seen.add(norm);
+    out.push(norm);
+  };
+
+  if (explicit) {
+    for (const part of explicit.split(/[\s,;]+/)) push(part);
+  }
+  const [activePeers, lanUrls] = await Promise.all([
+    getActivePeerUrlsForUser(userId).catch(() => [] as string[]),
+    Promise.resolve(detectLocalLanUrls()),
+  ]);
+  for (const u of activePeers) push(u);
+  for (const u of lanUrls) push(u);
+  return out;
+}
+
+export function ensureServerDiscoveryBeacon(): void {
+  if (p2pGlobal.pultServerUdpBeaconStarted) return;
+  p2pGlobal.pultServerUdpBeaconStarted = true;
+  try {
+    const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
+    socket.on("error", () => {
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+      p2pGlobal.pultServerUdpBeaconStarted = false;
+    });
+    socket.on("message", (msg, rinfo) => {
+      const text = msg.toString("utf8").trim();
+      const parts = text.split(/\s+/);
+      if (parts.length !== 3 || parts[0] !== "PULT_SERVER_DISCOVER") return;
+      const tokenPrefix = parts[1];
+      const nonce = parts[2];
+      if (tokenPrefix.length < 6 || tokenPrefix.length > 20) return;
+      if (nonce.length < 8 || nonce.length > 64 || !/^[A-Za-z0-9_-]+$/.test(nonce)) return;
+      void (async () => {
+        try {
+          const rows = await sql<{ token_hash: string }>(
+            `select token_hash from devices where token_prefix = $1 and revoked_at is null limit 5`,
+            [tokenPrefix],
+          );
+          if (!rows.length) return;
+          const detected = detectLocalLanUrls();
+          const urls = detected.length
+            ? detected
+            : [`http://127.0.0.1:${Number(process.env.PORT || 3000)}`];
+          const urlsJoined = urls.join(",");
+          for (const row of rows) {
+            if (!row.token_hash) continue;
+            const proof = createHmac("sha256", row.token_hash)
+              .update(`pult-srv:${nonce}:${urlsJoined}`, "utf8")
+              .digest("hex");
+            const reply = Buffer.from(
+              JSON.stringify({ proto: "pult-server-v1", nonce, urls, urlsJoined, proof }),
+              "utf8",
+            );
+            socket.send(reply, rinfo.port, rinfo.address, () => {});
+          }
+        } catch {
+          // stay silent on errors
+        }
+      })();
+    });
+    socket.bind(P2P_SERVER_UDP_PORT, () => {
+      try {
+        socket.unref();
+      } catch {
+        // ignore
+      }
+    });
+  } catch {
+    p2pGlobal.pultServerUdpBeaconStarted = false;
+  }
+}
+
+export function ensureAutoDiscovery(userId: string): void {
+  ensureServerDiscoveryBeacon();
+  if (!userId) return;
+  if (!p2pGlobal.pultAutoDiscoveryAt) {
+    p2pGlobal.pultAutoDiscoveryAt = new Map<string, number>();
+  }
+  const now = Date.now();
+  const last = p2pGlobal.pultAutoDiscoveryAt.get(userId) || 0;
+  if (now - last < AUTO_DISCOVERY_THROTTLE_MS) return;
+  p2pGlobal.pultAutoDiscoveryAt.set(userId, now);
+
+  void (async () => {
+    await Promise.allSettled([
+      discoverLanP2PDevices(userId, 1_200).catch(() => {}),
+      probeAllPeers(userId).catch(() => {}),
+    ]);
+    if (process.env.PULT_DISABLE_AUTO_BRIDGE === "1") return;
+    try {
+      const user = await findUserById(userId);
+      if (user?.username !== "owner") return;
+      const tools = hostTools();
+      if (!tools.adb && !tools.idb) return;
+      const targets = await discoverHostTargets();
+      if (targets.length > 0) {
+        await syncLocalBridge(userId);
+      }
+    } catch {
+      // silent background discovery
+    }
+  })();
+}
+
 export async function addPeer(
   userId: string,
   input: { inviteCode?: string; url?: string; secret?: string; name?: string },
@@ -533,7 +666,10 @@ export async function tryDirectP2PCommand(
       body: bodyStr,
       signal: controller.signal,
     });
-    if (!res.ok) return { delivered: false };
+    if (!res.ok) {
+      ensureAutoDiscovery(userId);
+      return { delivered: false };
+    }
     const data = asRecord(await res.json());
     const latencyMs = Date.now() - started;
     const exitCode = typeof data.exitCode === "number" ? data.exitCode : data.ok === false ? 1 : 0;
@@ -547,6 +683,7 @@ export async function tryDirectP2PCommand(
     await completeCommandDirect(commandId, { exitCode, stdout, stderr, payload: resultPayload });
     return { delivered: true, latencyMs };
   } catch {
+    ensureAutoDiscovery(userId);
     return { delivered: false };
   } finally {
     clearTimeout(timer);

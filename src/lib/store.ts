@@ -368,7 +368,7 @@ export async function updateDeviceP2pEndpoint(
     ? endpoint.trim().replace(/\/+$/, "")
     : null;
   const rows = await sql<{ id: string }>(
-    `update devices set p2p_endpoint = $3 where id = $1 and user_id = $2 returning id`,
+    `update devices set p2p_endpoint = $3 where id = $1 and user_id = $2 and p2p_endpoint is distinct from $3 returning id`,
     [deviceId, ownerKey, clean],
   );
   if (rows.length > 0) emitUserUpdate(ownerKey);

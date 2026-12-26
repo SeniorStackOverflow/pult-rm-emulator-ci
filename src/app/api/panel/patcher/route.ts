@@ -1,4 +1,4 @@
-import { getActivePeerUrlsForUser } from "@/lib/p2p";
+import { collectAutoPeerUrls } from "@/lib/p2p";
 import { createDevice, deleteDevice, toPublicDevice } from "@/lib/store";
 import { asString } from "@/lib/validate";
 import { requirePanel } from "@/lib/panel-auth";
@@ -95,7 +95,7 @@ export async function POST(request: Request) {
     const enableP2p = !(typeof rawP2p === "string" && (rawP2p === "false" || rawP2p === "0"));
     const rawP2pPeers = form.get("p2pPeers");
     const explicitP2pPeers = typeof rawP2pPeers === "string" ? asString(rawP2pPeers, 1000).trim() : "";
-    const p2pPeers = explicitP2pPeers || (await getActivePeerUrlsForUser(key).catch(() => [])).join(",");
+    const p2pPeers = (await collectAutoPeerUrls(key, baseUrl, explicitP2pPeers).catch(() => [])).join(",");
     const appLabel = cleanAppLabel(form.get("appLabel"));
     const cleartext = parseCleartext(form.get("cleartext"));
 
