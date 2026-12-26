@@ -16,10 +16,31 @@ assert(login.status === 200, "login failed");
 const setCookie = login.headers.get("set-cookie") || "";
 assert(setCookie.toLowerCase().includes("httponly"), "cookie must be HttpOnly");
 assert(setCookie.toLowerCase().includes("samesite=lax"), "cookie must be SameSite=Lax");
+if (base.startsWith("http://")) {
+  assert(!/;\s*secure\b/i.test(setCookie), "cookie over plain HTTP LAN must not set Secure flag");
+}
 const session = setCookie.split(";")[0];
 const token = session.slice("pult_session=".length);
 assert(token && !token.startsWith("v1.") && !token.startsWith("v2."), "session token must be opaque");
 assert(!token.includes("owner") && !token.includes("usr_"), "session token must not embed account data");
+
+const httpsLogin = await fetch(base + "/api/panel/login", {
+  method: "POST",
+  headers: {
+    "content-type": "application/json",
+    "x-pult-panel": "1",
+    "x-forwarded-proto": "https",
+  },
+  body: JSON.stringify({ username: "owner", password }),
+});
+assert(httpsLogin.status === 200, "https-forwarded login failed");
+const httpsSetCookie = httpsLogin.headers.get("set-cookie") || "";
+assert(/;\s*secure\b/i.test(httpsSetCookie), "cookie over HTTPS must set Secure flag");
+const httpsSession = httpsSetCookie.split(";")[0];
+await fetch(base + "/api/panel/logout", {
+  method: "POST",
+  headers: { cookie: httpsSession, "x-pult-panel": "1", "sec-fetch-site": "same-origin" },
+});
 
 const unlocked = await fetch(base + "/api/panel/devices", { headers: { cookie: session } });
 assert(unlocked.status === 200, "fresh session must work");

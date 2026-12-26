@@ -13,7 +13,7 @@ const home = await raw("/");
 assert(home.status === 307 || home.status === 302, `unauthenticated / should redirect, got ${home.status}`);
 assert((home.headers.get("location") || "").includes("/login"), "redirect should go to /login");
 
-for (const path of ["/lab", "/control", "/pair"]) {
+for (const path of ["/lab", "/control", "/pair", "/patcher"]) {
   const response = await raw(path);
   assert(response.status === 307 || response.status === 302, `${path} should redirect`);
 }
@@ -22,9 +22,13 @@ const loginPage = await raw("/login");
 const loginHtml = await loginPage.text();
 assert(loginPage.status === 200 && loginHtml.includes("Вход в Пульт"), "login page missing");
 assert(!loginHtml.includes("Новый пользователь") && !loginHtml.includes("/api/panel/register"), "public registration must stay off the login page");
+assert(loginPage.headers.get("x-content-type-options") === "nosniff", "login missing X-Content-Type-Options: nosniff");
+assert(loginPage.headers.get("x-frame-options") === "DENY", "login missing X-Frame-Options: DENY");
 
 const panelApi = await raw("/api/panel/devices");
 assert(panelApi.status === 401, "panel API must reject missing session");
+assert(panelApi.headers.get("x-content-type-options") === "nosniff", "api missing X-Content-Type-Options: nosniff");
+assert(panelApi.headers.get("x-frame-options") === "DENY", "api missing X-Frame-Options: DENY");
 
 const wrong = await raw("/api/panel/login", {
   method: "POST",

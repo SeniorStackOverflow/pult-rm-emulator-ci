@@ -22,7 +22,8 @@ export function requestIsHttps(request: Request): boolean {
 }
 
 export function cookieSecure(request: Request): boolean {
-  return requestIsHttps(request) || process.env.NODE_ENV === "production";
+  const published = (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
+  return requestIsHttps(request) || published || process.env.PULT_COOKIE_SECURE === "1";
 }
 
 const COOKIE = "pult_session";
@@ -51,6 +52,9 @@ export function clearedSessionCookie(request: Request): string {
 }
 
 export function clientKey(request: Request): string {
+  const trustProxy =
+    process.env.PULT_TRUST_PROXY === "1" || (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
+  if (!trustProxy) return "local";
   const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   return forwarded || request.headers.get("x-real-ip") || "local";
 }

@@ -37,6 +37,16 @@ export function asBool(value: unknown): boolean | null {
   return null;
 }
 
+export function asFloat(value: unknown, min: number, max: number): number | null {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return null;
+  if (n < min || n > max) return null;
+  return Math.round(n * 10) / 10;
+}
+
+const INPUT_KEYS = new Set(["BACK", "HOME", "RECENTS", "POWER", "VOLUME_UP", "VOLUME_DOWN"]);
+const SAFE_PACKAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._]{1,179}$/;
+
 export function isCommandType(value: unknown): value is CommandType {
   return typeof value === "string" && (COMMAND_TYPES as readonly string[]).includes(value);
 }
@@ -54,10 +64,85 @@ export function validateCommandPayload(type: CommandType, payload: Record<string
     type === "list_apps" ||
     type === "clipboard_get" ||
     type === "notifications_list" ||
-    type === "screenshot" ||
-    type === "list_targets"
+    type === "list_targets" ||
+    type === "shizuku_status" ||
+    type === "shizuku_request" ||
+    type === "ui_tree"
   ) {
     return {};
+  }
+  if (type === "screenshot") {
+    const out: Record<string, unknown> = {};
+    if (payload.quality !== undefined) {
+      const quality = asInt(payload.quality, 30, 95);
+      if (quality === null) throw new Error("Некорректное качество скриншота (30–95)");
+      out.quality = quality;
+    }
+    if (payload.maxWidth !== undefined) {
+      const maxWidth = asInt(payload.maxWidth, 240, 1440);
+      if (maxWidth === null) throw new Error("Некорректная ширина скриншота (240–1440)");
+      out.maxWidth = maxWidth;
+    }
+    if (payload.format !== undefined) {
+      const format = typeof payload.format === "string" ? payload.format.trim().toLowerCase() : "";
+      if (format !== "jpeg" && format !== "png") {
+        throw new Error("Формат скриншота должен быть jpeg или png");
+      }
+      out.format = format;
+    }
+    return out;
+  }
+  if (type === "input") {
+    const mode = asString(payload.mode ?? payload.action, 20).trim().toLowerCase();
+    if (mode === "tap") {
+      const x = asInt(payload.x, 0, 10000);
+      const y = asInt(payload.y, 0, 10000);
+      if (x === null || y === null) throw new Error("Укажите координаты x и y (0–10000)");
+      return { mode: "tap", x, y };
+    }
+    if (mode === "swipe") {
+      const x1 = asInt(payload.x1, 0, 10000);
+      const y1 = asInt(payload.y1, 0, 10000);
+      const x2 = asInt(payload.x2, 0, 10000);
+      const y2 = asInt(payload.y2, 0, 10000);
+      if (x1 === null || y1 === null || x2 === null || y2 === null) {
+        throw new Error("Укажите координаты свайпа x1, y1, x2, y2 (0–10000)");
+      }
+      let durationMs = 300;
+      if (payload.durationMs !== undefined) {
+        const parsed = asInt(payload.durationMs, 50, 5000);
+        if (parsed === null) throw new Error("Длительность свайпа должна быть 50–5000 мс");
+        durationMs = parsed;
+      }
+      return { mode: "swipe", x1, y1, x2, y2, durationMs };
+    }
+    if (mode === "text") {
+      if (typeof payload.text !== "string" || payload.text.length === 0) {
+        throw new Error("Укажите текст для ввода");
+      }
+      if (payload.text.length > 500) {
+        throw new Error("Текст для input text должен быть не длиннее 500 символов");
+      }
+      if (!/^[\x20-\x7e]+$/.test(payload.text)) {
+        throw new Error("Для input text поддерживаются только печатные ASCII-символы");
+      }
+      return { mode: "text", text: payload.text };
+    }
+    if (mode === "keyevent") {
+      const key = asString(payload.key, 30).trim().toUpperCase();
+      if (!INPUT_KEYS.has(key)) {
+        throw new Error("Допустимые клавиши: BACK, HOME, RECENTS, POWER, VOLUME_UP, VOLUME_DOWN");
+      }
+      return { mode: "keyevent", key };
+    }
+    throw new Error("Некорректный режим input (допустимы tap, swipe, text, keyevent)");
+  }
+  if (type === "clear_app_data" || type === "uninstall_app") {
+    const app = asString(payload.app ?? payload.package, 180).trim();
+    if (!app || app.includes("..") || !SAFE_PACKAGE_RE.test(app)) {
+      throw new Error("Укажите корректное имя пакета приложения");
+    }
+    return { app };
   }
   if (type === "terminate_app") {
     const app = asString(payload.app ?? payload.package, 180);

@@ -14,6 +14,8 @@ import base64
 import json
 import os
 import platform
+import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -23,11 +25,93 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-AGENT_VERSION = "2.0.0"
+AGENT_VERSION = "2.2.0"
 HEARTBEAT_EVERY = 8
 POLL_WAIT = 15
 MAX_FILE_BYTES = 1_500_000
 MAX_OUTPUT = 30_000
+
+ALLOWED_KEYEVENTS = {
+    "BACK": "KEYCODE_BACK",
+    "HOME": "KEYCODE_HOME",
+    "RECENTS": "KEYCODE_APP_SWITCH",
+    "POWER": "KEYCODE_POWER",
+    "VOLUME_UP": "KEYCODE_VOLUME_UP",
+    "VOLUME_DOWN": "KEYCODE_VOLUME_DOWN",
+}
+_PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$")
+_WM_SIZE_RE = re.compile(r"(?:Override|Physical)\s+size:\s*(\d+)\s*x\s*(\d+)", re.IGNORECASE)
+
+
+def _clamp_int(val, lo: int = 0, hi: int = 10_000, default: int = 0) -> int:
+    try:
+        num = int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, num))
+
+
+def is_safe_pkg(pkg: str) -> bool:
+    return bool(pkg and len(pkg) <= 160 and _PKG_RE.match(pkg))
+
+
+def parse_wm_size(output: str) -> tuple[int | None, int | None]:
+    matches = _WM_SIZE_RE.findall(output or "")
+    if not matches:
+        return None, None
+    w, h = matches[-1]
+    return int(w), int(h)
+
+
+def parse_meminfo(text: str) -> tuple[int | None, int | None]:
+    total_kb = None
+    avail_kb = None
+    free_kb = None
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        key = parts[0]
+        try:
+            val = int(parts[1])
+        except ValueError:
+            continue
+        if key == "MemTotal:":
+            total_kb = val
+        elif key == "MemAvailable:":
+            avail_kb = val
+        elif key == "MemFree:":
+            free_kb = val
+    if total_kb is None or total_kb <= 0:
+        return None, None
+    free = avail_kb if avail_kb is not None else free_kb
+    return (int(free / 1024) if free is not None else None), int(total_kb / 1024)
+
+
+def ram_info() -> tuple[int | None, int | None]:
+    meminfo = Path("/proc/meminfo")
+    if not meminfo.exists():
+        return None, None
+    try:
+        return parse_meminfo(meminfo.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return None, None
+
+
+def screen_size() -> tuple[int | None, int | None]:
+    if which("wm"):
+        code, out, _ = run(["wm", "size"], timeout=5)
+        if code == 0:
+            w, h = parse_wm_size(out)
+            if w and h:
+                return w, h
+    if which("adb"):
+        code, out, _ = run(["adb", "shell", "wm", "size"], timeout=6)
+        if code == 0:
+            w, h = parse_wm_size(out)
+            if w and h:
+                return w, h
+    return None, None
 
 
 def which(name: str) -> str | None:
@@ -112,21 +196,33 @@ def battery_info():
     data = termux_json("termux-battery-status")
     if isinstance(data, dict) and "percentage" in data:
         status = str(data.get("status", "")).upper()
-        return int(data.get("percentage") or 0), status in {"CHARGING", "FULL"}
+        temp = data.get("temperature")
+        try:
+            temp_c = round(float(temp), 1) if temp is not None else None
+        except (TypeError, ValueError):
+            temp_c = None
+        return int(data.get("percentage") or 0), status in {"CHARGING", "FULL"}, temp_c
     for base in (
         Path("/sys/class/power_supply/battery"),
         Path("/sys/class/power_supply/Battery"),
     ):
         cap = base / "capacity"
         status = base / "status"
+        temp = base / "temp"
         if cap.exists():
             try:
                 percent = int(cap.read_text().strip())
                 charging = status.exists() and status.read_text().strip().lower() in {"charging", "full"}
-                return percent, charging
+                temp_c = None
+                if temp.exists():
+                    try:
+                        temp_c = round(int(temp.read_text().strip()) / 10.0, 1)
+                    except Exception:
+                        temp_c = None
+                return percent, charging, temp_c
             except Exception:
                 pass
-    return None, None
+    return None, None, None
 
 
 def wifi_info():
@@ -247,15 +343,20 @@ class Agent:
             return exc.code, parsed
 
     def heartbeat(self):
-        percent, charging = battery_info()
+        percent, charging, temp_c = battery_info()
         net_type, ssid, ip = wifi_info()
         free_mb, total_mb = disk_usage()
+        ram_free_mb, ram_total_mb = ram_info()
+        scr_w, scr_h = screen_size()
         packages = installed_packages()
         model = getprop("ro.product.model") or platform.node() or platform.machine()
         os_name = "Android" if is_android() else platform.system()
         os_version = getprop("ro.build.version.release") or platform.release()
+        battery_payload = {"percent": percent, "charging": charging}
+        if temp_c is not None:
+            battery_payload["tempC"] = temp_c
         payload = {
-            "battery": {"percent": percent, "charging": charging},
+            "battery": battery_payload,
             "network": {"type": net_type, "ssid": ssid, "ip": ip},
             "storage": {"freeMb": free_mb, "totalMb": total_mb},
             "model": model,
@@ -269,6 +370,10 @@ class Agent:
             "capabilities": capabilities(),
             "agentVersion": AGENT_VERSION,
         }
+        if ram_free_mb is not None or ram_total_mb is not None:
+            payload["ram"] = {"freeMb": ram_free_mb, "totalMb": ram_total_mb}
+        if scr_w is not None and scr_h is not None:
+            payload["screen"] = {"width": scr_w, "height": scr_h}
         clip_text = self.read_clipboard(silent=True)
         if clip_text:
             payload["clipboard"] = clip_text[:8000]
@@ -374,17 +479,26 @@ class Agent:
     def cmd_install_app(self, payload):
         url = str(payload.get("url") or "")
         path = str(payload.get("path") or "")
+        file_id = str(payload.get("fileId") or "")
         apk = None
         tmp = None
         try:
-            if url:
+            if file_id:
+                status, body = self.request("GET", f"/api/device/files/{file_id}", timeout=60)
+                if status >= 400:
+                    return 1, "", body.get("error") or f"download HTTP {status}", {}
+                raw = base64.b64decode(body.get("contentBase64") or "")
+                tmp = Path.home() / f".pult-install-{int(time.time())}.apk"
+                tmp.write_bytes(raw)
+                apk = tmp
+            elif url:
                 tmp = Path.home() / f".pult-install-{int(time.time())}.apk"
                 urllib.request.urlretrieve(url, tmp)
                 apk = tmp
             elif path:
                 apk = resolve_path(path)
             else:
-                return 1, "", "нужен url или path", {}
+                return 1, "", "нужен fileId, url или path", {}
             if which("pm"):
                 code, out, err = run(["pm", "install", "-r", str(apk)], timeout=60)
                 return code, out, err, {"apk": str(apk)}
@@ -395,6 +509,75 @@ class Agent:
         finally:
             if tmp and tmp.exists():
                 tmp.unlink(missing_ok=True)
+
+    def cmd_input(self, payload):
+        mode = str(payload.get("mode") or "").lower()
+        use_input = which("input") is not None
+        use_adb = which("adb") is not None
+        if not use_input and not use_adb:
+            return 1, "", "input/adb недоступны", {}
+
+        def exec_input(args, shell_str=None):
+            if use_input:
+                if shell_str is not None:
+                    return run(shell_str, timeout=12, shell=True)
+                return run(["input", *args], timeout=12)
+            if shell_str is not None:
+                return run(["adb", "shell", shell_str], timeout=12)
+            return run(["adb", "shell", "input", *args], timeout=12)
+
+        if mode == "tap":
+            x = _clamp_int(payload.get("x"), 0, 10_000)
+            y = _clamp_int(payload.get("y"), 0, 10_000)
+            code, out, err = exec_input(["tap", str(x), str(y)])
+            return code, out or f"tap {x} {y}", err, {"mode": "tap", "x": x, "y": y}
+        if mode == "swipe":
+            x1 = _clamp_int(payload.get("x1"), 0, 10_000)
+            y1 = _clamp_int(payload.get("y1"), 0, 10_000)
+            x2 = _clamp_int(payload.get("x2"), 0, 10_000)
+            y2 = _clamp_int(payload.get("y2"), 0, 10_000)
+            dur = _clamp_int(payload.get("durationMs"), 50, 5000, 300)
+            code, out, err = exec_input(["swipe", str(x1), str(y1), str(x2), str(y2), str(dur)])
+            return code, out or f"swipe {x1} {y1} -> {x2} {y2} ({dur}ms)", err, {"mode": "swipe", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "durationMs": dur}
+        if mode == "keyevent":
+            key = str(payload.get("key") or "").upper()
+            keycode = ALLOWED_KEYEVENTS.get(key)
+            if not keycode:
+                return 1, "", f"неподдерживаемая клавиша: {key}", {}
+            code, out, err = exec_input(["keyevent", keycode])
+            return code, out or f"keyevent {key}", err, {"mode": "keyevent", "key": key, "keycode": keycode}
+        if mode == "text":
+            raw_text = "".join(ch if 32 <= ord(ch) <= 126 else "" for ch in str(payload.get("text") or ""))[:500]
+            if not raw_text:
+                return 1, "", "пустой или не-ASCII текст", {}
+            quoted = shlex.quote(raw_text.replace(" ", "%s"))
+            code, out, err = exec_input([], shell_str=f"input text {quoted}")
+            return code, out or "text entered", err, {"mode": "text"}
+        return 1, "", f"неизвестный режим input: {mode}", {}
+
+    def cmd_clear_app_data(self, payload):
+        app = str(payload.get("app") or "").strip()
+        if not is_safe_pkg(app):
+            return 1, "", f"некорректное имя пакета: {app}", {}
+        if which("pm"):
+            code, out, err = run(["pm", "clear", app], timeout=20)
+            return code, out or f"cleared {app}", err, {"app": app}
+        if which("adb"):
+            code, out, err = run(["adb", "shell", "pm", "clear", app], timeout=20)
+            return code, out or f"cleared {app}", err, {"app": app}
+        return 1, "", "pm/adb недоступны", {"app": app}
+
+    def cmd_uninstall_app(self, payload):
+        app = str(payload.get("app") or "").strip()
+        if not is_safe_pkg(app):
+            return 1, "", f"некорректное имя пакета: {app}", {}
+        if which("pm"):
+            code, out, err = run(["pm", "uninstall", app], timeout=40)
+            return code, out or f"uninstalled {app}", err, {"app": app}
+        if which("adb"):
+            code, out, err = run(["adb", "uninstall", app], timeout=40)
+            return code, out or f"uninstalled {app}", err, {"app": app}
+        return 1, "", "pm/adb недоступны", {"app": app}
 
     def cmd_open_url(self, payload):
         url = str(payload.get("url") or "")

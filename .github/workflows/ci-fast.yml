@@ -18,6 +18,10 @@ jobs:
           node-version: "22"
           cache: npm
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install dependencies
         run: npm ci
 
@@ -27,6 +31,11 @@ jobs:
       - name: Typecheck (TypeScript)
         run: npx tsc --noEmit
 
+      - name: Check Python syntax and unit tests
+        run: |
+          python3 -m py_compile companion/pult_agent.py companion/bridge_agent.py sdk/patcher/patcher.py
+          python3 -m unittest discover -s tests -v
+
       - name: Lint shell scripts (ShellCheck)
         run: shellcheck -S error scripts/*.sh
 
@@ -35,6 +44,12 @@ jobs:
 
       - name: Run core panel E2E suite
         run: node scripts/e2e.mjs
+
+      - name: Run web panel UI, a11y, contrast, and SSE E2E suite
+        run: node scripts/e2e-ui.mjs
+
+      - name: Run AI agent E2E suite
+        run: node scripts/e2e-ai.mjs
 
       - name: Dump Пульт server log on failure
         if: failure()

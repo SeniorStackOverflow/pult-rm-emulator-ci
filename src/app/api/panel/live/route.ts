@@ -1,3 +1,4 @@
+import { subscribeUserUpdates } from "@/lib/events-bus";
 import { getOwnedDevice, listCommands, listDevices, listEvents, toPublicCommand, toPublicDevice, toPublicEvent } from "@/lib/store";
 import { requirePanel } from "@/lib/panel-auth";
 import { tickSimulator } from "@/lib/simulator";
@@ -5,9 +6,10 @@ import { tickSimulator } from "@/lib/simulator";
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const STREAM_MAX_MS = 25_000;
+const KEEPALIVE_MS = 8_000;
+const DEBOUNCE_MS = 200;
+const SIM_TICK_MS = 2_000;
 
 export async function GET(request: Request) {
   const key = await requirePanel(request);
@@ -17,43 +19,126 @@ export async function GET(request: Request) {
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
-    async start(controller) {
-      const send = (event: string, data: unknown) => {
-        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-      };
-      try {
-        for (let i = 0; i < 20; i += 1) {
-          if (deviceId) {
-            let device = await getOwnedDevice(key, deviceId);
-            if (device?.kind === "simulator") {
-              await tickSimulator(key);
-              device = await getOwnedDevice(key, deviceId);
-            }
-            if (!device) {
-              send("error", { error: "Устройство не найдено" });
-              break;
-            }
-            const [commands, events] = await Promise.all([
-              listCommands(key, deviceId, 30),
-              listEvents(key, deviceId, 20),
-            ]);
-            send("snapshot", {
-              device: toPublicDevice(device),
-              commands: commands.map(toPublicCommand),
-              events: events.map(toPublicEvent),
-            });
-          } else {
-            const devices = await listDevices(key, { includeSimulator: false });
-            send("devices", { devices: devices.map(toPublicDevice) });
-          }
-          await sleep(1000);
+    start(controller) {
+      let closed = false;
+      let dirty = false;
+      let sending = false;
+      let isSimulator = false;
+      let debounceTimer: NodeJS.Timeout | null = null;
+      let keepaliveTimer: NodeJS.Timeout | null = null;
+      let endTimer: NodeJS.Timeout | null = null;
+      let simTimer: NodeJS.Timeout | null = null;
+      let unsubscribe: (() => void) | null = null;
+
+      const sendRaw = (chunk: string) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(chunk));
+        } catch {
+          cleanup();
         }
-        send("end", { ok: true });
-      } catch {
-        send("error", { error: "stream_failed" });
-      } finally {
-        controller.close();
+      };
+
+      const send = (event: string, data: unknown) => {
+        sendRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        if (keepaliveTimer) clearInterval(keepaliveTimer);
+        if (endTimer) clearTimeout(endTimer);
+        if (simTimer) clearInterval(simTimer);
+        if (unsubscribe) unsubscribe();
+        request.signal.removeEventListener("abort", cleanup);
+        try {
+          controller.close();
+        } catch {
+          // already closed
+        }
+      };
+
+      const pushSnapshot = async () => {
+        if (closed || request.signal.aborted) {
+          cleanup();
+          return;
+        }
+        if (sending) {
+          dirty = true;
+          return;
+        }
+        sending = true;
+        try {
+          do {
+            dirty = false;
+            if (closed || request.signal.aborted) break;
+            if (deviceId) {
+              let device = await getOwnedDevice(key, deviceId);
+              if (device?.kind === "simulator") {
+                isSimulator = true;
+                await tickSimulator(key);
+                device = await getOwnedDevice(key, deviceId);
+              }
+              if (!device) {
+                send("error", { error: "Устройство не найдено" });
+                cleanup();
+                return;
+              }
+              const [commands, events] = await Promise.all([
+                listCommands(key, deviceId, 30),
+                listEvents(key, deviceId, 20),
+              ]);
+              send("snapshot", {
+                device: toPublicDevice(device),
+                commands: commands.map(toPublicCommand),
+                events: events.map(toPublicEvent),
+              });
+            } else {
+              const devices = await listDevices(key, { includeSimulator: false });
+              send("devices", { devices: devices.map(toPublicDevice) });
+            }
+          } while (dirty && !closed && !request.signal.aborted);
+        } catch {
+          send("error", { error: "stream_failed" });
+          cleanup();
+        } finally {
+          sending = false;
+        }
+      };
+
+      const trigger = () => {
+        if (closed || debounceTimer) return;
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          pushSnapshot().catch(() => cleanup());
+        }, DEBOUNCE_MS);
+      };
+
+      if (request.signal.aborted) {
+        cleanup();
+        return;
       }
+
+      request.signal.addEventListener("abort", cleanup, { once: true });
+      unsubscribe = subscribeUserUpdates(key, trigger);
+
+      keepaliveTimer = setInterval(() => {
+        sendRaw(": ping\n\n");
+      }, KEEPALIVE_MS);
+
+      endTimer = setTimeout(() => {
+        send("end", { ok: true });
+        cleanup();
+      }, STREAM_MAX_MS);
+
+      if (deviceId) {
+        simTimer = setInterval(() => {
+          if (isSimulator) trigger();
+        }, SIM_TICK_MS);
+      }
+
+      pushSnapshot().catch(() => cleanup());
     },
   });
 
@@ -62,6 +147,7 @@ export async function GET(request: Request) {
       "content-type": "text/event-stream",
       "cache-control": "private, no-store",
       connection: "keep-alive",
+      "x-content-type-options": "nosniff",
     },
   });
 }

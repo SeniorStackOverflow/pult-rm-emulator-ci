@@ -1,10 +1,10 @@
-package bot.grok.pult.sample;
+package dev.pult.sdk.sample;
 
 import android.app.Activity;
 import android.os.Bundle;
 import android.widget.TextView;
-import bot.grok.pult.PultActions;
-import bot.grok.pult.PultClient;
+import dev.pult.sdk.PultActions;
+import dev.pult.sdk.PultClient;
 
 /**
  * Sample host. CI passes url, token, and consent=true.
@@ -39,7 +39,7 @@ public class MainActivity extends Activity {
     static final class SampleActions implements PultActions {
         public PultResult execute(String type, String payloadJson) {
             if ("ping".equals(type)) return PultResult.ok("pong sample");
-            if ("list_apps".equals(type)) return PultResult.ok("bot.grok.pult.sample");
+            if ("list_apps".equals(type)) return PultResult.ok("dev.pult.sdk.sample");
             if ("clipboard_get".equals(type)) return new PultResult(0, "", "", "{\"text\":\"\"}");
             return PultResult.fail("sample does not grant " + type);
         }

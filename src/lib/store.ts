@@ -1,4 +1,5 @@
 import { sql } from "./db";
+import { emitCommandQueued, emitUserUpdate } from "./events-bus";
 import { clip, hashToken, newDeviceToken, newId } from "./ids";
 import {
   type CommandRow,
@@ -16,6 +17,49 @@ import { iso, isOnline, parseJsonField } from "./validate";
 const MAX_DEVICES = 20;
 const MAX_QUEUED = 40;
 const MAX_OUTPUT = 32_000;
+const COMMAND_TIMEOUT_MS = Math.max(30_000, Number(process.env.PULT_COMMAND_TIMEOUT_MS || 5 * 60 * 1000));
+const COMMAND_QUEUE_TTL_MS = Math.max(60_000, Number(process.env.PULT_COMMAND_QUEUE_TTL_MS || 30 * 60 * 1000));
+const FILE_TTL_DAYS = Math.max(1, Number(process.env.PULT_FILE_TTL_DAYS || 7));
+const EXPIRE_THROTTLE_MS = 30_000;
+
+const storeState = globalThis as unknown as { pultLastExpireAt?: number };
+
+export async function expireStaleCommands(force = false): Promise<void> {
+  const now = Date.now();
+  if (!force && storeState.pultLastExpireAt && now - storeState.pultLastExpireAt < EXPIRE_THROTTLE_MS) {
+    return;
+  }
+  storeState.pultLastExpireAt = now;
+  const runCutoff = new Date(now - COMMAND_TIMEOUT_MS).toISOString();
+  const queueCutoff = new Date(now - COMMAND_QUEUE_TTL_MS).toISOString();
+  const expiredRunning = await sql<{ user_id: string | null }>(
+    `update commands
+     set status = 'failed',
+         finished_at = now(),
+         exit_code = 124,
+         stderr = coalesce(nullif(stderr, ''), 'Команда истекла по таймауту')
+     where status = 'running' and started_at is not null and started_at < $1
+     returning user_id`,
+    [runCutoff],
+  );
+  const expiredQueued = await sql<{ user_id: string | null }>(
+    `update commands
+     set status = 'failed',
+         finished_at = now(),
+         exit_code = 124,
+         stderr = coalesce(nullif(stderr, ''), 'Команда истекла в очереди')
+     where status = 'queued' and created_at < $1
+     returning user_id`,
+    [queueCutoff],
+  );
+  const affectedUsers = new Set<string>();
+  for (const row of [...expiredRunning, ...expiredQueued]) {
+    if (row.user_id) affectedUsers.add(row.user_id);
+  }
+  for (const userId of affectedUsers) {
+    emitUserUpdate(userId);
+  }
+}
 
 export function deviceBadge(row: Pick<DeviceRow, "kind" | "platform">): string {
   if (row.kind === "simulator") return "Симулятор";
@@ -62,6 +106,11 @@ export function toPublicDevice(row: DeviceRow): PublicDevice {
     targetId: row.target_id ?? null,
     companion: row.companion ?? null,
     screenshotFileId: row.screenshot_file_id ?? null,
+    screenWidth: row.screen_width ?? null,
+    screenHeight: row.screen_height ?? null,
+    ramFreeMb: row.ram_free_mb ?? null,
+    ramTotalMb: row.ram_total_mb ?? null,
+    batteryTempC: row.battery_temp_c == null ? null : Number(row.battery_temp_c),
     badge: deviceBadge(row),
   };
 }
@@ -159,6 +208,7 @@ export async function createDevice(
      returning *`,
     [id, `user:${ownerKey}`, ownerKey, name, kind, hash, prefix, kind === "simulator", platform],
   );
+  emitUserUpdate(ownerKey);
   return { device: rows[0], token };
 }
 
@@ -169,6 +219,7 @@ export async function renameDevice(ownerKey: string, id: string, name: string): 
      returning *`,
     [id, ownerKey, name],
   );
+  if (rows[0]) emitUserUpdate(ownerKey);
   return rows[0] ?? null;
 }
 
@@ -179,6 +230,7 @@ export async function revokeDevice(ownerKey: string, id: string): Promise<boolea
      returning id`,
     [id, ownerKey],
   );
+  if (rows.length > 0) emitUserUpdate(ownerKey);
   return rows.length > 0;
 }
 
@@ -200,6 +252,7 @@ export async function deleteDevice(ownerKey: string, id: string): Promise<boolea
     for (const child of children) await purgeDevice(ownerKey, child.id);
   }
   await purgeDevice(ownerKey, id);
+  emitUserUpdate(ownerKey);
   return true;
 }
 
@@ -237,9 +290,14 @@ export async function applyHeartbeat(
     ipAddress?: string | null;
     capabilities?: string | null;
     agentVersion?: string | null;
+    screenWidth?: number | null;
+    screenHeight?: number | null;
+    ramFreeMb?: number | null;
+    ramTotalMb?: number | null;
+    batteryTempC?: number | null;
   },
 ): Promise<void> {
-  await sql(
+  const rows = await sql<{ user_id: string | null }>(
     `update devices set
       last_heartbeat_at = now(),
       battery_percent = coalesce($2, battery_percent),
@@ -257,8 +315,14 @@ export async function applyHeartbeat(
       clipboard_text = coalesce($14, clipboard_text),
       ip_address = coalesce($15, ip_address),
       capabilities = coalesce($16, capabilities),
-      agent_version = coalesce($17, agent_version)
-     where id = $1`,
+      agent_version = coalesce($17, agent_version),
+      screen_width = coalesce($18, screen_width),
+      screen_height = coalesce($19, screen_height),
+      ram_free_mb = coalesce($20, ram_free_mb),
+      ram_total_mb = coalesce($21, ram_total_mb),
+      battery_temp_c = coalesce($22, battery_temp_c)
+     where id = $1
+     returning user_id`,
     [
       deviceId,
       data.batteryPercent,
@@ -277,8 +341,14 @@ export async function applyHeartbeat(
       data.ipAddress ?? null,
       data.capabilities ?? null,
       data.agentVersion ?? null,
+      data.screenWidth ?? null,
+      data.screenHeight ?? null,
+      data.ramFreeMb ?? null,
+      data.ramTotalMb ?? null,
+      data.batteryTempC ?? null,
     ],
   );
+  emitUserUpdate(rows[0]?.user_id);
 }
 
 export async function enqueueCommand(
@@ -287,10 +357,13 @@ export async function enqueueCommand(
   type: string,
   payload: Record<string, unknown>,
 ): Promise<CommandRow> {
-  const queued = await sql<{ n: string | number }>(
-    `select count(*)::int as n from commands where device_id = $1 and status in ('queued', 'running')`,
-    [deviceId],
-  );
+  const [queued, targetRows] = await Promise.all([
+    sql<{ n: string | number }>(
+      `select count(*)::int as n from commands where device_id = $1 and status in ('queued', 'running')`,
+      [deviceId],
+    ),
+    sql<{ bridge_id: string | null }>(`select bridge_id from devices where id = $1`, [deviceId]),
+  ]);
   if (Number(queued[0]?.n ?? 0) >= MAX_QUEUED) {
     throw new Error("Очередь команд переполнена");
   }
@@ -301,10 +374,32 @@ export async function enqueueCommand(
      returning *`,
     [id, deviceId, `user:${ownerKey}`, ownerKey, type, JSON.stringify(payload)],
   );
+  emitCommandQueued(deviceId, targetRows[0]?.bridge_id ?? null);
+  emitUserUpdate(ownerKey);
   return rows[0];
 }
 
+export async function cancelCommand(
+  ownerKey: string,
+  deviceId: string,
+  commandId: string,
+): Promise<CommandRow | null> {
+  const rows = await sql<CommandRow>(
+    `update commands
+     set status = 'failed',
+         finished_at = now(),
+         exit_code = 130,
+         stderr = 'Отменено пользователем'
+     where id = $1 and device_id = $2 and user_id = $3 and status in ('queued', 'running')
+     returning *`,
+    [commandId, deviceId, ownerKey],
+  );
+  if (rows[0]) emitUserUpdate(ownerKey);
+  return rows[0] ?? null;
+}
+
 export async function listCommands(ownerKey: string, deviceId: string, limit = 40): Promise<CommandRow[]> {
+  await expireStaleCommands();
   return sql<CommandRow>(
     `select * from commands where user_id = $1 and device_id = $2 order by created_at desc limit $3`,
     [ownerKey, deviceId, limit],
@@ -317,6 +412,7 @@ export async function getOwnedCommand(ownerKey: string, id: string): Promise<Com
 }
 
 export async function claimNextCommand(deviceId: string): Promise<CommandRow | null> {
+  await expireStaleCommands();
   const rows = await sql<CommandRow>(
     `update commands
      set status = 'running', started_at = now()
@@ -330,10 +426,12 @@ export async function claimNextCommand(deviceId: string): Promise<CommandRow | n
      returning *`,
     [deviceId],
   );
+  if (rows[0]) emitUserUpdate(rows[0].user_id);
   return rows[0] ?? null;
 }
 
 export async function claimNextBridgeCommand(bridgeId: string): Promise<CommandRow | null> {
+  await expireStaleCommands();
   const rows = await sql<CommandRow>(
     `update commands
      set status = 'running', started_at = now()
@@ -358,6 +456,7 @@ export async function claimNextBridgeCommand(bridgeId: string): Promise<CommandR
      returning *`,
     [bridgeId],
   );
+  if (rows[0]) emitUserUpdate(rows[0].user_id);
   return rows[0] ?? null;
 }
 
@@ -392,6 +491,7 @@ export async function finishCommand(
       JSON.stringify(result.payload),
     ],
   );
+  if (rows[0]) emitUserUpdate(rows[0].user_id);
   return rows[0] ?? null;
 }
 
@@ -432,6 +532,7 @@ export async function finishCommandForActor(
       actor.user_id,
     ],
   );
+  if (rows[0]) emitUserUpdate(rows[0].user_id);
   return rows[0] ?? null;
 }
 
@@ -456,6 +557,7 @@ export async function insertEvent(
      )`,
     [deviceId],
   );
+  emitUserUpdate(ownerKey);
   return rows[0];
 }
 
@@ -491,8 +593,9 @@ export async function setClipboard(deviceId: string, text: string): Promise<void
 }
 
 export const MAX_FILE_BYTES = 1_500_000;
+export const MAX_SCREENSHOT_BYTES = 4_000_000;
 export const MAX_PACKAGE_BYTES = 8_000_000;
-const MAX_FILES = 20;
+const MAX_FILES_PER_DEVICE = 50;
 
 export async function saveFile(
   ownerKey: string,
@@ -503,20 +606,19 @@ export async function saveFile(
 ): Promise<FileRow> {
   if (content.length === 0) throw new Error("Пустой файл");
   const packageFile = /\.(apk|ipa)$/i.test(name);
-  const limit = packageFile ? MAX_PACKAGE_BYTES : MAX_FILE_BYTES;
-  if (content.length > limit) throw new Error(packageFile ? "Пакет больше 8 МБ" : "Файл больше 1,5 МБ");
-  const count = await sql<{ n: string | number }>(
-    `select count(*)::int as n from transfer_files where device_id = $1`,
-    [deviceId],
-  );
-  if (Number(count[0]?.n ?? 0) >= MAX_FILES) {
-    await sql(
-      `delete from transfer_files where id in (
-         select id from transfer_files where device_id = $1 order by created_at asc limit 1
-       )`,
-      [deviceId],
-    );
+  const imageFile = !packageFile && (Boolean(mime?.startsWith("image/")) || /\.(png|jpe?g|webp)$/i.test(name));
+  const limit = packageFile ? MAX_PACKAGE_BYTES : imageFile ? MAX_SCREENSHOT_BYTES : MAX_FILE_BYTES;
+  if (content.length > limit) {
+    throw new Error(packageFile ? "Пакет больше 8 МБ" : imageFile ? "Изображение больше 4 МБ" : "Файл больше 1,5 МБ");
   }
+  const ttlCutoff = new Date(Date.now() - FILE_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  await sql(
+    `delete from transfer_files
+     where device_id = $1
+       and created_at < $2
+       and id <> coalesce((select screenshot_file_id from devices where id = $1), '')`,
+    [deviceId, ttlCutoff],
+  );
   const id = newId("file");
   const rows = await sql<FileRow>(
     `insert into transfer_files (id, owner_key, user_id, device_id, name, mime, size_bytes, content_b64)
@@ -524,6 +626,19 @@ export async function saveFile(
      returning id, owner_key, user_id, device_id, name, mime, size_bytes, content_b64, created_at`,
     [id, `user:${ownerKey}`, ownerKey, deviceId, clip(name, 180) || "file", mime, content.length, content.toString("base64")],
   );
+  await sql(
+    `delete from transfer_files
+     where device_id = $1
+       and id <> coalesce((select screenshot_file_id from devices where id = $1), '')
+       and id not in (
+         select id from transfer_files
+         where device_id = $1
+         order by created_at desc
+         limit $2
+       )`,
+    [deviceId, MAX_FILES_PER_DEVICE],
+  );
+  emitUserUpdate(ownerKey);
   return rows[0];
 }
 
@@ -665,16 +780,25 @@ export async function syncBridgeTargets(bridge: DeviceRow, targets: BridgeTarget
       await failRunningCommands(row.id, "устройство отключено");
     }
   }
+  emitUserUpdate(bridge.user_id);
   return saved;
 }
 
 export async function failRunningCommands(deviceId: string, reason: string): Promise<void> {
-  await sql(
+  const rows = await sql<{ user_id: string | null }>(
     `update commands
      set status = 'failed', finished_at = now(), exit_code = 1, stderr = $2
-     where device_id = $1 and status = 'running'`,
+     where device_id = $1 and status = 'running'
+     returning user_id`,
     [deviceId, reason],
   );
+  const users = new Set<string>();
+  for (const row of rows) {
+    if (row.user_id) users.add(row.user_id);
+  }
+  for (const userId of users) {
+    emitUserUpdate(userId);
+  }
 }
 
 export async function findLocalBridge(ownerKey: string): Promise<DeviceRow | null> {

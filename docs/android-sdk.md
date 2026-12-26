@@ -1,6 +1,6 @@
 # Android SDK integration guide
 
-`pult-sdk-android` **1.3.0** — Maven coordinates `bot.grok:pult-sdk-android:1.3.0`, package `bot.grok.pult`.
+`pult-sdk-android` **1.3.0** — Maven coordinates `dev.pult:pult-sdk-android:1.3.0`, package `dev.pult.sdk`.
 
 > Use only on developer-owned devices or for authorized QA/testing. See [SECURITY.md](../SECURITY.md).
 
@@ -34,7 +34,7 @@ dependencyResolutionManagement { repositories { mavenLocal(); google(); mavenCen
 
 // app/build.gradle.kts
 dependencies {
-    implementation("bot.grok:pult-sdk-android:1.3.0")
+    implementation("dev.pult:pult-sdk-android:1.3.0")
 }
 ```
 
@@ -45,12 +45,12 @@ The AAR is `minSdk 28` and needs `android.permission.INTERNET`.
 Kotlin:
 
 ```kotlin
-import bot.grok.pult.PultConfig
-import bot.grok.pult.PultSDK
+import dev.pult.sdk.PultConfig
+import dev.pult.sdk.PultSDK
 
 val client = PultSDK.connect(
     context = applicationContext,
-    serverUrl = "https://pult-rm.apps.grok.bot",
+    serverUrl = "https://pult.example",
     deviceToken = deviceToken,          // from secure storage, never hard-coded
     config = PultConfig()               // defaults; consent is still required
 )
@@ -61,12 +61,12 @@ val report = PultSDK.diagnose(applicationContext)  // DiagnosticsReport: capabil
 Java (`@JvmStatic` direct calls):
 
 ```java
-import bot.grok.pult.DiagnosticsReport;
-import bot.grok.pult.PultConfig;
-import bot.grok.pult.PultSDK;
+import dev.pult.sdk.DiagnosticsReport;
+import dev.pult.sdk.PultConfig;
+import dev.pult.sdk.PultSDK;
 
 PultSDK.connect(getApplicationContext(),
-        "https://pult-rm.apps.grok.bot", deviceToken, new PultConfig());
+        "https://pult.example", deviceToken, new PultConfig());
 
 DiagnosticsReport report = PultSDK.diagnose(getApplicationContext());
 ```
@@ -91,7 +91,7 @@ adb shell pm grant <your.package> android.permission.WRITE_SECURE_SETTINGS
 adb shell dumpsys deviceidle whitelist +<your.package>
 
 # Enable the SDK's NotificationListener (or grant it in Settings → Notification access)
-adb shell cmd notification allow_listener <your.package>/bot.grok.pult.PultNotificationListenerService
+adb shell cmd notification allow_listener <your.package>/dev.pult.sdk.PultNotificationListenerService
 ```
 
 Revoke when done: `pm revoke ...`, `dumpsys deviceidle whitelist -<your.package>`, `cmd notification disallow_listener ...`.

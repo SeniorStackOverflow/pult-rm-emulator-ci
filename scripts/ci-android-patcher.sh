@@ -86,12 +86,14 @@ if [[ "$HOST_URL" == http://127.0.0.1:* || "$HOST_URL" == http://localhost:* ]];
 fi
 cd "$ROOT"
 python3 sdk/patcher/patcher.py tools
+python3 sdk/patcher/patcher.py doctor --json
 python3 sdk/patcher/patcher.py inject "$ROOT/sdk/android/sample/$SRC_APK" \
-  --base-url "$HOST_URL" --token "$TOKEN" -o /tmp/patched.apk
+  --base-url "$HOST_URL" --token "$TOKEN" --allow-shell --foreground --autostart --app-label "Pult Sample" -o /tmp/patched.apk
+python3 sdk/patcher/patcher.py inspect /tmp/patched.apk --json
 
 # 3. Install and launch: PultApp starts the client from attachBaseContext.
 adb install -r /tmp/patched.apk
-adb shell am start -W -n bot.grok.pult.sample/.MainActivity
+adb shell am start -W -n dev.pult.sdk.sample/.MainActivity
 
 # 4. Verify live control through the panel.
 node "$ROOT/scripts/patcher-e2e-verify.mjs"

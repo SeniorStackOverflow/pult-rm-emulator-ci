@@ -1,13 +1,10 @@
 import { requireDevice } from "@/lib/device-auth";
+import { waitForCommandWake } from "@/lib/events-bus";
 import { claimNextBridgeCommand, claimNextCommand, getDevice, toPublicCommand } from "@/lib/store";
 import { json } from "@/lib/viewer";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
-
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 export async function GET(request: Request) {
   const device = await requireDevice(request);
@@ -18,6 +15,9 @@ export async function GET(request: Request) {
   const deadline = Date.now() + waitSec * 1000;
 
   while (true) {
+    if (request.signal.aborted) {
+      return json({ command: null });
+    }
     const command = device.kind === "bridge" ? await claimNextBridgeCommand(device.id) : await claimNextCommand(device.id);
     if (command) {
       const pub = toPublicCommand(command);
@@ -34,9 +34,10 @@ export async function GET(request: Request) {
         },
       });
     }
-    if (Date.now() >= deadline) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0 || request.signal.aborted) {
       return json({ command: null });
     }
-    await sleep(400);
+    await waitForCommandWake([device.id], Math.min(remaining, 5000), request.signal);
   }
 }

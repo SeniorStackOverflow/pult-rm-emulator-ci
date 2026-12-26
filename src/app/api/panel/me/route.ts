@@ -10,5 +10,11 @@ export async function GET(request: Request) {
   if (key instanceof Response) return key;
   const userId = await sessionUserId(request);
   const user = userId ? await findUserById(userId) : null;
-  return json({ name: user?.username || "Пользователь", userId: user?.id || key, email: "", simulated: false });
+  return json({
+    name: user?.username || "Пользователь",
+    userId: user?.id || key,
+    email: "",
+    simulated: false,
+    isOwner: user?.username === "owner",
+  });
 }

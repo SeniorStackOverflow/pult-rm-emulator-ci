@@ -6,8 +6,9 @@
     "dev": "next dev",
     "build": "next build && node scripts/migrate.mjs",
     "start": "next start",
+    "start:lan": "next start --hostname 0.0.0.0 --port 3000",
     "lint": "eslint",
-    "test:e2e": "node scripts/e2e.mjs && node scripts/e2e-auth.mjs && node scripts/e2e-session.mjs && node scripts/e2e-isolation.mjs && node scripts/e2e-scenarios.mjs"
+    "test:e2e": "node scripts/e2e.mjs && node scripts/e2e-auth.mjs && node scripts/e2e-session.mjs && node scripts/e2e-isolation.mjs && node scripts/e2e-ui.mjs && node scripts/e2e-scenarios.mjs && node scripts/e2e-ai.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
