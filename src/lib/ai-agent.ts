@@ -267,6 +267,8 @@ export type AiAgentRunResult = {
 
 type AgentDecision = {
   thought: string;
+  selfCheck?: string;
+  expectedOutcome?: string;
   done: boolean;
   answer?: string;
   action?: {
@@ -1190,8 +1192,8 @@ function buildSystemPrompt(
     "Ты — автономный ИИ-агент управления мобильным устройством в панели «Пульт».",
     "Твоя задача: пошагово выполнить просьбу пользователя, выбирая команды устройства и анализируя их реальный вывод.",
     "Отвечай СТРОГО одним JSON-объектом без markdown-разметки:",
-    'Если нужно выполнить следующий шаг: {"thought":"краткая мысль на русском","done":false,"action":{"type":"<команда>","payload":{...}}}',
-    'Если задача завершена: {"thought":"итог","done":true,"answer":"краткий и понятный ответ пользователю на русском"}',
+    'Если нужно выполнить следующий шаг: {"thought":"краткая мысль","selfCheck":"проверка предыдущего шага/экрана","expectedOutcome":"что должно открыться после шага","done":false,"action":{"type":"<команда>","payload":{...}}}',
+    'Если задача завершена: {"thought":"итог","selfCheck":"почему уверен по фактическому экрану","done":true,"answer":"краткий и понятный ответ пользователю на русском"}',
     "",
     "Текущее устройство:",
     JSON.stringify({
@@ -1245,7 +1247,8 @@ function buildSystemPrompt(
     "2. Если нужно открыть «любую переписку» / «чат» в Telegram: НИКОГДА не нажимай «Архив чатов» ([archive]), поиск или вкладки. Нажимай на реальный [chat] ниже. Если сейчас уже открыт «Архив чатов», сначала нажми BACK и ОБЯЗАТЕЛЬНО сделай screenshot, чтобы выбрать строку [chat] на главном экране (не первую строку архива!).",
     "3. Если экран перекрыт системным окном (например, «Авто очистка» или диалог разрешений), сначала закрой его («Отмена» / BACK), затем продолжай задачу.",
     "4. list_apps возвращает запускаемые пользовательские и системные приложения; используй точные package id (например, org.telegram.messenger для Telegram). Ввод input, ui_tree и полноэкранные скриншоты работают при наличии shizuku_ready или adb в capabilities.",
-    "5. Не возвращай done=true, пока не убедишься на реальном экране (ui_tree/screenshot), что цель действительно достигнута — после done=true тебя проверит независимый ИИ-проверяющий.",
+    "5. После каждого действия (launch_app, input, open_url) система автоматически прикладывает [Самопроверка экрана] — обязательно сверяй фактический экран со своим expectedOutcome в поле selfCheck.",
+    "6. Не возвращай done=true, пока не убедишься на реальном экране (ui_tree/screenshot), что цель действительно достигнута — перед завершением сработает и твоя собственная самопроверка (1-й ИИ), и независимый ИИ-проверяющий (2-й ИИ).",
   ].join("\n");
 }
 
@@ -1281,6 +1284,14 @@ function parseAgentDecision(rawText: string): AgentDecision {
   const obj = asObj(parsed);
   const thought =
     typeof obj.thought === "string" ? clip(obj.thought.trim(), 400) : "";
+  const selfCheck =
+    typeof obj.selfCheck === "string" && obj.selfCheck.trim()
+      ? clip(obj.selfCheck.trim(), 400)
+      : undefined;
+  const expectedOutcome =
+    typeof obj.expectedOutcome === "string" && obj.expectedOutcome.trim()
+      ? clip(obj.expectedOutcome.trim(), 240)
+      : undefined;
   const done = obj.done === true;
   const answer =
     typeof obj.answer === "string" ? clip(obj.answer.trim(), 1600) : undefined;
@@ -1290,10 +1301,18 @@ function parseAgentDecision(rawText: string): AgentDecision {
   const actionPayload = asObj(rawAction.payload);
 
   if (done || !actionType) {
-    return { thought, done: true, answer: answer || thought || "Готово" };
+    return {
+      thought,
+      selfCheck,
+      expectedOutcome,
+      done: true,
+      answer: answer || thought || "Готово",
+    };
   }
   return {
     thought,
+    selfCheck,
+    expectedOutcome,
     done: false,
     action: { type: actionType, payload: actionPayload },
   };
@@ -1765,6 +1784,72 @@ async function verifyTaskCompletion(params: {
   }
 }
 
+type ScreenObservation = {
+  uiTreeText: string;
+  screenshotImage: ChatImage | null;
+  visualMap: string;
+  hasUnnamedRows: boolean;
+  screenSig: string;
+};
+
+async function observeScreenState(params: {
+  userId: string;
+  device: DeviceRow;
+  publicDevice: PublicDevice;
+  provider: AiProviderId;
+  model: string;
+  helperGeminiKey: string;
+  goal: string;
+  deviceCanUiTree: boolean;
+  deviceCanFullShot: boolean;
+  forceShot: boolean;
+}): Promise<ScreenObservation> {
+  let uiTreeText = "";
+  let screenshotImage: ChatImage | null = null;
+  let visualMap = "";
+
+  if (params.deviceCanUiTree) {
+    try {
+      const uiRes = await executeDeviceCommand(params.userId, params.device, "ui_tree", {}, 12_000);
+      if (uiRes.status === "completed") uiTreeText = uiRes.output;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const hasUnnamedRows = /\[row\]\s*(?:ViewGroup|LinearLayout|FrameLayout)/i.test(uiTreeText);
+  const visionAvailable =
+    providerSupportsVision(params.provider, params.model) || Boolean(params.helperGeminiKey);
+  const shouldTakeShot = params.deviceCanFullShot && visionAvailable && (params.forceShot || hasUnnamedRows);
+
+  if (shouldTakeShot) {
+    try {
+      const shotRes = await executeDeviceCommand(
+        params.userId,
+        params.device,
+        "screenshot",
+        { format: "jpeg", quality: 70, maxWidth: 800 },
+        15_000,
+      );
+      if (shotRes.status === "completed" && shotRes.fileId) {
+        screenshotImage = await loadScreenshotImage(params.userId, shotRes.fileId);
+        if (screenshotImage && !providerSupportsVision(params.provider, params.model) && params.helperGeminiKey) {
+          visualMap = await describeScreenshotWithGemini({
+            image: screenshotImage,
+            device: params.publicDevice,
+            goal: params.goal,
+          });
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const screenSig = uiTreeText.replace(/\s+/g, " ").slice(0, 260);
+  return { uiTreeText, screenshotImage, visualMap, hasUnnamedRows, screenSig };
+}
+
 async function callLlmWithFailover(params: {
   userId: string;
   provider: AiProviderId;
@@ -1990,6 +2075,11 @@ export async function runAiAgent(params: {
   let hasUiMutation = false;
   let verifiedAfterLastMutation = false;
   let verificationsUsed = 0;
+  let selfCheckedAfterLastMutation = false;
+  let selfChecksUsed = 0;
+  let currentScreenSig = "";
+  let pendingDecision: AgentDecision | null = null;
+  const tappedCoords: Array<{ x: number; y: number; step: number; screenSig: string }> = [];
   const deviceCanUiTree =
     params.device.kind === "simulator" ||
     params.device.platform === "adb" ||
@@ -2004,23 +2094,122 @@ export async function runAiAgent(params: {
       : envApiKeyFor("gemini");
 
   for (let stepNum = 1; stepNum <= maxSteps; stepNum += 1) {
-    const llmReply = await callLlmWithFailover({
-      userId: params.userId,
-      provider,
-      baseUrl,
-      model,
-      apiKeysRaw: apiKey,
-      systemPrompt,
-      turns,
-    });
-    const rawReply = llmReply.content;
-    lastKeyIndexUsed = llmReply.keyIndexUsed;
-    totalKeys = llmReply.totalKeys;
-    totalFailedKeys += llmReply.failedKeys;
-    const decision = parseAgentDecision(rawReply);
-    turns.push({ role: "assistant", content: rawReply });
+    let decision: AgentDecision;
+    if (pendingDecision) {
+      decision = pendingDecision;
+      pendingDecision = null;
+    } else {
+      const llmReply = await callLlmWithFailover({
+        userId: params.userId,
+        provider,
+        baseUrl,
+        model,
+        apiKeysRaw: apiKey,
+        systemPrompt,
+        turns,
+      });
+      const rawReply = llmReply.content;
+      lastKeyIndexUsed = llmReply.keyIndexUsed;
+      totalKeys = llmReply.totalKeys;
+      totalFailedKeys += llmReply.failedKeys;
+      decision = parseAgentDecision(rawReply);
+      turns.push({ role: "assistant", content: rawReply });
+    }
 
     if (decision.done || !decision.action) {
+      let cachedObs: ScreenObservation | null = null;
+
+      // Gate 1: First-AI explicit Self-Check ("Самопроверка первого ИИ")
+      const wantsSelfCheck =
+        !dryRun &&
+        hasUiMutation &&
+        !selfCheckedAfterLastMutation &&
+        selfChecksUsed < 2 &&
+        stepNum < maxSteps &&
+        deviceCanUiTree;
+
+      if (wantsSelfCheck) {
+        selfChecksUsed += 1;
+        cachedObs = await observeScreenState({
+          userId: params.userId,
+          device: params.device,
+          publicDevice,
+          provider,
+          model,
+          helperGeminiKey,
+          goal,
+          deviceCanUiTree,
+          deviceCanFullShot,
+          forceShot: true,
+        });
+        if (cachedObs.screenSig) currentScreenSig = cachedObs.screenSig;
+
+        const selfPrompt = [
+          "САМОПРОВЕРКА ПЕРВОГО ИИ: остановись и критически перепроверь СВОЙ результат по фактическому экрану ниже!",
+          `Исходная цель пользователя: ${goal}`,
+          cachedObs.uiTreeText ? `Актуальное UI-дерево:\n${cachedObs.uiTreeText}` : "",
+          cachedObs.visualMap ? `Актуальная визуальная карта экрана:\n${cachedObs.visualMap}` : "",
+          "1) Сравни цель пользователя с тем, что РЕАЛЬНО открыто сейчас.",
+          "2) Не открыт ли случайно «Архив чатов», список чатов, поиск, меню или системный диалог?",
+          "3) Если есть ошибка или цель не достигнута — НЕ завершай! Верни done=false и конкретное исправляющее действие (action).",
+          "4) Только если уверен по фактическому экрану — верни done=true и объясни почему в поле selfCheck.",
+        ].filter(Boolean).join("\n\n");
+
+        turns.push({
+          role: "user",
+          content: selfPrompt,
+          image:
+            cachedObs.screenshotImage && providerSupportsVision(provider, model)
+              ? cachedObs.screenshotImage
+              : undefined,
+        });
+
+        const selfReply = await callLlmWithFailover({
+          userId: params.userId,
+          provider,
+          baseUrl,
+          model,
+          apiKeysRaw: apiKey,
+          systemPrompt,
+          turns,
+        });
+        lastKeyIndexUsed = selfReply.keyIndexUsed;
+        totalKeys = selfReply.totalKeys;
+        totalFailedKeys += selfReply.failedKeys;
+        turns.push({ role: "assistant", content: selfReply.content });
+        const selfDecision = parseAgentDecision(selfReply.content);
+
+        if (!selfDecision.done && selfDecision.action) {
+          steps.push({
+            step: stepNum,
+            thought: selfDecision.selfCheck || selfDecision.thought || "Первый ИИ обнаружил ошибку при самопроверке",
+            actionType: "self_check",
+            payload: { selfCorrected: true, nextAction: selfDecision.action.type },
+            status: "rejected",
+            output: [
+              selfDecision.selfCheck || selfDecision.thought || "Обнаружено несоответствие цели.",
+              `Самоисправление: ${selfDecision.action.type}(${JSON.stringify(selfDecision.action.payload)})`,
+            ].join("\n"),
+          });
+          pendingDecision = selfDecision;
+          continue;
+        }
+
+        selfCheckedAfterLastMutation = true;
+        steps.push({
+          step: stepNum,
+          thought: selfDecision.selfCheck || selfDecision.thought || "Первый ИИ перепроверил и подтвердил результат",
+          actionType: "self_check",
+          payload: { selfConfirmed: true },
+          status: "verified",
+          output: selfDecision.selfCheck || selfDecision.answer || "Подтверждено первым ИИ.",
+        });
+        if (selfDecision.answer) {
+          decision = { ...decision, answer: selfDecision.answer };
+        }
+      }
+
+      // Gate 2: Second independent Verifier AI ("ИИ-проверяющий")
       const wantsVerify =
         !dryRun &&
         hasUiMutation &&
@@ -2031,43 +2220,21 @@ export async function runAiAgent(params: {
 
       if (wantsVerify) {
         verificationsUsed += 1;
-        let uiTreeText = "";
-        let screenshotImage: ChatImage | null = null;
-        let visualMap = "";
-
-        try {
-          const uiRes = await executeDeviceCommand(params.userId, params.device, "ui_tree", {}, 12_000);
-          if (uiRes.status === "completed") uiTreeText = uiRes.output;
-        } catch {
-          /* ignore */
-        }
-
-        const shouldTakeShot =
-          deviceCanFullShot &&
-          (providerSupportsVision(provider, model) || Boolean(helperGeminiKey));
-        if (shouldTakeShot) {
-          try {
-            const shotRes = await executeDeviceCommand(
-              params.userId,
-              params.device,
-              "screenshot",
-              { format: "jpeg", quality: 70, maxWidth: 800 },
-              15_000,
-            );
-            if (shotRes.status === "completed" && shotRes.fileId) {
-              screenshotImage = await loadScreenshotImage(params.userId, shotRes.fileId);
-              if (screenshotImage && !providerSupportsVision(provider, model) && helperGeminiKey) {
-                visualMap = await describeScreenshotWithGemini({
-                  image: screenshotImage,
-                  device: publicDevice,
-                  goal,
-                });
-              }
-            }
-          } catch {
-            /* ignore */
-          }
-        }
+        const obs =
+          cachedObs ??
+          (await observeScreenState({
+            userId: params.userId,
+            device: params.device,
+            publicDevice,
+            provider,
+            model,
+            helperGeminiKey,
+            goal,
+            deviceCanUiTree,
+            deviceCanFullShot,
+            forceShot: true,
+          }));
+        if (obs.screenSig) currentScreenSig = obs.screenSig;
 
         const stepsSummary = steps
           .slice(-6)
@@ -2082,9 +2249,9 @@ export async function runAiAgent(params: {
           apiKey,
           goal,
           device: publicDevice,
-          uiTreeText,
-          visualMap,
-          screenshotImage,
+          uiTreeText: obs.uiTreeText,
+          visualMap: obs.visualMap,
+          screenshotImage: obs.screenshotImage,
           stepsSummary,
         });
 
@@ -2109,14 +2276,14 @@ export async function runAiAgent(params: {
         const feedback = [
           `ИИ-ПРОВЕРЯЮЩИЙ ОТКЛОНИЛ ЗАВЕРШЕНИЕ: ${verdict.reason}`,
           verdict.fixHint ? `Рекомендация: ${verdict.fixHint}` : "",
-          uiTreeText ? `Актуальное UI-дерево:\n${uiTreeText}` : "",
-          visualMap ? `Актуальная визуальная карта экрана:\n${visualMap}` : "",
+          obs.uiTreeText ? `Актуальное UI-дерево:\n${obs.uiTreeText}` : "",
+          obs.visualMap ? `Актуальная визуальная карта экрана:\n${obs.visualMap}` : "",
           "Исправь ошибку следующими действиями и НЕ завершай задачу, пока цель не будет реально открыта на экране.",
         ].filter(Boolean).join("\n\n");
         turns.push({
           role: "user",
           content: feedback,
-          image: screenshotImage && providerSupportsVision(provider, model) ? screenshotImage : undefined,
+          image: obs.screenshotImage && providerSupportsVision(provider, model) ? obs.screenshotImage : undefined,
         });
         continue;
       }
@@ -2210,19 +2377,81 @@ export async function runAiAgent(params: {
       continue;
     }
 
+    // Anti-repeat tap self-check guard (prevents tapping the exact same wrong spot like "Архив чатов" twice)
+    if (
+      !dryRun &&
+      actionType === "input" &&
+      validatedPayload.mode === "tap" &&
+      currentScreenSig !== ""
+    ) {
+      const tx = Number(validatedPayload.x);
+      const ty = Number(validatedPayload.y);
+      const prevTap = tappedCoords.find(
+        (t) =>
+          t.screenSig === currentScreenSig &&
+          Math.abs(t.x - tx) <= 25 &&
+          Math.abs(t.y - ty) <= 25,
+      );
+      if (prevTap) {
+        const obs = await observeScreenState({
+          userId: params.userId,
+          device: params.device,
+          publicDevice,
+          provider,
+          model,
+          helperGeminiKey,
+          goal,
+          deviceCanUiTree,
+          deviceCanFullShot,
+          forceShot: true,
+        });
+        if (obs.screenSig) currentScreenSig = obs.screenSig;
+        const msg = `Анти-повтор: точка (${tx}, ${ty}) уже нажималась на шаге ${prevTap.step} на этом же экране — выбери ДРУГОЙ элемент по визуальной карте!`;
+        steps.push({
+          step: stepNum,
+          thought: msg,
+          actionType: "self_check",
+          payload: { x: tx, y: ty, previousStep: prevTap.step, reason: "repeat_tap" },
+          status: "rejected",
+          output: msg,
+        });
+        turns.push({
+          role: "user",
+          content: [
+            `САМОПРОВЕРКА (анти-повтор): ${msg}`,
+            obs.uiTreeText ? `Актуальное UI-дерево:\n${obs.uiTreeText}` : "",
+            obs.visualMap ? `Визуальная карта экрана (${publicDevice.screenWidth || 800}x${publicDevice.screenHeight || 1280} px):\n${obs.visualMap}` : "",
+          ].filter(Boolean).join("\n\n"),
+          image: obs.screenshotImage && providerSupportsVision(provider, model) ? obs.screenshotImage : undefined,
+        });
+        continue;
+      }
+    }
+
     try {
+      const isTap = actionType === "input" && validatedPayload.mode === "tap";
+      const tapSigBefore = isTap ? currentScreenSig : "";
       const res = await executeDeviceCommand(
         params.userId,
         params.device,
         actionType,
         validatedPayload,
       );
-      if (
+      const isUiMutation =
         res.status === "completed" &&
-        (actionType === "launch_app" || actionType === "input" || actionType === "open_url")
-      ) {
+        (actionType === "launch_app" || actionType === "input" || actionType === "open_url");
+      if (isTap && res.status === "completed") {
+        tappedCoords.push({
+          x: Number(validatedPayload.x),
+          y: Number(validatedPayload.y),
+          step: stepNum,
+          screenSig: tapSigBefore,
+        });
+      }
+      if (isUiMutation) {
         hasUiMutation = true;
         verifiedAfterLastMutation = false;
+        selfCheckedAfterLastMutation = false;
       }
       steps.push({
         step: stepNum,
@@ -2236,6 +2465,9 @@ export async function runAiAgent(params: {
       });
       let turnText = `Результат шага ${stepNum} (${actionType}, status=${res.status}, exitCode=${res.exitCode ?? "null"}):\n${res.output}`;
       let turnImage: ChatImage | undefined;
+      if (actionType === "ui_tree" && res.status === "completed") {
+        currentScreenSig = res.output.replace(/\s+/g, " ").slice(0, 260);
+      }
       if (actionType === "screenshot" && res.status === "completed" && res.fileId) {
         const img = await loadScreenshotImage(params.userId, res.fileId);
         if (img) {
@@ -2252,6 +2484,36 @@ export async function runAiAgent(params: {
               turnText += `\n\nВизуальная карта экрана (${publicDevice.screenWidth || 800}x${publicDevice.screenHeight || 1280} px):\n${visualMap}`;
             }
           }
+        }
+      } else if (isUiMutation && !dryRun && deviceCanUiTree) {
+        // Automatic post-action self-observation so the First AI immediately sees what actually opened
+        if (params.device.kind !== "simulator") {
+          await delay(450);
+        }
+        const obs = await observeScreenState({
+          userId: params.userId,
+          device: params.device,
+          publicDevice,
+          provider,
+          model,
+          helperGeminiKey,
+          goal,
+          deviceCanUiTree,
+          deviceCanFullShot,
+          forceShot: false,
+        });
+        if (obs.screenSig) currentScreenSig = obs.screenSig;
+        const autoParts: string[] = [
+          `[Самопроверка экрана после шага ${stepNum}]`,
+          decision.expectedOutcome ? `Ожидалось: ${decision.expectedOutcome}` : "",
+          obs.uiTreeText ? `Фактический UI:\n${obs.uiTreeText}` : "",
+          obs.visualMap ? `Визуальная карта (${publicDevice.screenWidth || 800}x${publicDevice.screenHeight || 1280} px):\n${obs.visualMap}` : "",
+        ].filter(Boolean);
+        if (autoParts.length > 1) {
+          turnText += `\n\n${autoParts.join("\n")}`;
+        }
+        if (obs.screenshotImage && providerSupportsVision(provider, model)) {
+          turnImage = obs.screenshotImage;
         }
       }
       turns.push({

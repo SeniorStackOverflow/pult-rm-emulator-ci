@@ -236,8 +236,14 @@ try {
     }
     if (url.pathname === "/api/chat") {
       const sys = String(body?.messages?.[0]?.content || "");
+      const msgs = Array.isArray(body?.messages) ? body.messages : [];
+      const lastUser = String([...msgs].reverse().find((m) => m?.role === "user")?.content || "");
       if (sys.includes("ИИ-ПРОВЕРЯЮЩИЙ")) {
         res.end(JSON.stringify({ message: { role: "assistant", content: JSON.stringify({ verified: true, reason: "Камера открыта", fixHint: "" }) } }));
+        return;
+      }
+      if (lastUser.startsWith("САМОПРОВЕРКА ПЕРВОГО ИИ")) {
+        res.end(JSON.stringify({ message: { role: "assistant", content: JSON.stringify({ selfCheck: "Перепроверил сам: Камера открыта", done: true, answer: "Список проверен и Камера открыта через Ollama." }) } }));
         return;
       }
       ollamaTurns += 1;
@@ -277,7 +283,8 @@ try {
   });
   assert(
     ollamaRun.response.status === 200 &&
-      ollamaRun.data.steps?.filter((s) => s.actionType !== "verify").length === 2 &&
+      ollamaRun.data.steps?.filter((s) => s.actionType !== "verify" && s.actionType !== "self_check").length === 2 &&
+      ollamaRun.data.steps?.some((s) => s.actionType === "self_check" && s.status === "verified") &&
       ollamaRun.data.steps?.some((s) => s.actionType === "verify" && s.status === "verified"),
     `Ollama run failed: ${JSON.stringify(ollamaRun.data)}`,
   );
@@ -435,11 +442,14 @@ try {
     await mockGroq.close();
   }
 
-  // 10. Dedicated Verifier AI ("ИИ-проверяющий") rejects wrong screen ("Архив чатов") and approves after correction
+  // 10. Double-Check: First-AI Self-Check ("self_check") + Anti-Repeat Tap Guard + Second Verifier AI ("verify")
   let verifierCalls = 0;
+  let selfCheckCalls = 0;
   let execCalls = 0;
   const mockVerifier = await startMockServer(({ res, body }) => {
     const sys = String(body?.messages?.[0]?.content || "");
+    const msgs = Array.isArray(body?.messages) ? body.messages : [];
+    const lastUser = String([...msgs].reverse().find((m) => m?.role === "user")?.content || "");
     res.setHeader("content-type", "application/json");
     let reply;
     if (sys.includes("ИИ-ПРОВЕРЯЮЩИЙ")) {
@@ -447,14 +457,32 @@ try {
       reply = verifierCalls === 1
         ? { verified: false, reason: "Открыт Архив чатов вместо обычной переписки", fixHint: "Нажми BACK и открой реальный чат ниже" }
         : { verified: true, reason: "Открыта обычная переписка в Telegram", fixHint: "" };
+    } else if (lastUser.startsWith("САМОПРОВЕРКА ПЕРВОГО ИИ")) {
+      selfCheckCalls += 1;
+      if (selfCheckCalls === 1) {
+        reply = {
+          thought: "Сам заметил, что ещё в списке чатов",
+          selfCheck: "Перепроверил: нужно нажать реальный чат (540, 560)",
+          done: false,
+          action: { type: "input", payload: { mode: "tap", x: 540, y: 560 } },
+        };
+      } else {
+        reply = {
+          selfCheck: "Перепроверил сам: переписка открыта",
+          done: true,
+          answer: "Реальная переписка открыта.",
+        };
+      }
     } else {
       execCalls += 1;
       if (execCalls === 1) {
-        reply = { thought: "Открываю Telegram", done: false, action: { type: "launch_app", payload: { app: "org.telegram.messenger" } } };
+        reply = { thought: "Открываю Telegram", expectedOutcome: "Список чатов Telegram", done: false, action: { type: "launch_app", payload: { app: "org.telegram.messenger" } } };
       } else if (execCalls === 2) {
         reply = { thought: "Думаю, что уже готово", done: true, answer: "Открыто" };
       } else if (execCalls === 3) {
-        reply = { thought: "Выхожу из архива и открываю обычный чат", done: false, action: { type: "input", payload: { mode: "keyevent", key: "BACK" } } };
+        reply = { thought: "Попробую тапнуть то же место снова", done: false, action: { type: "input", payload: { mode: "tap", x: 540, y: 560 } } };
+      } else if (execCalls === 4) {
+        reply = { thought: "Анти-повтор сработал, выхожу по BACK", done: false, action: { type: "input", payload: { mode: "keyevent", key: "BACK" } } };
       } else {
         reply = { thought: "Теперь открыта обычная переписка", done: true, answer: "Реальная переписка открыта." };
       }
@@ -473,11 +501,15 @@ try {
     });
     const vRun = await jsonApi(`/api/panel/devices/${simId}/ai`, ownerCookie, {
       method: "POST",
-      body: JSON.stringify({ goal: "Открой любую переписку в Telegram", maxSteps: 8 }),
+      body: JSON.stringify({ goal: "Открой любую переписку в Telegram", maxSteps: 10 }),
     });
     assert(vRun.response.status === 200 && vRun.data.ok === true, `verifier run failed: ${JSON.stringify(vRun.data)}`);
     const vSteps = vRun.data.steps || [];
+    assert(selfCheckCalls >= 2, `expected >=2 self-check calls, got ${selfCheckCalls}`);
     assert(verifierCalls === 2, `expected 2 verifier calls, got ${verifierCalls}`);
+    assert(vSteps.some((s) => s.actionType === "self_check" && s.status === "rejected" && s.payload?.selfCorrected === true), `expected self-corrected self_check step: ${JSON.stringify(vSteps)}`);
+    assert(vSteps.some((s) => s.actionType === "self_check" && s.status === "rejected" && s.payload?.reason === "repeat_tap"), `expected anti-repeat self_check step: ${JSON.stringify(vSteps)}`);
+    assert(vSteps.some((s) => s.actionType === "self_check" && s.status === "verified"), `expected verified self_check step: ${JSON.stringify(vSteps)}`);
     assert(vSteps.some((s) => s.actionType === "verify" && s.status === "rejected"), `expected rejected verify step: ${JSON.stringify(vSteps)}`);
     assert(vSteps.some((s) => s.actionType === "verify" && s.status === "verified"), `expected verified verify step: ${JSON.stringify(vSteps)}`);
     assert(vSteps.some((s) => s.actionType === "input" && s.payload?.key === "BACK"), "executor must correct itself via BACK after verifier rejection");
@@ -485,7 +517,7 @@ try {
     await mockVerifier.close();
   }
 
-  console.log("ai e2e ok (auth, isolation, key masking, SSRF, builtin planner, safety gates, Ollama/LM Studio/Gemini/Groq failover, verifier AI)");
+  console.log("ai e2e ok (auth, isolation, key masking, SSRF, builtin planner, safety gates, Ollama/LM Studio/Gemini/Groq failover, self-check + anti-repeat + verifier AI)");
 } finally {
   if (mockOllama) await mockOllama.close();
   if (mockOpenAi) await mockOpenAi.close();
