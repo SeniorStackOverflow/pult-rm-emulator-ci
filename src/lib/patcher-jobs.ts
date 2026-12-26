@@ -4,6 +4,7 @@ import { access, constants, mkdir, readFile, rm, stat, writeFile } from "node:fs
 import os from "node:os";
 import path from "node:path";
 import { sql } from "./db";
+import { downloadCatalogApkToDir, isAllowedApkDownloadUrl, isValidPackageName } from "./apkpure-catalog";
 import { emitUserUpdate } from "./events-bus";
 import { iso } from "./validate";
 
@@ -812,112 +813,440 @@ export async function startPatcherJob(input: {
       .catch(() => {});
   };
 
-  const child = spawn(python, args, {
-    cwd: REPO_ROOT,
-    env: childEnv,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const runPatcherChild = () => {
+    const child = spawn(python, args, {
+      cwd: REPO_ROOT,
+      env: childEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
 
-  const killChild = (reason: string, isCancel: boolean) => {
-    if (finished) return;
-    if (isCancel) cancelled = true;
-    else timedOut = true;
-    appendLog(id, redact(`${reason}\n`)).catch(() => {});
-    const terminate = () => {
-      try {
-        if (process.platform === "win32" && child.pid) {
-          spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => {});
-        } else {
-          child.kill("SIGTERM");
+    const killChild = (reason: string, isCancel: boolean) => {
+      if (finished) return;
+      if (isCancel) cancelled = true;
+      else timedOut = true;
+      appendLog(id, redact(`${reason}\n`)).catch(() => {});
+      const terminate = () => {
+        try {
+          if (process.platform === "win32" && child.pid) {
+            spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => {});
+          } else {
+            child.kill("SIGTERM");
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
-      }
+      };
+      terminate();
+      if (killTimer) clearTimeout(killTimer);
+      killTimer = setTimeout(() => {
+        try {
+          if (process.platform === "win32" && child.pid) {
+            spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => {});
+          } else {
+            child.kill("SIGKILL");
+          }
+        } catch {
+          // ignore
+        }
+      }, isCancel ? 4000 : 5000);
     };
-    terminate();
-    if (killTimer) clearTimeout(killTimer);
-    killTimer = setTimeout(() => {
-      try {
-        if (process.platform === "win32" && child.pid) {
-          spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => {});
-        } else {
-          child.kill("SIGKILL");
+
+    children.set(id, {
+      child,
+      userId: input.userId,
+      cancel: async () => {
+        killChild("[cancel] сборка отменена пользователем", true);
+        await finalize("failed", "cancelled", 0, 130, null, "", "Отменено пользователем");
+      },
+    });
+
+    timeoutTimer = setTimeout(() => {
+      killChild(`[timeout] превышен лимит ${Math.round(JOB_TIMEOUT_MS / 1000)} с, останавливаю процесс`, false);
+    }, JOB_TIMEOUT_MS);
+
+    if (child.stdout) {
+      child.stdout.on("data", (chunk: Buffer) => {
+        const text = chunk.toString("utf8");
+        stdoutRemainder += text;
+        const lines = stdoutRemainder.split(/\r?\n/);
+        stdoutRemainder = lines.pop() ?? "";
+        const visible: string[] = [];
+        for (const line of lines) {
+          const m = STAGE_LINE_RE.exec(line.trim());
+          if (m) {
+            updateStage(m[1].toLowerCase(), Number(m[2]));
+          } else {
+            visible.push(line);
+          }
         }
-      } catch {
-        // ignore
+        if (visible.length) {
+          appendLog(id, redact(visible.map((line) => `[out] ${line}`).join("\n") + "\n")).catch(() => {});
+        }
+      });
+    }
+    if (child.stderr) {
+      child.stderr.on("data", (chunk: Buffer) => {
+        appendLog(id, redact(`[err] ${chunk.toString("utf8")}`)).catch(() => {});
+      });
+    }
+
+    child.on("error", async (error) => {
+      const msg = redact(`не удалось запустить ${python}: ${error.message}`);
+      await appendLog(id, `[fatal] ${msg}\n`);
+      await finalize("failed", "failed", 0, null, null, "", msg);
+    });
+
+    child.on("close", async (code) => {
+      if (stdoutRemainder.trim()) {
+        const m = STAGE_LINE_RE.exec(stdoutRemainder.trim());
+        if (!m) await appendLog(id, redact(`[out] ${stdoutRemainder}\n`));
       }
-    }, isCancel ? 4000 : 5000);
+      if (cancelled) {
+        await finalize("failed", "cancelled", 0, code ?? 130, null, "", "Отменено пользователем");
+        return;
+      }
+      if (timedOut) {
+        await finalize("failed", "failed", 0, code, null, "", "Превышен таймаут сборки");
+        return;
+      }
+      const info = await stat(outPath).then((s) => s.size).catch(() => null);
+      if (code === 0 && info) {
+        const patchedSha256 = await sha256File(outPath);
+        await finalize("done", "done", 100, code, info, patchedSha256, "");
+      } else {
+        let msg = code === 0 ? "патчер не создал APK" : `патчер завершился с кодом ${code}`;
+        const tail = await readLogTail(id, 1200).catch(() => "");
+        if (tail) msg += `:\n${tail}`;
+        await finalize("failed", "failed", 0, code, null, "", msg);
+      }
+    });
+  };
+  let timeoutTimer: NodeJS.Timeout | undefined;
+  runPatcherChild();
+
+  return job;
+}
+
+/**
+ * Фоновая задача: скачивает APK/XAPK из APKPure (или Aptoide fallback) прямо на сервер
+ * и сразу запускает sdk/patcher/patcher.py inject с живым прогрессом и поддержкой отмены.
+ */
+export async function startRemotePatcherJob(input: {
+  userId: string;
+  packageName: string;
+  appName?: string;
+  fallbackUrl?: string;
+  baseUrl: string;
+  deviceId: string;
+  deviceName: string;
+  token: string;
+  allowShell?: boolean;
+  appLabel?: string;
+  cleartext?: PatcherCleartextMode;
+  rulesJson?: string;
+  sdkPackage?: string;
+  enableShizuku?: boolean;
+  foregroundService?: boolean;
+  autostart?: boolean;
+}): Promise<PatcherJob> {
+  const pkg = input.packageName.trim();
+  if (!isValidPackageName(pkg)) {
+    throw new Error("Некорректный package ID приложения");
+  }
+  const fallbackUrl = (input.fallbackUrl ?? "").trim();
+  if (fallbackUrl && !isAllowedApkDownloadUrl(fallbackUrl)) {
+    throw new Error("Недопустимый URL резервного источника APK");
+  }
+
+  await ensureRecovered();
+  const children = activeChildren();
+  if (children.size >= MAX_CONCURRENCY) {
+    throw new Error("busy");
+  }
+  await cleanupOld(input.userId);
+  const id = newId();
+  const dir = jobDir(id);
+  await mkdir(dir, { recursive: true });
+  const outPath = await outputApkPath(id);
+  const allowShell = Boolean(input.allowShell);
+  const cleartext: PatcherCleartextMode = input.cleartext ?? "auto";
+  const appLabel = (input.appLabel ?? "").trim().slice(0, 60);
+  const sdkPackage = (input.sdkPackage ?? "").trim();
+  const enableShizuku = input.enableShizuku !== false;
+  const foregroundService = Boolean(input.foregroundService);
+  const autostart = Boolean(input.autostart);
+  const hasRules = Boolean(input.rulesJson && input.rulesJson.trim());
+  const options: PatcherJobOptions = {
+    ...(appLabel ? { appLabel } : {}),
+    ...(sdkPackage ? { sdkPackage } : {}),
+    cleartext,
+    hasRules,
+    enableShizuku,
+    ...(foregroundService ? { foregroundService: true } : {}),
+    ...(autostart ? { autostart: true } : {}),
   };
 
+  let rulesPath = "";
+  if (hasRules && input.rulesJson) {
+    rulesPath = path.join(dir, "rules.json");
+    await writeFile(rulesPath, input.rulesJson, "utf8");
+  }
+
+  const initialName = `${(input.appName || pkg).trim().slice(0, 80)}.apk`;
+  const inserted = await sql<PatcherJobRow>(
+    `insert into patcher_jobs (
+       id, user_id, device_id, device_name, apk_name, apk_bytes, base_url, allow_shell,
+       status, stage, progress, apk_sha256, options_json
+     ) values ($1, $2, $3, $4, $5, 0, $6, $7, 'running', 'download', 3, '', $8::jsonb)
+     returning *`,
+    [
+      id,
+      input.userId,
+      input.deviceId,
+      input.deviceName,
+      initialName,
+      input.baseUrl,
+      allowShell,
+      JSON.stringify(options),
+    ],
+  );
+  const job = toPublicJob(inserted[0]);
+  emitUserUpdate(input.userId);
+
+  const started = Date.now();
+  const dlAbort = new AbortController();
+  let finished = false;
+  let cancelled = false;
+  let timedOut = false;
+  let timeoutTimer: NodeJS.Timeout | undefined;
+  let killTimer: NodeJS.Timeout | null = null;
+  let stdoutRemainder = "";
+
+  const finalize = async (
+    status: "done" | "failed",
+    stage: string,
+    progress: number,
+    exitCode: number | null,
+    patchedBytes: number | null,
+    patchedSha256: string,
+    errorText: string,
+  ) => {
+    if (finished) return;
+    finished = true;
+    if (timeoutTimer) clearTimeout(timeoutTimer);
+    if (killTimer) clearTimeout(killTimer);
+    children.delete(id);
+    const seconds = Math.round((Date.now() - started) / 1000);
+    await sql(
+      `update patcher_jobs
+       set status = $2,
+           stage = $3,
+           progress = $4,
+           exit_code = $5,
+           patched_bytes = $6,
+           patched_sha256 = $7,
+           error = $8,
+           seconds = $9,
+           updated_at = now()
+       where id = $1`,
+      [id, status, stage, progress, exitCode, patchedBytes, patchedSha256, errorText.slice(0, 4000), seconds],
+    ).catch(() => {});
+    emitUserUpdate(input.userId);
+  };
+
+  const updateStage = (stage: string, pct: number) => {
+    if (finished) return;
+    const clamped = Math.max(0, Math.min(99, Math.round(pct)));
+    sql(
+      `update patcher_jobs set stage = $2, progress = $3, updated_at = now() where id = $1 and status = 'running'`,
+      [id, stage, clamped],
+    )
+      .then(() => emitUserUpdate(input.userId))
+      .catch(() => {});
+  };
+
+  // Register cancel handle immediately so user can cancel during APKPure download
   children.set(id, {
-    child,
+    child: {} as ChildProcess,
     userId: input.userId,
     cancel: async () => {
-      killChild("[cancel] сборка отменена пользователем", true);
+      cancelled = true;
+      dlAbort.abort(new Error("cancelled"));
+      await appendLog(id, "[cancel] загрузка APK отменена пользователем\n").catch(() => {});
       await finalize("failed", "cancelled", 0, 130, null, "", "Отменено пользователем");
     },
   });
 
-  const timeoutTimer = setTimeout(() => {
-    killChild(`[timeout] превышен лимит ${Math.round(JOB_TIMEOUT_MS / 1000)} с, останавливаю процесс`, false);
-  }, JOB_TIMEOUT_MS);
+  // Fire-and-forget download -> patch pipeline
+  (async () => {
+    try {
+      await appendLog(id, `[download] ищу и скачиваю ${pkg} с APKPure...\n`);
+      const dl = await downloadCatalogApkToDir({
+        packageName: pkg,
+        destDir: dir,
+        fallbackUrl,
+        maxBytes: PATCHER_MAX_BYTES,
+        signal: dlAbort.signal,
+        onProgress: (written, total, src) => {
+          if (finished || cancelled) return;
+          const pct = total ? 3 + Math.round((written / total) * 20) : 12;
+          updateStage("download", Math.min(23, pct));
+          const mb = (written / (1024 * 1024)).toFixed(1);
+          const totalMb = total ? ` / ${(total / (1024 * 1024)).toFixed(1)} МБ` : " МБ";
+          appendLog(id, `[download:${src}] ${mb}${totalMb}\n`).catch(() => {});
+        },
+      });
+      if (finished || cancelled) return;
 
-  if (child.stdout) {
-    child.stdout.on("data", (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
-      stdoutRemainder += text;
-      const lines = stdoutRemainder.split(/\r?\n/);
-      stdoutRemainder = lines.pop() ?? "";
-      const visible: string[] = [];
-      for (const line of lines) {
-        const m = STAGE_LINE_RE.exec(line.trim());
-        if (m) {
-          updateStage(m[1].toLowerCase(), Number(m[2]));
-        } else {
-          visible.push(line);
+      await sql(
+        `update patcher_jobs
+         set apk_name = $2, apk_bytes = $3, apk_sha256 = $4, stage = 'validate', progress = 25, updated_at = now()
+         where id = $1`,
+        [id, dl.fileName, dl.sizeBytes, dl.sha256],
+      );
+      emitUserUpdate(input.userId);
+      await appendLog(
+        id,
+        `[download] готово: ${dl.fileName} (${Math.round(dl.sizeBytes / 1024)} КБ, источник: ${dl.source})\n`,
+      );
+
+      const python = defaultPython();
+      const args = [
+        PATCHER_SCRIPT,
+        "inject",
+        dl.inputPath,
+        "--base-url",
+        input.baseUrl,
+        "--token",
+        input.token,
+        "-o",
+        outPath,
+      ];
+      if (allowShell) args.push("--allow-shell");
+      if (cleartext === "on") args.push("--cleartext");
+      else if (cleartext === "off") args.push("--no-cleartext");
+      if (appLabel) args.push("--app-label", appLabel);
+      if (sdkPackage) args.push("--package", sdkPackage);
+      if (!enableShizuku) args.push("--no-shizuku");
+      if (foregroundService) args.push("--foreground");
+      if (autostart) args.push("--autostart");
+      if (rulesPath) args.push("-r", rulesPath);
+
+      const child = spawn(python, args, {
+        cwd: REPO_ROOT,
+        env: { ...process.env },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+
+      const killChild = (reason: string, isCancel: boolean) => {
+        if (finished) return;
+        if (isCancel) cancelled = true;
+        else timedOut = true;
+        appendLog(id, `${reason}\n`).catch(() => {});
+        const terminate = () => {
+          try {
+            if (process.platform === "win32" && child.pid) {
+              spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => {});
+            } else {
+              child.kill("SIGTERM");
+            }
+          } catch {
+            // ignore
+          }
+        };
+        terminate();
+        if (killTimer) clearTimeout(killTimer);
+        killTimer = setTimeout(() => {
+          try {
+            if (process.platform === "win32" && child.pid) {
+              spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => {});
+            } else {
+              child.kill("SIGKILL");
+            }
+          } catch {
+            // ignore
+          }
+        }, isCancel ? 4000 : 5000);
+      };
+
+      children.set(id, {
+        child,
+        userId: input.userId,
+        cancel: async () => {
+          killChild("[cancel] сборка отменена пользователем", true);
+          await finalize("failed", "cancelled", 0, 130, null, "", "Отменено пользователем");
+        },
+      });
+
+      timeoutTimer = setTimeout(() => {
+        killChild(`[timeout] превышен лимит ${Math.round(JOB_TIMEOUT_MS / 1000)} с, останавливаю процесс`, false);
+      }, JOB_TIMEOUT_MS);
+
+      if (child.stdout) {
+        child.stdout.on("data", (chunk: Buffer) => {
+          const text = chunk.toString("utf8");
+          stdoutRemainder += text;
+          const lines = stdoutRemainder.split(/\r?\n/);
+          stdoutRemainder = lines.pop() ?? "";
+          const visible: string[] = [];
+          for (const line of lines) {
+            const m = STAGE_LINE_RE.exec(line.trim());
+            if (m) {
+              const mapped = 25 + Math.round((Number(m[2]) / 100) * 74);
+              updateStage(m[1].toLowerCase(), mapped);
+            } else {
+              visible.push(line);
+            }
+          }
+          if (visible.length) {
+            appendLog(id, visible.map((line) => `[out] ${line}`).join("\n") + "\n").catch(() => {});
+          }
+        });
+      }
+      if (child.stderr) {
+        child.stderr.on("data", (chunk: Buffer) => {
+          appendLog(id, `[err] ${chunk.toString("utf8")}`).catch(() => {});
+        });
+      }
+      child.on("error", async (error) => {
+        const msg = `не удалось запустить ${python}: ${error.message}`;
+        await appendLog(id, `[fatal] ${msg}\n`);
+        await finalize("failed", "failed", 0, null, null, "", msg);
+      });
+      child.on("close", async (code) => {
+        if (stdoutRemainder.trim()) {
+          const m = STAGE_LINE_RE.exec(stdoutRemainder.trim());
+          if (!m) await appendLog(id, `[out] ${stdoutRemainder}\n`);
         }
+        if (cancelled) {
+          await finalize("failed", "cancelled", 0, code ?? 130, null, "", "Отменено пользователем");
+          return;
+        }
+        if (timedOut) {
+          await finalize("failed", "failed", 0, code, null, "", "Превышен таймаут сборки");
+          return;
+        }
+        const info = await stat(outPath).then((s) => s.size).catch(() => null);
+        if (code === 0 && info) {
+          const patchedSha256 = await sha256File(outPath);
+          await finalize("done", "done", 100, code, info, patchedSha256, "");
+        } else {
+          let msg = code === 0 ? "патчер не создал APK" : `патчер завершился с кодом ${code}`;
+          const tail = await readLogTail(id, 1200).catch(() => "");
+          if (tail) msg += `:\n${tail}`;
+          await finalize("failed", "failed", 0, code, null, "", msg);
+        }
+      });
+    } catch (err) {
+      if (cancelled) {
+        await finalize("failed", "cancelled", 0, 130, null, "", "Отменено пользователем");
+        return;
       }
-      if (visible.length) {
-        appendLog(id, redact(visible.map((line) => `[out] ${line}`).join("\n") + "\n")).catch(() => {});
-      }
-    });
-  }
-  if (child.stderr) {
-    child.stderr.on("data", (chunk: Buffer) => {
-      appendLog(id, redact(`[err] ${chunk.toString("utf8")}`)).catch(() => {});
-    });
-  }
-
-  child.on("error", async (error) => {
-    const msg = redact(`не удалось запустить ${python}: ${error.message}`);
-    await appendLog(id, `[fatal] ${msg}\n`);
-    await finalize("failed", "failed", 0, null, null, "", msg);
-  });
-
-  child.on("close", async (code) => {
-    if (stdoutRemainder.trim()) {
-      const m = STAGE_LINE_RE.exec(stdoutRemainder.trim());
-      if (!m) await appendLog(id, redact(`[out] ${stdoutRemainder}\n`));
+      const msg = err instanceof Error ? err.message : "Не удалось скачать APK с APKPure";
+      await appendLog(id, `[fatal] ${msg}\n`).catch(() => {});
+      await finalize("failed", "failed", 0, 1, null, "", msg);
     }
-    if (cancelled) {
-      await finalize("failed", "cancelled", 0, code ?? 130, null, "", "Отменено пользователем");
-      return;
-    }
-    if (timedOut) {
-      await finalize("failed", "failed", 0, code, null, "", "Превышен таймаут сборки");
-      return;
-    }
-    const info = await stat(outPath).then((s) => s.size).catch(() => null);
-    if (code === 0 && info) {
-      const patchedSha256 = await sha256File(outPath);
-      await finalize("done", "done", 100, code, info, patchedSha256, "");
-    } else {
-      let msg = code === 0 ? "патчер не создал APK" : `патчер завершился с кодом ${code}`;
-      const tail = await readLogTail(id, 1200).catch(() => "");
-      if (tail) msg += `:\n${tail}`;
-      await finalize("failed", "failed", 0, code, null, "", msg);
-    }
-  });
+  })();
 
   return job;
 }

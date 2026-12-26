@@ -1,0 +1,126 @@
+import { isAllowedApkDownloadUrl, isValidPackageName, searchApkCatalog } from "@/lib/apkpure-catalog";
+import { requirePanel } from "@/lib/panel-auth";
+import {
+  patcherAvailable,
+  startRemotePatcherJob,
+  validateRulesJson,
+  validateSdkPackage,
+  type PatcherCleartextMode,
+} from "@/lib/patcher-jobs";
+import { createDevice, deleteDevice, toPublicDevice } from "@/lib/store";
+import { asRecord, asString, readJson } from "@/lib/validate";
+import { errorJson, json } from "@/lib/viewer";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+export async function GET(request: Request) {
+  const key = await requirePanel(request);
+  if (key instanceof Response) return key;
+
+  const q = (new URL(request.url).searchParams.get("q") || "").trim();
+  if (q.length < 2 || q.length > 80) {
+    return errorJson("Введите название приложения или package ID (от 2 до 80 символов)", 400);
+  }
+  try {
+    const items = await searchApkCatalog(q);
+    return json({ query: q, items });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Не удалось выполнить поиск по каталогу";
+    return errorJson(message, 502);
+  }
+}
+
+export async function POST(request: Request) {
+  const key = await requirePanel(request);
+  if (key instanceof Response) return key;
+
+  let createdDeviceId = "";
+  try {
+    const body = asRecord(await readJson(request, 64_000));
+    const packageName = asString(body.packageName, 160).trim();
+    if (!isValidPackageName(packageName)) {
+      return errorJson("Некорректный package ID приложения", 400);
+    }
+
+    const fallbackUrl = asString(body.fallbackUrl, 1000).trim();
+    if (fallbackUrl && !isAllowedApkDownloadUrl(fallbackUrl)) {
+      return errorJson("Недопустимый URL резервного источника APK", 400);
+    }
+
+    const appName = asString(body.appName, 80).trim() || packageName;
+    const name = asString(body.name, 80).trim() || appName;
+    const baseUrl = asString(body.baseUrl, 2000).trim() || new URL(request.url).origin;
+    if (!/^https?:\/\//.test(baseUrl)) {
+      return errorJson("baseUrl должен начинаться с http:// или https://", 400);
+    }
+
+    const allowShell = body.allowShell === true;
+    const enableShizuku = body.enableShizuku !== false;
+    const foregroundService = body.foregroundService === true;
+    const autostart = body.autostart === true;
+    const appLabel = asString(body.appLabel, 60).replace(/[\u0000-\u001f\u007f]/g, "").trim();
+    const rawCleartext = asString(body.cleartext, 10);
+    const cleartext: PatcherCleartextMode =
+      rawCleartext === "on" || rawCleartext === "off" || rawCleartext === "auto"
+        ? rawCleartext
+        : "auto";
+
+    let sdkPackage = "";
+    const rawSdkPkg = asString(body.sdkPackage, 80).trim();
+    if (rawSdkPkg) {
+      const checkedPkg = validateSdkPackage(rawSdkPkg);
+      if (!checkedPkg.ok) return errorJson(checkedPkg.error, 400);
+      sdkPackage = checkedPkg.value;
+    }
+
+    let rulesJson = "";
+    const rawRules = typeof body.rules === "string" ? body.rules.trim() : "";
+    if (rawRules) {
+      const checkedRules = validateRulesJson(rawRules);
+      if (!checkedRules.ok) return errorJson(checkedRules.error, 400);
+      rulesJson = checkedRules.normalized;
+    }
+
+    const env = await patcherAvailable();
+    if (!env.ready) {
+      return errorJson("Окружение сборки на сервере ещё не готово (проверьте Java/JDK/инструменты)", 503);
+    }
+
+    const created = await createDevice(key, name, "phone", "sdk");
+    createdDeviceId = created.device.id;
+
+    const job = await startRemotePatcherJob({
+      userId: key,
+      packageName,
+      appName,
+      fallbackUrl,
+      baseUrl,
+      deviceId: created.device.id,
+      deviceName: created.device.name,
+      token: created.token,
+      allowShell,
+      appLabel,
+      cleartext,
+      rulesJson,
+      sdkPackage,
+      enableShizuku,
+      foregroundService,
+      autostart,
+    });
+
+    return json({ job, device: toPublicDevice(created.device) }, 201);
+  } catch (err) {
+    if (createdDeviceId) {
+      await deleteDevice(key, createdDeviceId).catch(() => {});
+    }
+    const message = err instanceof Error ? err.message : "Не удалось запустить загрузку и патч";
+    if (message === "busy") {
+      return errorJson("Сейчас уже идёт другая сборка — дождитесь её завершения или отмените", 409);
+    }
+    if (message === "payload_too_large") {
+      return errorJson("Слишком большой запрос", 413);
+    }
+    return errorJson(message, 400);
+  }
+}

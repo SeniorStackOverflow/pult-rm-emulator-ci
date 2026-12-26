@@ -522,4 +522,28 @@ try {
   assert(deletedUser.response.status === 200, "DELETE /api/panel/users failed");
 }
 
-console.log("ui e2e ok (pages, a11y, contrast, SSE, device/file lifecycle, simulator, patcher v2 + bundle + accounts)");
+// APKPure catalog API auth, validation, SSRF protection & UI markers
+const catUnauthGet = await raw("/api/panel/patcher/catalog?q=youtube", { headers: { "x-pult-panel": "1" } });
+assert(catUnauthGet.status === 401, `catalog GET unauth expected 401, got ${catUnauthGet.status}`);
+const catUnauthPost = await raw("/api/panel/patcher/catalog", {
+  method: "POST",
+  headers: { "x-pult-panel": "1", "content-type": "application/json" },
+  body: JSON.stringify({ packageName: "org.fossify.math" }),
+});
+assert(catUnauthPost.status === 401, `catalog POST unauth expected 401, got ${catUnauthPost.status}`);
+const catShortQ = await jsonApi("/api/panel/patcher/catalog?q=a", cookie);
+assert(catShortQ.response.status === 400, `catalog short q expected 400, got ${catShortQ.response.status}`);
+const catBadPkg = await jsonApi("/api/panel/patcher/catalog", cookie, {
+  method: "POST",
+  body: JSON.stringify({ packageName: "../bad" }),
+});
+assert(catBadPkg.response.status === 400, `catalog bad packageName expected 400, got ${catBadPkg.response.status}`);
+const catSsrf = await jsonApi("/api/panel/patcher/catalog", cookie, {
+  method: "POST",
+  body: JSON.stringify({ packageName: "org.fossify.math", fallbackUrl: "http://169.254.169.254/latest/meta-data/" }),
+});
+assert(catSsrf.response.status === 400, `catalog SSRF fallbackUrl expected 400, got ${catSsrf.response.status}`);
+const patcherPageHtml = await (await raw("/patcher", { headers: { cookie } })).text();
+assert(patcherPageHtml.includes("p-src-apkpure") && patcherPageHtml.includes("APKPure"), "patcher HTML missing APKPure search UI");
+
+console.log("ui e2e ok (pages, a11y, contrast, SSE, device/file lifecycle, simulator, patcher v2 + APKPure + bundle + accounts)");
