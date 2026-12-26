@@ -4934,7 +4934,8 @@
 
       function buildInspectBoxHtml() {
         if (state.patcherInspectLoading) {
-          return `<div class="inspect-line"><span class="small muted">Проверяю пакет…</span></div>`;
+          const sz = state.patcherInspectSize ? " (" + fmtBytes(state.patcherInspectSize) + ")" : "";
+          return `<div class="inspect-line"><span class="small muted">Проверяю пакет${esc(sz)}…</span></div>`;
         }
         const insp = state.patcherInspect;
         if (!insp) return "";
@@ -5074,7 +5075,7 @@
             <div class="field">
               <label for="dname2">Имя устройства</label>
               <div class="inline-form">
-                <input id="dname2" maxlength="80" value="${esc(state.patcherName)}" placeholder="Подставится из файла" />
+                <input id="dname2" name="patcher_device_name" autocomplete="off" maxlength="80" value="${esc(state.patcherName)}" placeholder="Подставится из файла" />
                 <button class="btn primary" type="button" id="pbuild" ${data.busy || data.available === false ? "disabled" : ""}>Собрать APK</button>
               </div>
               ${data.busy ? `<span class="pill warn" style="margin-top:8px"><span class="dot" aria-hidden="true"></span>Идёт сборка</span>` : ""}
@@ -5147,11 +5148,11 @@
                     </div>
                     <div class="field">
                       <label for="p-ks-pass">Пароль keystore</label>
-                      <input id="p-ks-pass" type="password" autocomplete="off" />
+                      <input id="p-ks-pass" type="password" autocomplete="new-password" />
                     </div>
                     <div class="field" style="margin-bottom:0">
                       <label for="p-key-pass">Пароль ключа</label>
-                      <input id="p-key-pass" type="password" autocomplete="off" />
+                      <input id="p-key-pass" type="password" autocomplete="new-password" />
                     </div>
                   </div>
                 </details>
@@ -5186,7 +5187,16 @@
         }
         if (drop && input) {
           const runInspect = async function (f) {
+            const maxBytes = (state.patcher && state.patcher.maxBytes) || (500 * 1024 * 1024);
+            if (f.size > maxBytes) {
+              state.patcherInspectLoading = false;
+              state.patcherInspect = { valid: false, error: "Файл слишком большой (" + fmtBytes(f.size) + "). Лимит: " + fmtBytes(maxBytes) + "." };
+              const liveBox = document.getElementById("patcher-inspect-box");
+              if (liveBox) liveBox.innerHTML = buildInspectBoxHtml();
+              return;
+            }
             state.patcherInspectLoading = true;
+            state.patcherInspectSize = f.size;
             state.patcherInspect = null;
             const box = document.getElementById("patcher-inspect-box");
             if (box) box.innerHTML = buildInspectBoxHtml();
@@ -5199,6 +5209,7 @@
               state.patcherInspect = { valid: false, error: err.message || "Не удалось проверить APK" };
             } finally {
               state.patcherInspectLoading = false;
+              state.patcherInspectSize = 0;
               const liveBox = document.getElementById("patcher-inspect-box");
               if (liveBox) liveBox.innerHTML = buildInspectBoxHtml();
             }

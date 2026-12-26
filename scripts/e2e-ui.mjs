@@ -485,6 +485,20 @@ assert(
   `xapk inspect failed: ${JSON.stringify(inspXapk.data)}`,
 );
 
+// 7c. Large APK (>10MB default Next.js middleware limit) inspect check
+const bigApkBytes = makeMinimalApk({
+  "AndroidManifest.xml": "m",
+  "classes.dex": "dex\n035\0",
+  "assets/pad.bin": Buffer.alloc(12 * 1024 * 1024, 0x41),
+});
+const inspBigForm = new FormData();
+inspBigForm.set("file", new Blob([bigApkBytes], { type: "application/vnd.android.package-archive" }), "large.apk");
+const inspBig = await jsonApi("/api/panel/patcher/inspect", cookie, { method: "POST", body: inspBigForm });
+assert(
+  inspBig.response.status === 200 && inspBig.data.inspect?.valid === true,
+  `large >10MB apk inspect failed: ${inspBig.response.status} ${JSON.stringify(inspBig.data)}`,
+);
+
 // 8. Owner Accounts API check (/api/panel/users GET/POST/PATCH/DELETE)
 const usersList = await jsonApi("/api/panel/users", cookie);
 assert(usersList.response.status === 200 && Array.isArray(usersList.data.users), "GET /api/panel/users failed");

@@ -13,7 +13,7 @@ import { iso } from "./validate";
  * Метаданные хранятся в БД с изоляцией по user_id.
  */
 
-export const PATCHER_MAX_BYTES = 250 * 1024 * 1024;
+export const PATCHER_MAX_BYTES = 500 * 1024 * 1024;
 export const PATCHER_MAX_RULES_BYTES = 100 * 1024;
 export const PATCHER_MAX_KEYSTORE_BYTES = 1024 * 1024;
 
@@ -449,7 +449,7 @@ export async function inspectApkBuffer(bytes: Buffer, filename: string): Promise
   const tmpPath = path.join(JOBS_ROOT, tmpName);
   try {
     await writeFile(tmpPath, bytes);
-    const result = await runPythonJson<ApkInspectResult>(["inspect", tmpPath, "--json"], 15_000);
+    const result = await runPythonJson<ApkInspectResult>(["inspect", tmpPath, "--json"], 45_000);
     return {
       ...result,
       fileName: filename || result.fileName || "app.apk",

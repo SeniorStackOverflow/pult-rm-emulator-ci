@@ -50,7 +50,15 @@ export async function POST(request: Request) {
   if (key instanceof Response) return key;
   let createdDeviceId = "";
   try {
-    const form = await request.formData();
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return errorJson(
+        `Не удалось прочитать загружаемый файл (возможно, загрузка прервана или превышен лимит ${Math.round(PATCHER_MAX_BYTES / 1024 / 1024)} МБ).`,
+        400,
+      );
+    }
     const file = form.get("file");
     if (!(file instanceof File)) return errorJson("Нужен файл APK, XAPK или APKS", 400);
     if (file.name && !isSupportedPackageFilename(file.name)) {
