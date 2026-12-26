@@ -593,6 +593,7 @@ export async function setClipboard(deviceId: string, text: string): Promise<void
 }
 
 export const MAX_FILE_BYTES = 1_500_000;
+export const MAX_SCREENSHOT_BYTES = 4_000_000;
 export const MAX_PACKAGE_BYTES = 8_000_000;
 const MAX_FILES_PER_DEVICE = 50;
 
@@ -605,8 +606,11 @@ export async function saveFile(
 ): Promise<FileRow> {
   if (content.length === 0) throw new Error("Пустой файл");
   const packageFile = /\.(apk|ipa)$/i.test(name);
-  const limit = packageFile ? MAX_PACKAGE_BYTES : MAX_FILE_BYTES;
-  if (content.length > limit) throw new Error(packageFile ? "Пакет больше 8 МБ" : "Файл больше 1,5 МБ");
+  const imageFile = !packageFile && (Boolean(mime?.startsWith("image/")) || /\.(png|jpe?g|webp)$/i.test(name));
+  const limit = packageFile ? MAX_PACKAGE_BYTES : imageFile ? MAX_SCREENSHOT_BYTES : MAX_FILE_BYTES;
+  if (content.length > limit) {
+    throw new Error(packageFile ? "Пакет больше 8 МБ" : imageFile ? "Изображение больше 4 МБ" : "Файл больше 1,5 МБ");
+  }
   const ttlCutoff = new Date(Date.now() - FILE_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
   await sql(
     `delete from transfer_files
