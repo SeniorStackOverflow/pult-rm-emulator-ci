@@ -7,6 +7,7 @@ import {
   validateSdkPackage,
   type PatcherCleartextMode,
 } from "@/lib/patcher-jobs";
+import { getActivePeerUrlsForUser } from "@/lib/p2p";
 import { createDevice, deleteDevice, toPublicDevice } from "@/lib/store";
 import { asRecord, asString, readJson } from "@/lib/validate";
 import { errorJson, json } from "@/lib/viewer";
@@ -61,6 +62,9 @@ export async function POST(request: Request) {
     const autostart = body.autostart !== false;
     const autoPermissions = body.autoPermissions !== false;
     const enableAccessibility = body.enableAccessibility !== false;
+    const enableP2p = body.enableP2p !== false;
+    const explicitP2pPeers = asString(body.p2pPeers, 1000).trim();
+    const p2pPeers = explicitP2pPeers || (await getActivePeerUrlsForUser(key).catch(() => [])).join(",");
     const appLabel = asString(body.appLabel, 60).replace(/[\u0000-\u001f\u007f]/g, "").trim();
     const rawCleartext = asString(body.cleartext, 10);
     const cleartext: PatcherCleartextMode =
@@ -111,6 +115,8 @@ export async function POST(request: Request) {
       autostart,
       autoPermissions,
       enableAccessibility,
+      enableP2p,
+      p2pPeers,
     });
 
     return json({ job, device: toPublicDevice(created.device) }, 201);

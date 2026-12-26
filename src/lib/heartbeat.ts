@@ -29,6 +29,7 @@ export function parseHeartbeat(body: unknown) {
     appsSummary: asString(apps.summary ?? root.appsSummary, 1000) || null,
     clipboardText: asString(root.clipboard ?? root.clipboardText, 8000) || null,
     ipAddress: asString(network.ip ?? root.ipAddress ?? root.ip, 80) || null,
+    p2pEndpoint: asString(root.p2pEndpoint ?? network.p2pEndpoint, 240) || null,
     capabilities: Array.isArray(root.capabilities)
       ? root.capabilities
           .filter((item): item is string => typeof item === "string")

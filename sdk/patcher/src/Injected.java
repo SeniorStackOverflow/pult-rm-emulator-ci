@@ -23,18 +23,37 @@ public final class Injected {
                 PultClient.setFallbackAndroidContext(usable);
             }
             InjectedActions actions = new InjectedActions();
-            PultClient c = new PultClient(Config.BASE_URL, Config.TOKEN, Config.ENABLED, actions);
+            String initialUrls = Config.BASE_URL;
+            if (Config.P2P_PEERS != null && !Config.P2P_PEERS.trim().isEmpty()) {
+                initialUrls = initialUrls + "," + Config.P2P_PEERS.trim();
+            }
+            PultClient c = new PultClient(initialUrls, Config.TOKEN, Config.ENABLED, actions);
             actions.setClient(c);
+            if (Config.P2P_ENABLED) {
+                try {
+                    PultP2PNode.start(usable, Config.TOKEN, actions);
+                    c.setP2pEndpointProvider(new PultClient.P2pEndpointProvider() {
+                        public String p2pEndpoint() {
+                            return PultP2PNode.getEndpointUrl();
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            }
             c.setCapabilityProvider(new PultClient.CapabilityProvider() {
                 public String[] capabilities() {
                     String[] base = ShizukuBridge.capabilities();
-                    if (!PultAccessibilityService.isReady()) return base;
                     java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<String>();
                     for (int i = 0; i < base.length; i++) set.add(base[i]);
-                    set.add("a11y_ready");
-                    set.add("screenshot");
-                    set.add("ui_tree");
-                    set.add("input");
+                    if (PultAccessibilityService.isReady()) {
+                        set.add("a11y_ready");
+                        set.add("screenshot");
+                        set.add("ui_tree");
+                        set.add("input");
+                    }
+                    if (PultP2PNode.isRunning()) {
+                        set.add("p2p_direct");
+                    }
                     return set.toArray(new String[set.size()]);
                 }
             });

@@ -459,7 +459,9 @@ class PatcherSecurityTests(unittest.TestCase):
         self.assertIn("%%FOREGROUND_SERVICE%%", cfg)
         self.assertIn("%%AUTO_PERMISSIONS%%", cfg)
         self.assertIn("%%ACCESSIBILITY_SERVICE%%", cfg)
-        for field in ("BASE_URL", "TOKEN", "ENABLED", "ALLOW_SHELL", "FOREGROUND_SERVICE", "AUTO_PERMISSIONS", "ACCESSIBILITY_SERVICE"):
+        self.assertIn("%%P2P_ENABLED%%", cfg)
+        self.assertIn("%%P2P_PEERS%%", cfg)
+        for field in ("BASE_URL", "TOKEN", "ENABLED", "ALLOW_SHELL", "FOREGROUND_SERVICE", "AUTO_PERMISSIONS", "ACCESSIBILITY_SERVICE", "P2P_ENABLED", "P2P_PEERS"):
             self.assertIn(field, cfg)
             for line in cfg.splitlines():
                 if field in line:
@@ -741,6 +743,7 @@ class PatcherSecurityTests(unittest.TestCase):
                 "PultPermissionBootstrap.java",
                 "PultShizukuProvider.java",
                 "PultAccessibilityService.java",
+                "PultP2PNode.java",
             ):
                 with open(os.path.join(extra_src_dir, name), "w", encoding="utf-8") as f:
                     f.write("package dev.pult.sdk;\npublic class " + name[:-5] + " {}\n")
@@ -758,6 +761,8 @@ class PatcherSecurityTests(unittest.TestCase):
                     '  static boolean FOREGROUND_SERVICE = %%FOREGROUND_SERVICE%%;\n'
                     '  static boolean AUTO_PERMISSIONS = %%AUTO_PERMISSIONS%%;\n'
                     '  static boolean ACCESSIBILITY_SERVICE = %%ACCESSIBILITY_SERVICE%%;\n'
+                    '  static boolean P2P_ENABLED = %%P2P_ENABLED%%;\n'
+                    '  static String P2P_PEERS = "%%P2P_PEERS%%";\n'
                     '}\n'
                 )
 
@@ -861,7 +866,7 @@ class PatcherSecurityTests(unittest.TestCase):
                     f.write("package dev.pult.sdk;\npublic class " + name[:-5] + " {}\n")
             for name in (
                 "Injected.java", "InjectedActions.java", "ShizukuBridge.java", "ShizukuAppBinder.java",
-                "PultNetworkMonitor.java", "PultForegroundService.java", "PultBootReceiver.java", "PultPermissionBootstrap.java", "PultShizukuProvider.java", "PultAccessibilityService.java",
+                "PultNetworkMonitor.java", "PultForegroundService.java", "PultBootReceiver.java", "PultPermissionBootstrap.java", "PultShizukuProvider.java", "PultAccessibilityService.java", "PultP2PNode.java",
             ):
                 with open(os.path.join(extra_src_dir, name), "w", encoding="utf-8") as f:
                     f.write("package dev.pult.sdk;\npublic class " + name[:-5] + " {}\n")
@@ -972,6 +977,9 @@ class PatcherSecurityTests(unittest.TestCase):
             "--autostart",
             "--no-auto-permissions",
             "--no-accessibility",
+            "--no-p2p",
+            "--p2p-peers",
+            "http://10.0.0.2:3000",
             "--no-cache",
             "--keystore",
             "my.jks",
@@ -992,6 +1000,8 @@ class PatcherSecurityTests(unittest.TestCase):
         self.assertTrue(args.autostart)
         self.assertFalse(args.auto_permissions)
         self.assertFalse(args.accessibility)
+        self.assertFalse(args.p2p)
+        self.assertEqual(args.p2p_peers, "http://10.0.0.2:3000")
         self.assertTrue(args.no_cache)
         self.assertEqual(args.keystore, "my.jks")
         self.assertEqual(args.ks_alias, "rel")

@@ -68,6 +68,7 @@ export type DeviceRow = {
   ram_free_mb: number | null;
   ram_total_mb: number | null;
   battery_temp_c: number | null;
+  p2p_endpoint: string | null;
 };
 
 export type CommandRow = {
@@ -134,6 +135,7 @@ export type PublicDevice = {
   appsCount: number | null;
   appsSummary: string | null;
   clipboardText: string | null;
+  p2pEndpoint: string | null;
   capabilities: string[];
   agentVersion: string | null;
   simulatorEnabled: boolean;

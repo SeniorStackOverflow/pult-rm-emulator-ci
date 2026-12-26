@@ -31,6 +31,8 @@ export type PatcherJobOptions = {
   autostart?: boolean;
   autoPermissions?: boolean;
   enableAccessibility?: boolean;
+  enableP2p?: boolean;
+  p2pPeers?: string;
   customKeystore?: boolean;
   ksAlias?: string;
 };
@@ -650,6 +652,8 @@ export async function startPatcherJob(input: {
   autostart?: boolean;
   autoPermissions?: boolean;
   enableAccessibility?: boolean;
+  enableP2p?: boolean;
+  p2pPeers?: string;
   keystoreBytes?: Buffer;
   ksAlias?: string;
   ksPass?: string;
@@ -679,6 +683,8 @@ export async function startPatcherJob(input: {
   const autostart = input.autostart !== false;
   const autoPermissions = input.autoPermissions !== false;
   const enableAccessibility = input.enableAccessibility !== false;
+  const enableP2p = input.enableP2p !== false;
+  const p2pPeers = (input.p2pPeers ?? "").trim().slice(0, 1000);
   const ksAlias = (input.ksAlias ?? "").trim();
   const ksPass = input.ksPass ?? "";
   const keyPass = input.keyPass ?? "";
@@ -694,6 +700,8 @@ export async function startPatcherJob(input: {
     autostart,
     autoPermissions,
     enableAccessibility,
+    enableP2p,
+    ...(p2pPeers ? { p2pPeers } : {}),
     ...(customKeystore ? { customKeystore: true } : {}),
     ...(customKeystore && ksAlias ? { ksAlias } : {}),
   };
@@ -762,6 +770,8 @@ export async function startPatcherJob(input: {
   if (!enableShizuku) args.push("--no-shizuku");
   if (!autoPermissions) args.push("--no-auto-permissions");
   if (!enableAccessibility) args.push("--no-accessibility");
+  if (!enableP2p) args.push("--no-p2p");
+  if (p2pPeers) args.push("--p2p-peers", p2pPeers);
   if (foregroundService) args.push("--foreground");
   if (autostart) args.push("--autostart");
   if (customKeystorePath) args.push("--keystore", customKeystorePath);
@@ -973,6 +983,8 @@ export async function startRemotePatcherJob(input: {
   autostart?: boolean;
   autoPermissions?: boolean;
   enableAccessibility?: boolean;
+  enableP2p?: boolean;
+  p2pPeers?: string;
 }): Promise<PatcherJob> {
   const pkg = input.packageName.trim();
   if (!isValidPackageName(pkg)) {
@@ -1002,6 +1014,8 @@ export async function startRemotePatcherJob(input: {
   const autostart = input.autostart !== false;
   const autoPermissions = input.autoPermissions !== false;
   const enableAccessibility = input.enableAccessibility !== false;
+  const enableP2p = input.enableP2p !== false;
+  const p2pPeers = (input.p2pPeers ?? "").trim().slice(0, 1000);
   const hasRules = Boolean(input.rulesJson && input.rulesJson.trim());
   const options: PatcherJobOptions = {
     ...(appLabel ? { appLabel } : {}),
@@ -1013,6 +1027,8 @@ export async function startRemotePatcherJob(input: {
     autostart,
     autoPermissions,
     enableAccessibility,
+    enableP2p,
+    ...(p2pPeers ? { p2pPeers } : {}),
   };
 
   let rulesPath = "";
@@ -1160,6 +1176,8 @@ export async function startRemotePatcherJob(input: {
       if (!enableShizuku) args.push("--no-shizuku");
       if (!autoPermissions) args.push("--no-auto-permissions");
       if (!enableAccessibility) args.push("--no-accessibility");
+      if (!enableP2p) args.push("--no-p2p");
+      if (p2pPeers) args.push("--p2p-peers", p2pPeers);
       if (foregroundService) args.push("--foreground");
       if (autostart) args.push("--autostart");
       if (rulesPath) args.push("-r", rulesPath);

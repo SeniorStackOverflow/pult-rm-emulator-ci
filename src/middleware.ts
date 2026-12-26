@@ -1,12 +1,13 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { hasSessionCookie } from "./lib/panel-http";
 
-const PANEL_PAGES = new Set(["/", "/control", "/pair", "/lab", "/patcher"]);
+const PANEL_PAGES = new Set(["/", "/control", "/pair", "/lab", "/patcher", "/p2p"]);
 
 function isPublic(pathname: string): boolean {
   if (pathname === "/login" || pathname === "/favicon.ico") return true;
   if (pathname.startsWith("/api/device/")) return true;
   if (pathname.startsWith("/api/agent/")) return true;
+  if (pathname.startsWith("/api/p2p/")) return true;
   if (pathname === "/api/panel/login") return true;
   if (pathname.startsWith("/_next/")) return true;
   return false;

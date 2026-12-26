@@ -844,7 +844,7 @@ def _zip_dir_to_jar(src_dir, jar_path):
 
 def _compute_sdk_cache_key(source_files, tpl_path, stub_files, min_api, pult_pkg, enable_shizuku, javac_bin):
     h = hashlib.sha256()
-    h.update(b"pult-sdk-cache-v5\0")
+    h.update(b"pult-sdk-cache-v6\0")
     h.update(f"{min_api}\0{pult_pkg}\0{bool(enable_shizuku)}\0".encode("utf-8"))
     javac_ver = _probe_cmd_version(javac_bin, ["-version"]).get("version", "")
     r8_sha = _sha256_file(R8) if os.path.isfile(R8) else "missing"
@@ -893,6 +893,8 @@ def build_sdk_smali(
     foreground_service=False,
     auto_permissions=True,
     enable_accessibility=True,
+    enable_p2p=True,
+    p2p_peers="",
     use_cache=True,
 ):
     pult_pkg = validate_pult_package(pult_pkg)
@@ -930,6 +932,8 @@ def build_sdk_smali(
         extra_names.append("PultShizukuProvider.java")
     if enable_accessibility:
         extra_names.append("PultAccessibilityService.java")
+    if enable_p2p:
+        extra_names.append("PultP2PNode.java")
     extra = [os.path.join(SDK_EXTRA_SRC, n) for n in extra_names]
     for p in extra:
         if not os.path.isfile(p):
@@ -954,6 +958,8 @@ def build_sdk_smali(
            .replace("%%FOREGROUND_SERVICE%%", "true" if foreground_service else "false")
            .replace("%%AUTO_PERMISSIONS%%", "true" if auto_permissions else "false")
            .replace("%%ACCESSIBILITY_SERVICE%%", "true" if enable_accessibility else "false")
+           .replace("%%P2P_ENABLED%%", "true" if enable_p2p else "false")
+           .replace("%%P2P_PEERS%%", str(p2p_peers or "").replace("\\", "\\\\").replace('"', '\\"'))
     )
     cfg_java = os.path.join(src, pkg_dir, "Config.java")
     with open(cfg_java, "w", encoding="utf-8") as f:
@@ -1666,6 +1672,8 @@ def inject_binary_apk(
     autostart=False,
     auto_permissions=True,
     enable_accessibility=True,
+    enable_p2p=True,
+    p2p_peers="",
     use_cache=True,
 ):
     """Быстрый бинарный патчинг APK БЕЗ apktool/aapt2:
@@ -1761,6 +1769,8 @@ def inject_binary_apk(
         foreground_service=foreground_service,
         auto_permissions=auto_permissions,
         enable_accessibility=enable_accessibility,
+        enable_p2p=enable_p2p,
+        p2p_peers=p2p_peers,
         use_cache=use_cache,
     )
     stage_smali = os.path.join(tmp, "sdk-dex-smali")
@@ -1849,6 +1859,7 @@ def verify_output(
     foreground_service=False,
     autostart=False,
     enable_accessibility=True,
+    enable_p2p=True,
 ):
     pult_pkg = validate_pult_package(pult_pkg)
     pult_class = f"{pult_pkg}.PultApp"
@@ -1926,6 +1937,8 @@ def verify_output(
         expected.add("PultShizukuProvider.smali")
     if enable_accessibility:
         expected.add("PultAccessibilityService.smali")
+    if enable_p2p:
+        expected.add("PultP2PNode.smali")
     missing = expected - set(names)
     assert not missing, f"в результате нет классов SDK: {missing}"
     body = ""
@@ -2194,6 +2207,8 @@ def cmd_inject(args):
     autostart = getattr(args, "autostart", False)
     auto_permissions = getattr(args, "auto_permissions", True)
     enable_accessibility = getattr(args, "accessibility", True)
+    enable_p2p = getattr(args, "p2p", True)
+    p2p_peers = getattr(args, "p2p_peers", "") or ""
     use_cache = not getattr(args, "no_cache", False)
 
     unsigned_apk = os.path.join(tmp, "unsigned.apk")
@@ -2215,6 +2230,8 @@ def cmd_inject(args):
             autostart=autostart,
             auto_permissions=auto_permissions,
             enable_accessibility=enable_accessibility,
+            enable_p2p=enable_p2p,
+            p2p_peers=p2p_peers,
             use_cache=use_cache,
         )
 
@@ -2242,6 +2259,8 @@ def cmd_inject(args):
             foreground_service=foreground_service,
             auto_permissions=auto_permissions,
             enable_accessibility=enable_accessibility,
+            enable_p2p=enable_p2p,
+            p2p_peers=p2p_peers,
             use_cache=use_cache,
         )
         sdk_dir = choose_smali_dir(decoded, min_sdk)
@@ -2311,6 +2330,7 @@ def cmd_inject(args):
             foreground_service=foreground_service,
             autostart=autostart,
             enable_accessibility=enable_accessibility,
+            enable_p2p=enable_p2p,
         )
     else:
         print("* самопроверка пропущена (--skip-verify)", flush=True)
@@ -2376,6 +2396,10 @@ def main():
                    help="не запрашивать разрешения автоматически при запуске")
     i.add_argument("--no-accessibility", dest="accessibility", action="store_false", default=True,
                    help="не встраивать AccessibilityService для полного управления без Shizuku")
+    i.add_argument("--no-p2p", dest="p2p", action="store_false", default=True,
+                   help="отключить встроенный P2P-узел в APK")
+    i.add_argument("--p2p-peers", dest="p2p_peers", default="",
+                   help="резервные URL P2P-узлов панели через запятую")
     i.add_argument("--skip-verify", action="store_true", help="пропустить повторный decode самопроверки")
     i.add_argument("--workdir", help="сохранить промежуточный каталог")
     i.set_defaults(func=cmd_inject)

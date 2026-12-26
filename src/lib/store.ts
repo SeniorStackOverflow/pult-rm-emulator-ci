@@ -95,6 +95,7 @@ export function toPublicDevice(row: DeviceRow): PublicDevice {
     appsCount: row.apps_count,
     appsSummary: row.apps_summary,
     clipboardText: row.clipboard_text,
+    p2pEndpoint: row.p2p_endpoint ?? null,
     capabilities: (row.capabilities ?? "")
       .split(",")
       .map((item) => item.trim())
@@ -295,8 +296,13 @@ export async function applyHeartbeat(
     ramFreeMb?: number | null;
     ramTotalMb?: number | null;
     batteryTempC?: number | null;
+    p2pEndpoint?: string | null;
   },
 ): Promise<void> {
+  const safeP2p =
+    data.p2pEndpoint && /^https?:\/\/[^\s/]+(?::\d+)?$/i.test(data.p2pEndpoint.trim())
+      ? data.p2pEndpoint.trim().replace(/\/+$/, "")
+      : null;
   const rows = await sql<{ user_id: string | null }>(
     `update devices set
       last_heartbeat_at = now(),
@@ -320,7 +326,8 @@ export async function applyHeartbeat(
       screen_height = coalesce($19, screen_height),
       ram_free_mb = coalesce($20, ram_free_mb),
       ram_total_mb = coalesce($21, ram_total_mb),
-      battery_temp_c = coalesce($22, battery_temp_c)
+      battery_temp_c = coalesce($22, battery_temp_c),
+      p2p_endpoint = coalesce($23, p2p_endpoint)
      where id = $1
      returning user_id`,
     [
@@ -346,9 +353,64 @@ export async function applyHeartbeat(
       data.ramFreeMb ?? null,
       data.ramTotalMb ?? null,
       data.batteryTempC ?? null,
+      safeP2p,
     ],
   );
   emitUserUpdate(rows[0]?.user_id);
+}
+
+export async function updateDeviceP2pEndpoint(
+  ownerKey: string,
+  deviceId: string,
+  endpoint: string | null,
+): Promise<boolean> {
+  const clean = endpoint && /^https?:\/\/[^\s/]+(?::\d+)?$/i.test(endpoint.trim())
+    ? endpoint.trim().replace(/\/+$/, "")
+    : null;
+  const rows = await sql<{ id: string }>(
+    `update devices set p2p_endpoint = $3 where id = $1 and user_id = $2 returning id`,
+    [deviceId, ownerKey, clean],
+  );
+  if (rows.length > 0) emitUserUpdate(ownerKey);
+  return rows.length > 0;
+}
+
+export async function completeCommandDirect(
+  commandId: string,
+  result: {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    payload: Record<string, unknown>;
+  },
+): Promise<CommandRow | null> {
+  const status: CommandStatus = result.exitCode === 0 ? "completed" : "failed";
+  const rows = await sql<CommandRow>(
+    `update commands
+     set status = $2,
+         started_at = coalesce(started_at, now()),
+         finished_at = now(),
+         exit_code = $3,
+         stdout = $4,
+         stderr = $5,
+         result_payload = $6::jsonb
+     where id = $1
+     returning *`,
+    [
+      commandId,
+      status,
+      result.exitCode,
+      clip(result.stdout, MAX_OUTPUT),
+      clip(result.stderr, MAX_OUTPUT),
+      JSON.stringify(result.payload),
+    ],
+  );
+  const row = rows[0] ?? null;
+  if (row) {
+    await sql(`update devices set last_heartbeat_at = now() where id = $1`, [row.device_id]);
+    if (row.user_id) emitUserUpdate(row.user_id);
+  }
+  return row;
 }
 
 export async function enqueueCommand(

@@ -2253,6 +2253,10 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></svg>
           <span class="nav-title">Патчер</span>
         </a>
+        <a href="/p2p" data-link="/p2p">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/></svg>
+          <span class="nav-title">P2P</span>
+        </a>
         <a href="/lab" data-link="/lab">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/><path d="M6.453 15h11.094"/><path d="M8.5 2h7"/></svg>
           <span class="nav-title">Симулятор</span>
@@ -2303,6 +2307,10 @@
       <a href="/patcher" data-link="/patcher">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><polyline points="3.29 7 12 12 20.71 7"/><path d="m7.5 4.27 9 5.15"/></svg>
         <span>Патчер</span>
+      </a>
+      <a href="/p2p" data-link="/p2p">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" x2="15.42" y1="13.51" y2="17.49"/><line x1="15.41" x2="8.59" y1="6.51" y2="10.49"/></svg>
+        <span>P2P</span>
       </a>
       <a href="/lab" data-link="/lab">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/><path d="M6.453 15h11.094"/><path d="M8.5 2h7"/></svg>
@@ -2531,6 +2539,10 @@
         patcherAutostart: true,
         patcherAutoPermissions: true,
         patcherAccessibility: true,
+        patcherP2p: true,
+        patcherP2pPeers: "",
+        p2p: null,
+        p2pBusy: false,
         patcherKsAlias: "",
         patcherSource: "file",
         patcherCatalogQuery: "",
@@ -4343,16 +4355,22 @@
       }
 
       function buildShizukuBadgeHtml(device) {
-        if (!device || !Array.isArray(device.capabilities)) return "";
-        if (device.capabilities.includes("shizuku_ready")) {
-          const uidCap = device.capabilities.find(function (c) { return c.startsWith("adb_uid"); });
+        if (!device) return "";
+        const pills = [];
+        if (device.p2pEndpoint) {
+          pills.push(`<span class="pill on" title="Прямой P2P: ${esc(device.p2pEndpoint)}"><span class="dot" aria-hidden="true"></span>P2P</span>`);
+        }
+        const caps = Array.isArray(device.capabilities) ? device.capabilities : [];
+        if (caps.includes("shizuku_ready")) {
+          const uidCap = caps.find(function (c) { return c.startsWith("adb_uid"); });
           const label = uidCap ? ("Shizuku · uid " + uidCap.slice(7)) : "Shizuku · ADB";
-          return `<span class="pill on" title="Уровень ADB активен без root через Shizuku"><span class="dot" aria-hidden="true"></span>${esc(label)}</span>`;
+          pills.push(`<span class="pill on" title="Уровень ADB активен без root через Shizuku"><span class="dot" aria-hidden="true"></span>${esc(label)}</span>`);
+        } else if (caps.includes("shizuku_available")) {
+          pills.push(`<span class="pill warn" title="Shizuku найден — выдайте разрешение кнопкой «Доступ Shizuku»"><span class="dot" aria-hidden="true"></span>Shizuku: нужен доступ</span>`);
+        } else if (caps.includes("a11y_ready")) {
+          pills.push(`<span class="pill on" title="Полное управление без Shizuku через Спец. возможности"><span class="dot" aria-hidden="true"></span>Спец. возм.</span>`);
         }
-        if (device.capabilities.includes("shizuku_available")) {
-          return `<span class="pill warn" title="Shizuku найден — выдайте разрешение кнопкой «Доступ Shizuku»"><span class="dot" aria-hidden="true"></span>Shizuku: нужен доступ</span>`;
-        }
-        return "";
+        return pills.join(" ");
       }
 
       function updateControlLive() {
@@ -5289,6 +5307,7 @@
         if (state.patcherAutoPermissions) on.push("Автозапрос разрешений");
         if (state.patcherForegroundService) on.push("Фон");
         if (state.patcherAutostart) on.push("Автозапуск");
+        if (state.patcherP2p) on.push("P2P");
         if (state.patcherAllowShell) on.push("Shell");
         return on.length ? "Режим: " + on.join(" · ") : "Режим: базовый SDK (минимальный)";
       }
@@ -5415,6 +5434,16 @@
                     <input id="p-autostart" type="checkbox" ${state.patcherAutostart ? "checked" : ""} />
                     <span>Автозапуск после перезагрузки</span>
                   </label>
+                </div>
+                <div class="field">
+                  <label class="check-label" for="p-p2p">
+                    <input id="p-p2p" type="checkbox" ${state.patcherP2p ? "checked" : ""} />
+                    <span>Гибридный P2P (прямое соединение Wi-Fi/VPN + мульти-узлы)</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="p-p2p-peers">Резервные P2P-узлы (необязательно)</label>
+                  <input id="p-p2p-peers" maxlength="500" value="${esc(state.patcherP2pPeers)}" placeholder="Авто из раздела P2P или через запятую" />
                 </div>
                 <div class="field">
                   <label class="check-label" for="pallowshell">
@@ -5607,6 +5636,109 @@
           </section>`;
       }
 
+      function renderP2p() {
+        const data = state.p2p || { node: {}, peers: [], devices: [], directDevices: [], remoteDevices: [] };
+        const node = data.node || {};
+        const peers = Array.isArray(data.peers) ? data.peers : [];
+        const devices = Array.isArray(data.devices) ? data.devices : [];
+        const remote = Array.isArray(data.remoteDevices) ? data.remoteDevices : [];
+        const lanUrls = Array.isArray(node.lanUrls) ? node.lanUrls : [];
+        view.innerHTML = `
+          <div class="topbar">
+            <div class="row">
+              <h1>P2P-сеть</h1>
+              <span class="pill ${node.meshEnabled ? "on" : "off"}"><span class="dot" aria-hidden="true"></span>${node.meshEnabled ? "Гибридный P2P активен" : "Федерация выключена"}</span>
+            </div>
+            <div class="row">
+              <button class="btn primary" type="button" id="p2p-discover-btn" ${state.p2pBusy ? "disabled" : ""}>Найти в сети (UDP)</button>
+            </div>
+          </div>
+          ${state.error ? `<div class="banner err" role="alert">${esc(state.error)}</div>` : ""}
+          <section class="card" style="margin-bottom:14px">
+            <h2>Этот P2P-узел</h2>
+            <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:10px">
+              <span class="pill"><span class="mono xs">${esc(node.nodeId || "node_…")}</span></span>
+              ${lanUrls.map(function (u) { return `<span class="pill on mono xs">${esc(u)}</span>`; }).join("")}
+            </div>
+            <div class="field">
+              <label for="p2p-invite-code">Инвайт-код этого узла (для подключения другого сервера)</label>
+              <div class="inline-form">
+                <input id="p2p-invite-code" class="mono xs" readonly value="${esc(node.inviteCode || "")}" />
+                <button class="btn sm" type="button" id="p2p-copy-invite">Копировать</button>
+                <button class="btn sm" type="button" id="p2p-rotate-secret">Сменить ключ</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="p2p-public-url">Внешний URL узла (необязательно, например Tailscale / HTTPS)</label>
+              <div class="inline-form">
+                <input id="p2p-public-url" type="url" value="${esc(node.publicUrl || "")}" placeholder="${esc(lanUrls[0] || "http://100.x.y.z:3000")}" />
+                <button class="btn sm" type="button" id="p2p-save-node">Сохранить</button>
+              </div>
+            </div>
+            <div class="row" style="gap:18px;flex-wrap:wrap">
+              <label class="check-label"><input id="p2p-direct-toggle" type="checkbox" ${node.directEnabled !== false ? "checked" : ""} /><span>Прямой P2P (Wi-Fi/VPN)</span></label>
+              <label class="check-label"><input id="p2p-relay-toggle" type="checkbox" ${node.relayFallback !== false ? "checked" : ""} /><span>Авто-fallback через сервер</span></label>
+              <label class="check-label"><input id="p2p-mesh-toggle" type="checkbox" ${node.meshEnabled !== false ? "checked" : ""} /><span>Федерация узлов</span></label>
+            </div>
+          </section>
+          <section class="card" style="margin-bottom:14px">
+            <h2>Устройства (прямой P2P / релей)</h2>
+            ${devices.length ? devices.map(function (d) {
+              return `
+                <div class="app-row">
+                  <div style="min-width:0">
+                    <strong>${esc(d.name)}</strong>
+                    ${d.p2pEndpoint ? `<span class="pill on xs" style="margin-left:6px">Прямой P2P</span><div class="mono xs muted">${esc(d.p2pEndpoint)}</div>` : `<span class="pill xs" style="margin-left:6px">Через сервер</span>`}
+                  </div>
+                  <div class="row">
+                    <button class="btn sm" type="button" data-p2p-ping="${esc(d.id)}">Ping</button>
+                    <a class="btn sm" href="/control?device=${encodeURIComponent(d.id)}" data-link="/control">Открыть</a>
+                  </div>
+                </div>`;
+            }).join("") : `<p class="muted small">Пока нет устройств. Подключите телефон или соберите APK в Патчере.</p>`}
+          </section>
+          <section class="card">
+            <h2>Федерация P2P-узлов (сервер ↔ сервер)</h2>
+            <div class="field">
+              <label for="p2p-add-invite">Подключить другой сервер Пульта (вставьте инвайт-код)</label>
+              <div class="inline-form">
+                <input id="p2p-add-invite" class="mono xs" placeholder="pult-p2p://..." />
+                <button class="btn primary" type="button" id="p2p-add-peer-btn">Подключить</button>
+              </div>
+            </div>
+            ${peers.length ? peers.map(function (p) {
+              const stClass = p.status === "online" ? "on" : p.status === "offline" ? "off" : "warn";
+              const stText = p.status === "online" ? ("Онлайн" + (p.latencyMs != null ? " · " + p.latencyMs + " мс" : "")) : p.status === "offline" ? "Офлайн" : "Проверка…";
+              return `
+                <div class="app-row">
+                  <div style="min-width:0">
+                    <strong>${esc(p.name)}</strong>
+                    <span class="pill ${stClass} xs" style="margin-left:6px">${esc(stText)}</span>
+                    <div class="mono xs muted">${esc(p.url)} · устройств: ${Number(p.remoteDevicesCount || 0)}</div>
+                  </div>
+                  <div class="row">
+                    <button class="btn sm" type="button" data-p2p-probe="${esc(p.id)}">Проверить</button>
+                    <button class="btn sm danger" type="button" data-p2p-del="${esc(p.id)}">Удалить</button>
+                  </div>
+                </div>`;
+            }).join("") : `<p class="muted small">Нет подключённых узлов. Вставьте инвайт-код второго сервера Пульта выше.</p>`}
+            ${remote.length ? `
+              <h3 style="margin:14px 0 8px;font-size:14px">Удалённые устройства из P2P-узлов</h3>
+              ${remote.map(function (rd) {
+                return `
+                  <div class="app-row">
+                    <div style="min-width:0">
+                      <strong>${esc(rd.name)}</strong>
+                      <span class="pill on xs" style="margin-left:6px">${esc(rd.peerName)}</span>
+                      <div class="mono xs muted">${esc(rd.model || rd.badge || "")}</div>
+                    </div>
+                    <button class="btn sm" type="button" data-p2p-rping="${esc(rd.peerId)}" data-p2p-rdev="${esc(rd.id)}">Ping</button>
+                  </div>`;
+              }).join("")}
+            ` : ""}
+          </section>`;
+      }
+
       /* ---------- Router & render ---------- */
       async function render() {
         markNav();
@@ -5634,6 +5766,10 @@
               await patcherPoll();
             }
             renderPatcher();
+            connectLive();
+          } else if (p === "/p2p") {
+            state.p2p = await api("/api/panel/p2p");
+            renderP2p();
             connectLive();
           } else if (p === "/lab") {
             const sim = await api("/api/panel/simulator");
@@ -6142,21 +6278,24 @@
             state.patcherAutoPermissions = true;
             state.patcherForegroundService = true;
             state.patcherAutostart = true;
+            state.patcherP2p = true;
             state.patcherAllowShell = true;
             const s = document.getElementById("p-shizuku");
             const a11y = document.getElementById("p-a11y");
             const ap = document.getElementById("p-autoperm");
             const f = document.getElementById("p-foreground");
             const a = document.getElementById("p-autostart");
+            const p2p = document.getElementById("p-p2p");
             const sh = document.getElementById("pallowshell");
             if (s) s.checked = true;
             if (a11y) a11y.checked = true;
             if (ap) ap.checked = true;
             if (f) f.checked = true;
             if (a) a.checked = true;
+            if (p2p) p2p.checked = true;
             if (sh) sh.checked = true;
             updatePatcherModeSummary();
-            toast("Включены все права: Shizuku/Root, Спец. возможности, автозапрос, фон, автозапуск и shell", "ok");
+            toast("Включены все права: Shizuku/Root, Спец. возможности, автозапрос, фон, автозапуск, P2P и shell", "ok");
             return;
           }
           if (target.id === "p-preset-min") {
@@ -6165,18 +6304,21 @@
             state.patcherAutoPermissions = false;
             state.patcherForegroundService = false;
             state.patcherAutostart = false;
+            state.patcherP2p = false;
             state.patcherAllowShell = false;
             const s = document.getElementById("p-shizuku");
             const a11y = document.getElementById("p-a11y");
             const ap = document.getElementById("p-autoperm");
             const f = document.getElementById("p-foreground");
             const a = document.getElementById("p-autostart");
+            const p2p = document.getElementById("p-p2p");
             const sh = document.getElementById("pallowshell");
             if (s) s.checked = false;
             if (a11y) a11y.checked = false;
             if (ap) ap.checked = false;
             if (f) f.checked = false;
             if (a) a.checked = false;
+            if (p2p) p2p.checked = false;
             if (sh) sh.checked = false;
             updatePatcherModeSummary();
             toast("Выбран минимальный профиль SDK", "ok");
@@ -6520,6 +6662,8 @@
                 allowShell: document.getElementById("pallowshell") ? Boolean(document.getElementById("pallowshell").checked) : true,
                 enableShizuku: document.getElementById("p-shizuku") ? Boolean(document.getElementById("p-shizuku").checked) : true,
                 enableAccessibility: document.getElementById("p-a11y") ? Boolean(document.getElementById("p-a11y").checked) : true,
+                enableP2p: document.getElementById("p-p2p") ? Boolean(document.getElementById("p-p2p").checked) : true,
+                p2pPeers: ((document.getElementById("p-p2p-peers") || {}).value || "").trim(),
                 autoPermissions: document.getElementById("p-autoperm") ? Boolean(document.getElementById("p-autoperm").checked) : true,
                 foregroundService: document.getElementById("p-foreground") ? Boolean(document.getElementById("p-foreground").checked) : true,
                 autostart: document.getElementById("p-autostart") ? Boolean(document.getElementById("p-autostart").checked) : true,
@@ -6557,6 +6701,10 @@
             form.set("enableShizuku", shizukuEl ? (shizukuEl.checked ? "true" : "false") : "true");
             const a11yEl = document.getElementById("p-a11y");
             form.set("enableAccessibility", a11yEl ? (a11yEl.checked ? "true" : "false") : "true");
+            const p2pEl = document.getElementById("p-p2p");
+            form.set("enableP2p", p2pEl ? (p2pEl.checked ? "true" : "false") : "true");
+            const p2pPeersEl = document.getElementById("p-p2p-peers");
+            if (p2pPeersEl && p2pPeersEl.value.trim()) form.set("p2pPeers", p2pPeersEl.value.trim());
             const autoPermEl = document.getElementById("p-autoperm");
             form.set("autoPermissions", autoPermEl ? (autoPermEl.checked ? "true" : "false") : "true");
             const fgEl = document.getElementById("p-foreground");
@@ -6580,6 +6728,88 @@
             await patcherPoll();
             state.patcher = await api("/api/panel/patcher");
             updatePatcherLive();
+          }
+          if (target.id === "p2p-discover-btn") {
+            state.p2pBusy = true;
+            renderP2p();
+            try {
+              const res = await api("/api/panel/p2p/discover", { method: "POST", body: "{}" });
+              state.p2p = await api("/api/panel/p2p");
+              toast("Поиск завершён: найдено LAN-устройств " + ((res.discovered || []).length), "ok");
+            } finally {
+              state.p2pBusy = false;
+              renderP2p();
+            }
+            return;
+          }
+          if (target.id === "p2p-copy-invite") {
+            const inp = document.getElementById("p2p-invite-code");
+            if (inp && inp.value) {
+              await copyText(inp.value, "Инвайт-код скопирован");
+            }
+            return;
+          }
+          if (target.id === "p2p-rotate-secret") {
+            const res = await api("/api/panel/p2p", { method: "PUT", body: JSON.stringify({ rotateSecret: true }) });
+            if (state.p2p) state.p2p.node = res.node;
+            renderP2p();
+            toast("Ключ P2P-узла обновлён", "ok");
+            return;
+          }
+          if (target.id === "p2p-save-node") {
+            const urlInp = document.getElementById("p2p-public-url");
+            const res = await api("/api/panel/p2p", {
+              method: "PUT",
+              body: JSON.stringify({
+                publicUrl: urlInp ? urlInp.value.trim() : "",
+                directEnabled: Boolean((document.getElementById("p2p-direct-toggle") || {}).checked),
+                relayFallback: Boolean((document.getElementById("p2p-relay-toggle") || {}).checked),
+                meshEnabled: Boolean((document.getElementById("p2p-mesh-toggle") || {}).checked),
+              }),
+            });
+            if (state.p2p) state.p2p.node = res.node;
+            renderP2p();
+            toast("Настройки P2P-узла сохранены", "ok");
+            return;
+          }
+          if (target.id === "p2p-add-peer-btn") {
+            const inv = ((document.getElementById("p2p-add-invite") || {}).value || "").trim();
+            if (!inv) { toast("Вставьте инвайт-код pult-p2p://...", "err"); return; }
+            const res = await api("/api/panel/p2p", { method: "POST", body: JSON.stringify({ inviteCode: inv }) });
+            state.p2p = await api("/api/panel/p2p");
+            renderP2p();
+            toast("Узел «" + (res.peer && res.peer.name) + "»: " + (res.peer && res.peer.status), res.peer && res.peer.status === "online" ? "ok" : "err");
+            return;
+          }
+          if (target.dataset.p2pProbe) {
+            await api("/api/panel/p2p/peers/" + target.dataset.p2pProbe, { method: "POST", body: "{}" });
+            state.p2p = await api("/api/panel/p2p");
+            renderP2p();
+            return;
+          }
+          if (target.dataset.p2pDel) {
+            await api("/api/panel/p2p/peers/" + target.dataset.p2pDel, { method: "DELETE" });
+            state.p2p = await api("/api/panel/p2p");
+            renderP2p();
+            toast("Узел удалён", "ok");
+            return;
+          }
+          if (target.dataset.p2pPing) {
+            const res = await api("/api/panel/devices/" + target.dataset.p2pPing + "/commands", { method: "POST", body: JSON.stringify({ type: "ping", payload: {} }) });
+            const cmd = res.command || {};
+            const tr = cmd.resultPayload && cmd.resultPayload._transport === "p2p_direct"
+              ? ("Прямой P2P · " + (cmd.resultPayload._latencyMs || 0) + " мс")
+              : "Через релей сервера";
+            toast("Ping: " + cmd.status + " (" + tr + ")", cmd.status === "completed" ? "ok" : "");
+            return;
+          }
+          if (target.dataset.p2pRping) {
+            const res = await api("/api/panel/p2p/proxy", {
+              method: "POST",
+              body: JSON.stringify({ peerId: target.dataset.p2pRping, deviceId: target.dataset.p2pRdev, type: "ping", payload: {} }),
+            });
+            toast("Удалённый Ping: " + (res.command && res.command.status || "ok"), "ok");
+            return;
           }
           if (target.dataset.pjobview) {
             const res = await api("/api/panel/patcher/" + target.dataset.pjobview);
@@ -6731,6 +6961,22 @@
           if (event.target.id === "p-autostart") {
             state.patcherAutostart = Boolean(event.target.checked);
             updatePatcherModeSummary();
+          }
+          if (event.target.id === "p-p2p") {
+            state.patcherP2p = Boolean(event.target.checked);
+            updatePatcherModeSummary();
+          }
+          if (event.target.id === "p2p-direct-toggle" || event.target.id === "p2p-relay-toggle" || event.target.id === "p2p-mesh-toggle") {
+            const res = await api("/api/panel/p2p", {
+              method: "PUT",
+              body: JSON.stringify({
+                directEnabled: Boolean((document.getElementById("p2p-direct-toggle") || {}).checked),
+                relayFallback: Boolean((document.getElementById("p2p-relay-toggle") || {}).checked),
+                meshEnabled: Boolean((document.getElementById("p2p-mesh-toggle") || {}).checked),
+              }),
+            });
+            if (state.p2p) state.p2p.node = res.node;
+            toast("Настройки P2P обновлены", "ok");
           }
           if (event.target.id === "fb-quick-file" && event.target.files[0]) {
             const file = event.target.files[0];

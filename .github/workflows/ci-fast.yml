@@ -51,6 +51,9 @@ jobs:
       - name: Run AI agent E2E suite
         run: node scripts/e2e-ai.mjs
 
+      - name: Run hybrid P2P and mesh federation E2E suite
+        run: node scripts/e2e-p2p.mjs
+
       - name: Dump Пульт server log on failure
         if: failure()
         run: |

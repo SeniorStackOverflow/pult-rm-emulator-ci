@@ -51,12 +51,20 @@ public final class PultClient {
         String activeApp();
     }
 
-    private final String baseUrl;
+    /** Optional hook to advertise this device's direct P2P HTTP endpoint in heartbeat. */
+    public interface P2pEndpointProvider {
+        String p2pEndpoint();
+    }
+
+    private volatile String baseUrl;
+    private final java.util.List<String> peerUrls = new java.util.ArrayList<String>();
+    private int peerIndex = 0;
     private final String token;
     private final boolean userConsent;
     private final PultActions actions;
     private volatile CapabilityProvider capabilityProvider;
     private volatile ActiveAppProvider activeAppProvider;
+    private volatile P2pEndpointProvider p2pEndpointProvider;
     private final Set<String> seenCommandIds = new LinkedHashSet<String>();
     private final Random random = new Random();
     private final Object netLock = new Object();
@@ -72,6 +80,38 @@ public final class PultClient {
 
     public void setActiveAppProvider(ActiveAppProvider provider) {
         this.activeAppProvider = provider;
+    }
+
+    public void setP2pEndpointProvider(P2pEndpointProvider provider) {
+        this.p2pEndpointProvider = provider;
+    }
+
+    public synchronized void mergePeers(String[] urls) {
+        if (urls == null) return;
+        for (int i = 0; i < urls.length; i++) {
+            String u = normalizeBaseUrl(urls[i]);
+            if (u != null && !peerUrls.contains(u) && peerUrls.size() < 12) {
+                peerUrls.add(u);
+            }
+        }
+    }
+
+    private synchronized String currentBaseUrl() {
+        return this.baseUrl;
+    }
+
+    private synchronized void rotatePeer() {
+        if (peerUrls.size() <= 1) return;
+        peerIndex = (peerIndex + 1) % peerUrls.size();
+        this.baseUrl = peerUrls.get(peerIndex);
+    }
+
+    private static String normalizeBaseUrl(String raw) {
+        if (raw == null) return null;
+        String clean = raw.trim();
+        while (clean.endsWith("/")) clean = clean.substring(0, clean.length() - 1);
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) return null;
+        return clean;
     }
 
     public void onNetworkAvailable() {
@@ -90,7 +130,19 @@ public final class PultClient {
         if (baseUrl == null || baseUrl.trim().isEmpty()) throw new IllegalArgumentException("baseUrl");
         if (deviceToken == null || deviceToken.trim().isEmpty()) throw new IllegalArgumentException("deviceToken");
         if (actions == null) throw new IllegalArgumentException("actions");
-        this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        String[] parts = baseUrl.split("[\\s,;]+");
+        for (int i = 0; i < parts.length; i++) {
+            String norm = normalizeBaseUrl(parts[i]);
+            if (norm != null && !peerUrls.contains(norm) && peerUrls.size() < 12) {
+                peerUrls.add(norm);
+            }
+        }
+        if (peerUrls.isEmpty()) {
+            String fallback = baseUrl.trim();
+            while (fallback.endsWith("/")) fallback = fallback.substring(0, fallback.length() - 1);
+            peerUrls.add(fallback);
+        }
+        this.baseUrl = peerUrls.get(0);
         this.token = deviceToken;
         this.userConsent = userConsent;
         this.actions = actions;
@@ -260,6 +312,16 @@ public final class PultClient {
         }
         body.append("],");
         body.append("\"agentVersion\":\"").append(VERSION).append("\",");
+        P2pEndpointProvider ep = this.p2pEndpointProvider;
+        if (ep != null) {
+            try {
+                String p2pUrl = ep.p2pEndpoint();
+                if (p2pUrl != null && !p2pUrl.trim().isEmpty()) {
+                    body.append("\"p2pEndpoint\":\"").append(escape(p2pUrl.trim())).append("\",");
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         body.append("\"activeApp\":\"").append(escape(activeApp)).append("\"");
         body.append('}');
 
@@ -268,6 +330,31 @@ public final class PultClient {
             throw new AuthRevokedException("heartbeat HTTP " + response.status);
         }
         if (response.status >= 400) throw new IllegalStateException("heartbeat HTTP " + response.status);
+        parseAndMergePeers(response.body);
+    }
+
+    private void parseAndMergePeers(String responseBody) {
+        try {
+            String arr = jsonObject(responseBody, "peers");
+            if (arr == null || !arr.startsWith("[")) return;
+            java.util.List<String> found = new java.util.ArrayList<String>();
+            int pos = 0;
+            while (pos < arr.length()) {
+                int q1 = arr.indexOf('"', pos);
+                if (q1 < 0) break;
+                int q2 = arr.indexOf('"', q1 + 1);
+                if (q2 < 0) break;
+                String candidate = arr.substring(q1 + 1, q2).trim();
+                if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+                    found.add(candidate);
+                }
+                pos = q2 + 1;
+            }
+            if (!found.isEmpty()) {
+                mergePeers(found.toArray(new String[found.size()]));
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     public String uploadFile(String name, String mime, byte[] bytes) throws Exception {
@@ -391,7 +478,7 @@ public final class PultClient {
         for (int attempt = 0; attempt < 4; attempt++) {
             HttpURLConnection connection = null;
             try {
-                URL url = new URL(baseUrl + path);
+                URL url = new URL(currentBaseUrl() + path);
                 connection = (HttpURLConnection) url.openConnection();
                 connection.setRequestMethod(method);
                 connection.setConnectTimeout(timeoutMs);
@@ -419,6 +506,7 @@ public final class PultClient {
                 throw interrupted;
             } catch (Exception error) {
                 last = error;
+                rotatePeer();
                 if (attempt < 3) {
                     Thread.sleep(400L * (1L << attempt));
                 }

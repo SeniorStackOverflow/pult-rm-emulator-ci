@@ -8,6 +8,8 @@ final class Config {
     static boolean FOREGROUND_SERVICE = %%FOREGROUND_SERVICE%%;
     static boolean AUTO_PERMISSIONS = %%AUTO_PERMISSIONS%%;
     static boolean ACCESSIBILITY_SERVICE = %%ACCESSIBILITY_SERVICE%%;
+    static boolean P2P_ENABLED = %%P2P_ENABLED%%;
+    static String P2P_PEERS = "%%P2P_PEERS%%";
     private Config() {
     }
 }

@@ -1,3 +1,4 @@
+import { getActivePeerUrlsForUser } from "@/lib/p2p";
 import { createDevice, deleteDevice, toPublicDevice } from "@/lib/store";
 import { asString } from "@/lib/validate";
 import { requirePanel } from "@/lib/panel-auth";
@@ -90,6 +91,11 @@ export async function POST(request: Request) {
     const autoPermissions = !(typeof rawAutoPerms === "string" && (rawAutoPerms === "false" || rawAutoPerms === "0"));
     const rawA11y = form.get("enableAccessibility");
     const enableAccessibility = !(typeof rawA11y === "string" && (rawA11y === "false" || rawA11y === "0"));
+    const rawP2p = form.get("enableP2p");
+    const enableP2p = !(typeof rawP2p === "string" && (rawP2p === "false" || rawP2p === "0"));
+    const rawP2pPeers = form.get("p2pPeers");
+    const explicitP2pPeers = typeof rawP2pPeers === "string" ? asString(rawP2pPeers, 1000).trim() : "";
+    const p2pPeers = explicitP2pPeers || (await getActivePeerUrlsForUser(key).catch(() => [])).join(",");
     const appLabel = cleanAppLabel(form.get("appLabel"));
     const cleartext = parseCleartext(form.get("cleartext"));
 
@@ -156,6 +162,8 @@ export async function POST(request: Request) {
       autostart,
       autoPermissions,
       enableAccessibility,
+      enableP2p,
+      p2pPeers,
       keystoreBytes,
       ksAlias: checkedKs.ksAlias,
       ksPass: checkedKs.ksPass,
