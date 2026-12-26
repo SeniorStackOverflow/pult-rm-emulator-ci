@@ -873,6 +873,73 @@
       pointer-events: none;
       animation: pult-ripple 420ms ease-out forwards;
     }
+    .touch-trail {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .cmd-palette-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 320px;
+      overflow-y: auto;
+      margin-top: 4px;
+    }
+    .cmd-palette-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink);
+      font-size: 13.5px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .cmd-palette-item:hover,
+    .cmd-palette-item[aria-selected="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .cmd-palette-hint {
+      font-size: 11.5px;
+      color: var(--muted);
+      font-family: var(--mono);
+      flex: none;
+    }
+    .file-preview-pre {
+      margin: 0;
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.5;
+      max-height: 60dvh;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .file-preview-img {
+      display: block;
+      max-width: 100%;
+      max-height: 60dvh;
+      margin: 0 auto;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      object-fit: contain;
+      background: var(--bg);
+    }
     @keyframes pult-ripple {
       to { transform: translate(-50%, -50%) scale(1.65); opacity: 0; }
     }
@@ -1960,6 +2027,13 @@
       </nav>
 
       <div class="side-foot">
+        <button class="btn" id="open-cmd-palette" type="button" style="width:100%;justify-content:space-between" aria-label="Быстрый поиск (Ctrl+K)">
+          <span class="row" style="gap:7px">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <span>Поиск</span>
+          </span>
+          <span class="xs muted mono">Ctrl+K</span>
+        </button>
         <button class="btn" id="open-accounts" type="button" hidden style="width:100%;justify-content:flex-start">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>
           <span>Аккаунты</span>
@@ -2113,6 +2187,27 @@
       </div>
     </div>
     <div id="accounts-section"></div>
+  </dialog>
+
+  <dialog id="dlg-cmd-palette" class="dlg-wide" closedby="any" aria-labelledby="dlg-cmd-palette-title">
+    <div class="row-between">
+      <h2 id="dlg-cmd-palette-title">Быстрый поиск</h2>
+      <form method="dialog" style="margin:0"><button class="btn sm" type="submit" value="close">Esc</button></form>
+    </div>
+    <label for="cmd-palette-input" class="sr-only">Быстрый поиск</label>
+    <input id="cmd-palette-input" type="search" autocomplete="off" placeholder="Страница, устройство или действие…" />
+    <div id="cmd-palette-list" class="cmd-palette-list" role="listbox" aria-label="Результаты поиска"></div>
+  </dialog>
+
+  <dialog id="dlg-file-preview" class="dlg-wide" closedby="any" aria-labelledby="dlg-file-preview-title">
+    <div class="row-between">
+      <h2 id="dlg-file-preview-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Предпросмотр файла</h2>
+      <div class="row">
+        <a id="dlg-file-preview-dl" class="btn sm primary" href="#">Скачать</a>
+        <form method="dialog" style="margin:0"><button class="btn sm" type="submit" value="close">Закрыть</button></form>
+      </div>
+    </div>
+    <div id="dlg-file-preview-body"></div>
   </dialog>
 
   <div id="toast-region" class="toast-region" role="region" aria-label="Уведомления"></div>
@@ -2920,6 +3015,20 @@
         return v + " Б";
       }
       function currentPath() { return location.pathname; }
+      function syncDocumentTitle() {
+        const onlineCount = (state.devices || []).filter(function (d) { return d && d.online; }).length;
+        const p = currentPath();
+        const pageNames = {
+          "/": "Устройства",
+          "/control": "Пульт",
+          "/pair": "Подключить",
+          "/patcher": "Патчер APK",
+          "/lab": "Симулятор"
+        };
+        const label = pageNames[p] || "Управление";
+        document.title = onlineCount > 0 ? ("● " + onlineCount + " онлайн — Пульт") : ("Пульт — " + label);
+      }
+
       function markNav() {
         const p = currentPath();
         document.querySelectorAll("[data-link]").forEach(function (node) {
@@ -2929,6 +3038,7 @@
           if (active) node.setAttribute("aria-current", "page");
           else node.removeAttribute("aria-current");
         });
+        syncDocumentTitle();
       }
 
       /* ---------- Live Screen auto-refresh (/control) ---------- */
@@ -3464,6 +3574,7 @@
         const root = document.getElementById("devices-live-root");
         if (root) root.innerHTML = buildDevicesLiveHtml();
         updateBulkToolbar();
+        syncDocumentTitle();
       }
 
       function renderDevices() {
@@ -3874,7 +3985,7 @@
         const visibleFiles = (files || []).filter(function (f) { return f && f.name !== "sim-screen.png"; });
         const recentFilesHtml = visibleFiles.length
           ? `<div class="stack" style="gap:6px;margin-top:8px">${visibleFiles.map(function (file) {
-              return `<div class="row-between metric"><span class="small mono" style="overflow:hidden;text-overflow:ellipsis">${esc(file.name)} · ${esc(fmtBytes(file.sizeBytes))}</span><a class="btn sm" href="/api/panel/files/${esc(file.id)}">Скачать</a></div>`;
+              return `<div class="row-between metric"><span class="small mono" style="overflow:hidden;text-overflow:ellipsis;min-width:0">${esc(file.name)} · ${esc(fmtBytes(file.sizeBytes))}</span><div class="row" style="gap:6px;flex:none"><button class="btn sm" type="button" data-file-preview="${esc(file.id)}" data-file-name="${esc(file.name)}">Просмотр</button><a class="btn sm" href="/api/panel/files/${esc(file.id)}">Скачать</a></div></div>`;
             }).join("")}</div>`
           : "";
 
@@ -4619,6 +4730,10 @@
             <details class="adv-box" id="p-adv-details" style="margin-bottom:0" ${state.patcherAdvOpen ? "open" : ""}>
               <summary>Расширенные настройки</summary>
               <div class="adv-body">
+                <div class="preset-row" style="margin-top:0;margin-bottom:12px">
+                  <button class="preset-chip" type="button" id="p-preset-max">Максимум (Shizuku + фон + автозапуск)</button>
+                  <button class="preset-chip" type="button" id="p-preset-min">Минимум (базовый SDK)</button>
+                </div>
                 <div class="field">
                   <label for="purl">Адрес сервера</label>
                   <div class="inline-form">
@@ -4926,12 +5041,57 @@
           rect: rect,
           startX: event.clientX,
           startY: event.clientY,
-          startAt: Date.now()
+          startAt: Date.now(),
+          trailEl: null
         };
+      });
+
+      view.addEventListener("pointermove", function (event) {
+        if (!pointerTrack || pointerTrack.pointerId !== event.pointerId) return;
+        const dist = Math.hypot(event.clientX - pointerTrack.startX, event.clientY - pointerTrack.startY);
+        if (dist < 12) return;
+        const wrap = pointerTrack.img.closest(".phone-shot-wrap");
+        if (!wrap) return;
+        const wRect = wrap.getBoundingClientRect();
+        const x1 = Math.round(pointerTrack.startX - wRect.left);
+        const y1 = Math.round(pointerTrack.startY - wRect.top);
+        const x2 = Math.round(event.clientX - wRect.left);
+        const y2 = Math.round(event.clientY - wRect.top);
+        let svg = pointerTrack.trailEl;
+        if (!svg) {
+          svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          svg.setAttribute("class", "touch-trail");
+          svg.setAttribute("aria-hidden", "true");
+          const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+          line.setAttribute("stroke", "var(--accent)");
+          line.setAttribute("stroke-width", "4");
+          line.setAttribute("stroke-linecap", "round");
+          const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+          dot.setAttribute("r", "7");
+          dot.setAttribute("fill", "var(--accent)");
+          svg.appendChild(line);
+          svg.appendChild(dot);
+          wrap.appendChild(svg);
+          pointerTrack.trailEl = svg;
+        }
+        svg.setAttribute("viewBox", "0 0 " + Math.max(1, Math.round(wRect.width)) + " " + Math.max(1, Math.round(wRect.height)));
+        const line = svg.querySelector("line");
+        const dot = svg.querySelector("circle");
+        if (line) {
+          line.setAttribute("x1", String(x1));
+          line.setAttribute("y1", String(y1));
+          line.setAttribute("x2", String(x2));
+          line.setAttribute("y2", String(y2));
+        }
+        if (dot) {
+          dot.setAttribute("cx", String(x2));
+          dot.setAttribute("cy", String(y2));
+        }
       });
 
       view.addEventListener("pointercancel", function (event) {
         if (pointerTrack && pointerTrack.pointerId === event.pointerId) {
+          if (pointerTrack.trailEl) pointerTrack.trailEl.remove();
           pointerTrack = null;
         }
       });
@@ -4939,6 +5099,7 @@
       view.addEventListener("pointerup", async function (event) {
         if (!pointerTrack || pointerTrack.pointerId !== event.pointerId) return;
         const track = pointerTrack;
+        if (track.trailEl) track.trailEl.remove();
         pointerTrack = null;
         const img = track.img;
         const rect = track.rect;
@@ -5179,6 +5340,39 @@
             state.patcher = await api("/api/panel/patcher?refresh=1");
             toast(state.patcher.available ? "Окружение готово к сборке" : "Окружение проверено", state.patcher.available ? "ok" : "");
             renderPatcher();
+            return;
+          }
+          if (target.id === "p-preset-max") {
+            state.patcherShizuku = true;
+            state.patcherForegroundService = true;
+            state.patcherAutostart = true;
+            const s = document.getElementById("p-shizuku");
+            const f = document.getElementById("p-foreground");
+            const a = document.getElementById("p-autostart");
+            if (s) s.checked = true;
+            if (f) f.checked = true;
+            if (a) a.checked = true;
+            toast("Включены Shizuku, фон и автозапуск", "ok");
+            return;
+          }
+          if (target.id === "p-preset-min") {
+            state.patcherShizuku = false;
+            state.patcherForegroundService = false;
+            state.patcherAutostart = false;
+            state.patcherAllowShell = false;
+            const s = document.getElementById("p-shizuku");
+            const f = document.getElementById("p-foreground");
+            const a = document.getElementById("p-autostart");
+            const sh = document.getElementById("pallowshell");
+            if (s) s.checked = false;
+            if (f) f.checked = false;
+            if (a) a.checked = false;
+            if (sh) sh.checked = false;
+            toast("Выбран минимальный профиль SDK", "ok");
+            return;
+          }
+          if (target.dataset.filePreview) {
+            openFilePreviewDialog(target.dataset.filePreview, target.dataset.fileName || "file");
             return;
           }
           if (target.id === "p-rules-example") {
@@ -5653,7 +5847,147 @@
         render();
       });
 
+      /* ---------- Command Palette (Ctrl+K) & File Preview ---------- */
+      const dlgCmdPalette = document.getElementById("dlg-cmd-palette");
+      const cmdPaletteInput = document.getElementById("cmd-palette-input");
+      const cmdPaletteList = document.getElementById("cmd-palette-list");
+      const btnOpenCmdPalette = document.getElementById("open-cmd-palette");
+      const dlgFilePreview = document.getElementById("dlg-file-preview");
+      const dlgFilePreviewTitle = document.getElementById("dlg-file-preview-title");
+      const dlgFilePreviewBody = document.getElementById("dlg-file-preview-body");
+      const dlgFilePreviewDl = document.getElementById("dlg-file-preview-dl");
+      let cmdPaletteItems = [];
+      let cmdPaletteActiveIdx = 0;
+
+      function buildCommandPaletteItems() {
+        const items = [
+          { label: "Устройства", hint: "/", run: function () { navigateTo("/"); } },
+          { label: "Пульт", hint: "/control", run: function () { navigateTo("/control"); } },
+          { label: "Подключить устройство", hint: "/pair", run: function () { navigateTo("/pair"); } },
+          { label: "Патчер APK", hint: "/patcher", run: function () { navigateTo("/patcher"); } },
+          { label: "Симулятор", hint: "/lab", run: function () { navigateTo("/lab"); } },
+          { label: "Переключить тему", hint: "Тема", run: function () { toggleTheme(); } }
+        ];
+        if (state.me && state.me.isOwner) {
+          items.push({ label: "Аккаунты", hint: "Владелец", run: function () { openAccountsDialog(); } });
+        }
+        (state.devices || []).forEach(function (d) {
+          items.push({
+            label: "Открыть: " + d.name,
+            hint: d.online ? "онлайн" : "офлайн",
+            run: function () { navigateTo("/control?device=" + encodeURIComponent(d.id)); }
+          });
+        });
+        if (state.deviceId && currentPath() === "/control") {
+          items.push({ label: "Действие: Снимок экрана", hint: "screenshot", run: function () { sendCommand("screenshot", { format: "jpeg", quality: 65, maxWidth: 720 }); } });
+          items.push({ label: "Действие: Сигнал", hint: "ring", run: function () { sendCommand("ring", { durationMs: 4000 }); } });
+          items.push({ label: "Действие: Вибрация", hint: "vibrate", run: function () { sendCommand("vibrate", { durationMs: 500 }); } });
+          items.push({ label: "Действие: Проверить связь", hint: "ping", run: function () { sendCommand("ping", {}); } });
+        }
+        return items;
+      }
+
+      function navigateTo(href) {
+        const nextUrl = new URL(href, location.origin);
+        if (nextUrl.searchParams.get("device")) state.deviceId = nextUrl.searchParams.get("device");
+        history.pushState({}, "", href);
+        render();
+      }
+
+      function renderCommandPaletteList() {
+        if (!cmdPaletteList) return;
+        const q = (cmdPaletteInput ? cmdPaletteInput.value : "").trim().toLowerCase();
+        const all = buildCommandPaletteItems();
+        cmdPaletteItems = q
+          ? all.filter(function (it) {
+              return it.label.toLowerCase().includes(q) || it.hint.toLowerCase().includes(q);
+            })
+          : all;
+        if (cmdPaletteActiveIdx >= cmdPaletteItems.length) cmdPaletteActiveIdx = 0;
+        if (!cmdPaletteItems.length) {
+          cmdPaletteList.innerHTML = `<p class="muted small" style="padding:10px">Ничего не найдено</p>`;
+          return;
+        }
+        cmdPaletteList.innerHTML = cmdPaletteItems.map(function (it, idx) {
+          return `<button type="button" class="cmd-palette-item" role="option" aria-selected="${idx === cmdPaletteActiveIdx ? "true" : "false"}" data-cp-idx="${idx}"><span>${esc(it.label)}</span><span class="cmd-palette-hint">${esc(it.hint)}</span></button>`;
+        }).join("");
+      }
+
+      function openCommandPalette() {
+        if (!dlgCmdPalette) return;
+        if (cmdPaletteInput) cmdPaletteInput.value = "";
+        cmdPaletteActiveIdx = 0;
+        renderCommandPaletteList();
+        if (!dlgCmdPalette.open) dlgCmdPalette.showModal();
+        if (cmdPaletteInput) cmdPaletteInput.focus();
+      }
+
+      if (btnOpenCmdPalette) btnOpenCmdPalette.addEventListener("click", openCommandPalette);
+      if (cmdPaletteInput) {
+        cmdPaletteInput.addEventListener("input", function () {
+          cmdPaletteActiveIdx = 0;
+          renderCommandPaletteList();
+        });
+        cmdPaletteInput.addEventListener("keydown", function (event) {
+          if (!cmdPaletteItems.length) return;
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            cmdPaletteActiveIdx = (cmdPaletteActiveIdx + 1) % cmdPaletteItems.length;
+            renderCommandPaletteList();
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            cmdPaletteActiveIdx = (cmdPaletteActiveIdx - 1 + cmdPaletteItems.length) % cmdPaletteItems.length;
+            renderCommandPaletteList();
+          } else if (event.key === "Enter") {
+            event.preventDefault();
+            const picked = cmdPaletteItems[cmdPaletteActiveIdx];
+            if (picked && dlgCmdPalette) {
+              dlgCmdPalette.close();
+              picked.run();
+            }
+          }
+        });
+      }
+      if (cmdPaletteList) {
+        cmdPaletteList.addEventListener("click", function (event) {
+          const btn = event.target.closest("[data-cp-idx]");
+          if (!btn) return;
+          const picked = cmdPaletteItems[Number(btn.dataset.cpIdx)];
+          if (picked && dlgCmdPalette) {
+            dlgCmdPalette.close();
+            picked.run();
+          }
+        });
+      }
+
+      async function openFilePreviewDialog(fileId, fileName) {
+        if (!dlgFilePreview || !dlgFilePreviewBody || !dlgFilePreviewTitle || !dlgFilePreviewDl) return;
+        const rawUrl = "/api/panel/files/" + encodeURIComponent(fileId);
+        dlgFilePreviewTitle.textContent = fileName;
+        dlgFilePreviewDl.href = rawUrl;
+        dlgFilePreviewBody.innerHTML = `<p class="muted small">Загрузка предпросмотра…</p>`;
+        dlgFilePreview.showModal();
+        if (/\.(png|jpe?g|webp|gif|bmp)$/i.test(fileName)) {
+          dlgFilePreviewBody.innerHTML = `<img class="file-preview-img" src="${esc(rawUrl)}?inline=1" alt="${esc(fileName)}" />`;
+          return;
+        }
+        try {
+          const res = await fetch(rawUrl, { credentials: "same-origin" });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const text = await res.text();
+          const clipped = text.length > 65536 ? text.slice(0, 65536) + "\n…[обрезано]" : text;
+          dlgFilePreviewBody.innerHTML = `<pre class="file-preview-pre">${esc(clipped)}</pre>`;
+        } catch (err) {
+          dlgFilePreviewBody.innerHTML = `<div class="banner err" role="alert">${esc(err.message || "Не удалось загрузить файл")}</div>`;
+        }
+      }
+
       document.addEventListener("keydown", function (event) {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+          event.preventDefault();
+          openCommandPalette();
+          return;
+        }
         if (currentPath() !== "/control" || !state.deviceId) return;
         if (document.querySelector("dialog[open]")) return;
         const el = event.target;

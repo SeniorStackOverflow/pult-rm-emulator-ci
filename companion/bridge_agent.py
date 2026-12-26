@@ -13,6 +13,8 @@ import argparse
 import base64
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,11 +25,118 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-AGENT_VERSION = "2.0.0"
+AGENT_VERSION = "2.2.0"
 HEARTBEAT_EVERY = 6
 POLL_WAIT = 12
 MAX_OUTPUT = 30_000
 RETRIES = 4
+
+ALLOWED_KEYEVENTS = {
+    "BACK": "KEYCODE_BACK",
+    "HOME": "KEYCODE_HOME",
+    "RECENTS": "KEYCODE_APP_SWITCH",
+    "POWER": "KEYCODE_POWER",
+    "VOLUME_UP": "KEYCODE_VOLUME_UP",
+    "VOLUME_DOWN": "KEYCODE_VOLUME_DOWN",
+}
+IDB_BUTTON_MAP = {
+    "HOME": "HOME",
+    "POWER": "LOCK",
+    "LOCK": "LOCK",
+    "VOLUME_UP": "SIRI",
+    "BACK": "HOME",
+}
+_PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$")
+_LS_LINE_RE = re.compile(
+    r"^([d\-l])[rwxstST\-]{9}\s+\d+\s+\S+\s+\S+\s+(\d+)?\s*(?:\d{4}-\d{2}-\d{2}|\w{3}\s+\d+)\s+[\d:]+\s+(.+)$"
+)
+_WM_SIZE_RE = re.compile(r"(?:Override|Physical)\s+size:\s*(\d+)\s*x\s*(\d+)", re.IGNORECASE)
+
+
+def _clamp_int(val, lo: int = 0, hi: int = 10_000, default: int = 0) -> int:
+    try:
+        num = int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, num))
+
+
+def is_safe_pkg(pkg: str) -> bool:
+    return bool(pkg and len(pkg) <= 160 and _PKG_RE.match(pkg))
+
+
+def safe_adb_input_text(text: str) -> str:
+    cleaned = "".join(ch if 32 <= ord(ch) <= 126 else "" for ch in str(text or ""))[:500]
+    return shlex.quote(cleaned.replace(" ", "%s"))
+
+
+def parse_ls_la(output: str) -> list[dict]:
+    entries: list[dict] = []
+    for raw in (output or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("total "):
+            continue
+        match = _LS_LINE_RE.match(line)
+        if not match:
+            continue
+        name = match.group(3).strip().split(" -> ", 1)[0].strip()
+        if not name or name in {".", ".."}:
+            continue
+        entries.append(
+            {
+                "name": name,
+                "dir": match.group(1) == "d",
+                "size": int(match.group(2)) if match.group(2) is not None else None,
+            }
+        )
+    return entries
+
+
+def parse_adb_notifications(dump: str) -> list[dict]:
+    items: list[dict] = []
+    cur_pkg = ""
+    cur_title = ""
+    cur_text = ""
+
+    def flush():
+        nonlocal cur_pkg, cur_title, cur_text
+        if cur_pkg and (cur_title or cur_text):
+            items.append({"packageName": cur_pkg, "title": cur_title[:160], "text": cur_text[:300]})
+        cur_pkg = ""
+        cur_title = ""
+        cur_text = ""
+
+    for raw in (dump or "").splitlines():
+        line = raw.strip()
+        if "NotificationRecord(" in line:
+            flush()
+            m_pkg = re.search(r"\bpkg=([A-Za-z0-9._-]+)", line)
+            cur_pkg = m_pkg.group(1) if m_pkg else ""
+            continue
+        if not cur_pkg:
+            continue
+        if "android.title=" in line and not cur_title:
+            m_val = re.search(r"android\.title=String \(([^)]*)\)|android\.title=(.+)", line)
+            if m_val:
+                cur_title = (m_val.group(1) or m_val.group(2) or "").strip()
+        elif "android.text=" in line and not cur_text:
+            m_val = re.search(r"android\.text=String \(([^)]*)\)|android\.text=(.+)", line)
+            if m_val:
+                val = (m_val.group(1) or m_val.group(2) or "").strip()
+                if val.lower() != "null":
+                    cur_text = val
+        if len(items) >= 40:
+            break
+    flush()
+    return items[:40]
+
+
+def parse_wm_size(output: str) -> tuple[int, int] | None:
+    matches = _WM_SIZE_RE.findall(output or "")
+    if not matches:
+        return None
+    w, h = matches[-1]
+    return int(w), int(h)
 
 
 def which(name: str) -> str | None:
@@ -369,7 +478,56 @@ class Bridge:
         if kind == "file_list":
             remote = str(payload.get("path") or "/sdcard")
             code, out, err = adb(["shell", "ls", "-la", remote])
-            return code, out, err, {"path": remote}
+            return code, out, err, {"path": remote, "entries": parse_ls_la(out)}
+        if kind == "input":
+            mode = str(payload.get("mode") or "").lower()
+            if mode == "tap":
+                x = _clamp_int(payload.get("x"), 0, 10_000)
+                y = _clamp_int(payload.get("y"), 0, 10_000)
+                code, out, err = adb(["shell", "input", "tap", str(x), str(y)], timeout=12)
+                return code, out or f"tap {x} {y}", err, {"mode": "tap", "x": x, "y": y}
+            if mode == "swipe":
+                x1 = _clamp_int(payload.get("x1"), 0, 10_000)
+                y1 = _clamp_int(payload.get("y1"), 0, 10_000)
+                x2 = _clamp_int(payload.get("x2"), 0, 10_000)
+                y2 = _clamp_int(payload.get("y2"), 0, 10_000)
+                dur = _clamp_int(payload.get("durationMs"), 50, 5000, 300)
+                code, out, err = adb(["shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(dur)], timeout=15)
+                return code, out or f"swipe {x1} {y1} -> {x2} {y2} ({dur}ms)", err, {"mode": "swipe", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "durationMs": dur}
+            if mode == "keyevent":
+                key = str(payload.get("key") or "").upper()
+                keycode = ALLOWED_KEYEVENTS.get(key)
+                if not keycode:
+                    return 1, "", f"неподдерживаемая клавиша: {key}", {}
+                code, out, err = adb(["shell", "input", "keyevent", keycode], timeout=12)
+                return code, out or f"keyevent {key}", err, {"mode": "keyevent", "key": key, "keycode": keycode}
+            if mode == "text":
+                raw_text = str(payload.get("text") or "")
+                escaped = safe_adb_input_text(raw_text)
+                if escaped == "''":
+                    return 1, "", "пустой или не-ASCII текст", {}
+                code, out, err = adb(["shell", f"input text {escaped}"], timeout=12)
+                return code, out or "text entered", err, {"mode": "text"}
+            return 1, "", f"неизвестный режим input: {mode}", {}
+        if kind == "clear_app_data":
+            app = str(payload.get("app") or "").strip()
+            if not is_safe_pkg(app):
+                return 1, "", f"некорректное имя пакета: {app}", {}
+            code, out, err = adb(["shell", "pm", "clear", app], timeout=20)
+            return code, out or f"cleared {app}", err, {"app": app}
+        if kind == "uninstall_app":
+            app = str(payload.get("app") or "").strip()
+            if not is_safe_pkg(app):
+                return 1, "", f"некорректное имя пакета: {app}", {}
+            code, out, err = adb(["uninstall", app], timeout=40)
+            return code, out or f"uninstalled {app}", err, {"app": app}
+        if kind == "notifications_list":
+            code, out, err = adb(["shell", "dumpsys", "notification", "--noredact"], timeout=15)
+            if code != 0:
+                return code, out, err, {}
+            items = parse_adb_notifications(out)
+            summary = "\n".join(f"{n['packageName']} | {n['title']} | {n['text']}" for n in items)
+            return 0, summary or "(нет уведомлений)", "", {"count": len(items), "notifications": items}
         if kind == "file_download":
             remote = str(payload.get("path") or "")
             with tempfile.TemporaryDirectory() as folder:
@@ -457,6 +615,40 @@ class Bridge:
             remote = str(payload.get("path") or "/")
             code, out, err = idb(["file", "ls", remote])
             return code, out, err, {"path": remote}
+        if kind == "input":
+            mode = str(payload.get("mode") or "").lower()
+            if mode == "tap":
+                x = _clamp_int(payload.get("x"), 0, 10_000)
+                y = _clamp_int(payload.get("y"), 0, 10_000)
+                code, out, err = idb(["ui", "tap", str(x), str(y)], timeout=12)
+                return code, out or f"tap {x} {y}", err, {"mode": "tap", "x": x, "y": y}
+            if mode == "swipe":
+                x1 = _clamp_int(payload.get("x1"), 0, 10_000)
+                y1 = _clamp_int(payload.get("y1"), 0, 10_000)
+                x2 = _clamp_int(payload.get("x2"), 0, 10_000)
+                y2 = _clamp_int(payload.get("y2"), 0, 10_000)
+                code, out, err = idb(["ui", "swipe", str(x1), str(y1), str(x2), str(y2)], timeout=15)
+                return code, out or f"swipe {x1} {y1} -> {x2} {y2}", err, {"mode": "swipe", "x1": x1, "y1": y1, "x2": x2, "y2": y2}
+            if mode == "keyevent":
+                key = str(payload.get("key") or "").upper()
+                btn = IDB_BUTTON_MAP.get(key)
+                if not btn:
+                    return 1, "", f"кнопка {key} не поддерживается на iOS через IDB", {}
+                code, out, err = idb(["ui", "button", btn], timeout=12)
+                return code, out or f"button {btn}", err, {"mode": "keyevent", "key": key, "button": btn}
+            if mode == "text":
+                raw_text = str(payload.get("text") or "")[:500]
+                if not raw_text:
+                    return 1, "", "пустой текст", {}
+                code, out, err = idb(["ui", "text", raw_text], timeout=12)
+                return code, out or "text entered", err, {"mode": "text"}
+            return 1, "", f"неизвестный режим input: {mode}", {}
+        if kind == "uninstall_app":
+            app = str(payload.get("app") or "").strip()
+            if not is_safe_pkg(app):
+                return 1, "", f"некорректный bundle id: {app}", {}
+            code, out, err = idb(["uninstall", app], timeout=40)
+            return code, out or f"uninstalled {app}", err, {"app": app}
         if kind == "file_download":
             remote = str(payload.get("path") or "")
             with tempfile.TemporaryDirectory() as folder:
