@@ -48,6 +48,9 @@ jobs:
       - name: Run web panel UI, a11y, contrast, and SSE E2E suite
         run: node scripts/e2e-ui.mjs
 
+      - name: Run AI agent E2E suite
+        run: node scripts/e2e-ai.mjs
+
       - name: Dump Пульт server log on failure
         if: failure()
         run: |

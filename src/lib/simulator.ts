@@ -388,9 +388,11 @@ export async function tickSimulator(ownerKey: string): Promise<DeviceRow | null>
     await refreshSimulatorScreen(ownerKey, device.id, st);
   }
 
+  let ranAny = false;
   for (let i = 0; i < 5; i += 1) {
     const command = await claimNextCommand(device.id);
     if (!command) break;
+    ranAny = true;
     const payload = parseJsonField(command.payload);
     const result = await runSimulated(ownerKey, device.id, st, command.type, payload, device.clipboard_text ?? "");
     if (typeof result.clipboard === "string") {
@@ -405,6 +407,24 @@ export async function tickSimulator(ownerKey: string): Promise<DeviceRow | null>
     if (result.event) {
       await insertEvent(ownerKey, device.id, result.event.kind, result.event.title, result.event.body, result.payload);
     }
+  }
+
+  if (ranAny && st.activeApp !== device.active_app) {
+    await applyHeartbeat(device.id, {
+      batteryPercent: null,
+      charging: null,
+      networkType: null,
+      networkDetail: null,
+      storageFreeMb: null,
+      storageTotalMb: null,
+      model: null,
+      osName: null,
+      osVersion: null,
+      activeApp: st.activeApp,
+      appsCount: null,
+      appsSummary: null,
+      clipboardText: null,
+    });
   }
 
   return findSimulator(ownerKey);

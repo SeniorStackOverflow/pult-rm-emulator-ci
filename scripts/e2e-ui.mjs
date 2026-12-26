@@ -254,6 +254,7 @@ assert(rawAppSource.includes('id="dlg-bulk-install"') && rawAppSource.includes('
 assert(rawAppSource.includes("Аккаунты") && rawAppSource.includes("/api/panel/users"), "panel missing owner Accounts management UI");
 assert(rawAppSource.includes('accept=".apk,.xapk,.apks') && rawAppSource.includes("bundleExtractable"), "panel missing .xapk/.apks bundle inspect UI");
 assert(rawAppSource.includes('id="p-foreground"') && rawAppSource.includes('id="p-autostart"') && rawAppSource.includes('id="p-keystore"') && rawAppSource.includes('id="p-ks-alias"') && rawAppSource.includes('id="p-ks-pass"') && rawAppSource.includes('id="p-key-pass"'), "panel missing foreground/autostart/keystore UI options");
+assert(rawAppSource.includes('data-ctab="ai"') && rawAppSource.includes('id="ai-goal"') && rawAppSource.includes('id="ai-provider"') && rawAppSource.includes('id="ai-trace"') && rawAppSource.includes("/api/panel/ai/config"), "panel missing experimental AI Agent tab UI");
 
 // 4. Live SSE wakeup check (/api/panel/live)
 {

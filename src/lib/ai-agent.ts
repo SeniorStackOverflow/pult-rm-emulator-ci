@@ -1,0 +1,1591 @@
+import { sql } from "./db";
+import { drainLocalCommands } from "./host-tools";
+import { clip } from "./ids";
+import { tickSimulator } from "./simulator";
+import {
+  enqueueCommand,
+  getOwnedCommand,
+  getOwnedDevice,
+  toPublicDevice,
+} from "./store";
+import type { CommandType, DeviceRow, PublicDevice } from "./types";
+import { isCommandType, validateCommandPayload } from "./validate";
+
+export const AI_PROVIDER_IDS = [
+  "builtin",
+  "ollama",
+  "openai_compat",
+  "gemini",
+  "openai",
+  "anthropic",
+] as const;
+
+export type AiProviderId = (typeof AI_PROVIDER_IDS)[number];
+
+export type AiProviderMeta = {
+  id: AiProviderId;
+  locality: "local" | "cloud";
+  label: string;
+  description: string;
+  defaultBaseUrl: string;
+  defaultModel: string;
+  requiresApiKey: boolean;
+  presetModels: string[];
+};
+
+export const AI_PROVIDERS: readonly AiProviderMeta[] = [
+  {
+    id: "builtin",
+    locality: "local",
+    label: "Встроенный (офлайн)",
+    description: "Работает сразу без ключей и внешних серверов",
+    defaultBaseUrl: "",
+    defaultModel: "pult-local-planner-v1",
+    requiresApiKey: false,
+    presetModels: ["pult-local-planner-v1"],
+  },
+  {
+    id: "ollama",
+    locality: "local",
+    label: "Ollama (локальный)",
+    description: "Локальные модели на вашем ПК (по умолчанию 127.0.0.1:11434)",
+    defaultBaseUrl: "http://127.0.0.1:11434",
+    defaultModel: "qwen2.5:7b",
+    requiresApiKey: false,
+    presetModels: ["qwen2.5:7b", "llama3.2:3b", "mistral:7b", "deepseek-r1:8b"],
+  },
+  {
+    id: "openai_compat",
+    locality: "local",
+    label: "LM Studio / OpenAI-совм.",
+    description: "LM Studio, llama.cpp, vLLM, LocalAI, OpenRouter или Groq",
+    defaultBaseUrl: "http://127.0.0.1:1234/v1",
+    defaultModel: "local-model",
+    requiresApiKey: false,
+    presetModels: ["local-model"],
+  },
+  {
+    id: "gemini",
+    locality: "cloud",
+    label: "Google Gemini (облако)",
+    description: "Облачные модели Google Gemini через API-ключ",
+    defaultBaseUrl: "https://generativelanguage.googleapis.com",
+    defaultModel: "gemini-3.8-flash",
+    requiresApiKey: true,
+    presetModels: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
+  },
+  {
+    id: "openai",
+    locality: "cloud",
+    label: "OpenAI (облако)",
+    description: "Облачные модели GPT через API-ключ",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o-mini",
+    requiresApiKey: true,
+    presetModels: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1"],
+  },
+  {
+    id: "anthropic",
+    locality: "cloud",
+    label: "Anthropic Claude (облако)",
+    description: "Облачные модели Claude через API-ключ",
+    defaultBaseUrl: "https://api.anthropic.com",
+    defaultModel: "claude-sonnet-4-5",
+    requiresApiKey: true,
+    presetModels: [
+      "claude-sonnet-4-5",
+      "claude-3-7-sonnet-latest",
+      "claude-3-5-haiku-latest",
+    ],
+  },
+] as const;
+
+const PROVIDER_MAP = new Map<AiProviderId, AiProviderMeta>(
+  AI_PROVIDERS.map((p) => [p.id, p]),
+);
+
+export const SAFE_AI_COMMANDS = new Set<CommandType>([
+  "ping",
+  "screenshot",
+  "list_apps",
+  "launch_app",
+  "terminate_app",
+  "open_url",
+  "clipboard_get",
+  "clipboard_set",
+  "notify",
+  "vibrate",
+  "ring",
+  "sms_list",
+  "notifications_list",
+  "file_list",
+  "file_download",
+  "input",
+  "shizuku_status",
+]);
+
+export const DANGEROUS_AI_COMMANDS = new Set<CommandType>([
+  "clear_app_data",
+  "uninstall_app",
+  "shell",
+  "install_app",
+]);
+
+const BLOCKED_METADATA_HOSTS = new Set([
+  "169.254.169.254",
+  "169.254.170.2",
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata",
+  "100.100.100.200",
+  "fd00:ec2::254",
+  "[fd00:ec2::254]",
+]);
+
+type AiConfigRow = {
+  user_id: string;
+  provider: string;
+  base_url: string;
+  model: string;
+  api_key: string;
+};
+
+export type StoredAiConfig = {
+  provider: AiProviderId;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+};
+
+export type PublicAiConfig = {
+  provider: AiProviderId;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  apiKeyHint: string;
+  providers: readonly AiProviderMeta[];
+};
+
+export type AiStepStatus =
+  | "completed"
+  | "failed"
+  | "planned"
+  | "blocked"
+  | "error";
+
+export type AiAgentStep = {
+  step: number;
+  thought: string;
+  actionType: string;
+  payload: Record<string, unknown>;
+  status: AiStepStatus;
+  commandId?: string;
+  exitCode?: number | null;
+  output?: string;
+};
+
+export type AiAgentRunResult = {
+  ok: true;
+  provider: AiProviderId;
+  model: string;
+  dryRun: boolean;
+  answer: string;
+  steps: AiAgentStep[];
+  device: PublicDevice;
+};
+
+type AgentDecision = {
+  thought: string;
+  done: boolean;
+  answer?: string;
+  action?: {
+    type: string;
+    payload: Record<string, unknown>;
+  };
+};
+
+type ChatTurn = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+export function isAiProviderId(value: unknown): value is AiProviderId {
+  return (
+    typeof value === "string" &&
+    (AI_PROVIDER_IDS as readonly string[]).includes(value)
+  );
+}
+
+export function getProviderMeta(id: AiProviderId): AiProviderMeta {
+  return PROVIDER_MAP.get(id) ?? AI_PROVIDERS[0];
+}
+
+export function maskApiKey(apiKey: string): string {
+  const clean = apiKey.trim();
+  if (!clean) return "";
+  if (clean.length <= 4) return "••••";
+  return `••••${clean.slice(-4)}`;
+}
+
+export function validateAiBaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Некорректный адрес API (Base URL)");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Для адреса API разрешены только http:// и https://");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    BLOCKED_METADATA_HOSTS.has(host) ||
+    host.startsWith("169.254.") ||
+    host.endsWith(".metadata.google.internal")
+  ) {
+    throw new Error("Указанный адрес API заблокирован политикой безопасности");
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+function envApiKeyFor(provider: AiProviderId): string {
+  if (process.env.PULT_AI_API_KEY?.trim()) {
+    return process.env.PULT_AI_API_KEY.trim();
+  }
+  if (provider === "gemini") return process.env.GEMINI_API_KEY?.trim() ?? "";
+  if (provider === "openai") return process.env.OPENAI_API_KEY?.trim() ?? "";
+  if (provider === "anthropic") {
+    return process.env.ANTHROPIC_API_KEY?.trim() ?? "";
+  }
+  return "";
+}
+
+function envBaseUrlFor(provider: AiProviderId): string {
+  const meta = getProviderMeta(provider);
+  if (process.env.PULT_AI_BASE_URL?.trim()) {
+    return process.env.PULT_AI_BASE_URL.trim().replace(/\/+$/, "");
+  }
+  if (provider === "ollama" && process.env.OLLAMA_HOST?.trim()) {
+    return process.env.OLLAMA_HOST.trim().replace(/\/+$/, "");
+  }
+  return meta.defaultBaseUrl;
+}
+
+export async function getAiConfig(userId: string): Promise<StoredAiConfig> {
+  const rows = await sql<AiConfigRow>(
+    `select user_id, provider, base_url, model, api_key from ai_configs where user_id = $1`,
+    [userId],
+  );
+  const row = rows[0];
+  if (row) {
+    const provider: AiProviderId = isAiProviderId(row.provider)
+      ? row.provider
+      : "builtin";
+    const meta = getProviderMeta(provider);
+    return {
+      provider,
+      baseUrl: row.base_url?.trim() || envBaseUrlFor(provider),
+      model: row.model?.trim() || meta.defaultModel,
+      apiKey: row.api_key?.trim() || envApiKeyFor(provider),
+    };
+  }
+  const envProvider = process.env.PULT_AI_PROVIDER?.trim().toLowerCase();
+  const provider: AiProviderId = isAiProviderId(envProvider)
+    ? envProvider
+    : "builtin";
+  const meta = getProviderMeta(provider);
+  return {
+    provider,
+    baseUrl: envBaseUrlFor(provider),
+    model: process.env.PULT_AI_MODEL?.trim() || meta.defaultModel,
+    apiKey: envApiKeyFor(provider),
+  };
+}
+
+export async function saveAiConfig(
+  userId: string,
+  patch: {
+    provider?: unknown;
+    baseUrl?: unknown;
+    model?: unknown;
+    apiKey?: unknown;
+    clearApiKey?: unknown;
+  },
+): Promise<StoredAiConfig> {
+  const existing = await sql<AiConfigRow>(
+    `select user_id, provider, base_url, model, api_key from ai_configs where user_id = $1`,
+    [userId],
+  );
+  const prev = existing[0];
+  const prevProvider: AiProviderId =
+    prev && isAiProviderId(prev.provider) ? prev.provider : "builtin";
+  const nextProvider: AiProviderId =
+    patch.provider !== undefined
+      ? isAiProviderId(patch.provider)
+        ? patch.provider
+        : (() => {
+            throw new Error("Неизвестный провайдер ИИ");
+          })()
+      : prevProvider;
+  const meta = getProviderMeta(nextProvider);
+
+  const rawBaseUrl =
+    typeof patch.baseUrl === "string"
+      ? patch.baseUrl
+      : prev && nextProvider === prevProvider
+        ? prev.base_url
+        : meta.defaultBaseUrl;
+  const baseUrl =
+    nextProvider === "builtin"
+      ? ""
+      : validateAiBaseUrl(rawBaseUrl || meta.defaultBaseUrl);
+
+  const rawModel =
+    typeof patch.model === "string"
+      ? patch.model.trim()
+      : prev && nextProvider === prevProvider
+        ? prev.model
+        : meta.defaultModel;
+  const model = clip(rawModel || meta.defaultModel, 120);
+
+  let apiKey = prev?.api_key ?? "";
+  if (patch.clearApiKey === true) {
+    apiKey = "";
+  } else if (typeof patch.apiKey === "string" && patch.apiKey.trim() !== "") {
+    apiKey = clip(patch.apiKey.trim(), 512);
+  }
+
+  await sql(
+    `insert into ai_configs (user_id, provider, base_url, model, api_key, updated_at)
+     values ($1, $2, $3, $4, $5, now())
+     on conflict (user_id) do update set
+       provider = excluded.provider,
+       base_url = excluded.base_url,
+       model = excluded.model,
+       api_key = excluded.api_key,
+       updated_at = now()`,
+    [userId, nextProvider, baseUrl, model, apiKey],
+  );
+
+  return getAiConfig(userId);
+}
+
+export function toPublicAiConfig(cfg: StoredAiConfig): PublicAiConfig {
+  return {
+    provider: cfg.provider,
+    baseUrl: cfg.baseUrl,
+    model: cfg.model,
+    hasApiKey: cfg.apiKey.trim().length > 0,
+    apiKeyHint: maskApiKey(cfg.apiKey),
+    providers: AI_PROVIDERS,
+  };
+}
+
+function normalizeOpenAiBase(baseUrl: string): string {
+  const clean = baseUrl.replace(/\/+$/, "");
+  if (!clean) return "https://api.openai.com/v1";
+  if (/\/v\d+(?:beta)?$/i.test(clean)) return clean;
+  return `${clean}/v1`;
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<{ status: number; data: unknown; text: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    const text = await res.text();
+    let data: unknown = null;
+    try {
+      data = text ? (JSON.parse(text) as unknown) : null;
+    } catch {
+      data = null;
+    }
+    return { status: res.status, data, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function discoverAiModels(params: {
+  provider: AiProviderId;
+  baseUrl?: string;
+  apiKey?: string;
+}): Promise<{ ok: boolean; models: string[]; error?: string }> {
+  const meta = getProviderMeta(params.provider);
+  if (params.provider === "builtin") {
+    return { ok: true, models: [...meta.presetModels] };
+  }
+  if (params.provider === "anthropic") {
+    return { ok: true, models: [...meta.presetModels] };
+  }
+  const baseUrl = validateAiBaseUrl(params.baseUrl || meta.defaultBaseUrl);
+  const apiKey = (params.apiKey ?? "").trim();
+
+  try {
+    if (params.provider === "ollama") {
+      const res = await fetchJsonWithTimeout(
+        `${baseUrl}/api/tags`,
+        { method: "GET" },
+        5_000,
+      );
+      if (res.status < 200 || res.status >= 300) {
+        return {
+          ok: false,
+          models: [...meta.presetModels],
+          error: `Ollama вернул HTTP ${res.status}`,
+        };
+      }
+      const obj = asObj(res.data);
+      const list = Array.isArray(obj.models) ? obj.models : [];
+      const names = list
+        .map((item) => {
+          const rec = asObj(item);
+          return typeof rec.name === "string"
+            ? rec.name
+            : typeof rec.model === "string"
+              ? rec.model
+              : "";
+        })
+        .filter(Boolean);
+      return {
+        ok: true,
+        models: names.length ? names : [...meta.presetModels],
+      };
+    }
+
+    if (params.provider === "openai_compat" || params.provider === "openai") {
+      if (params.provider === "openai" && !apiKey) {
+        return { ok: true, models: [...meta.presetModels] };
+      }
+      const headers: Record<string, string> = {};
+      if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+      const res = await fetchJsonWithTimeout(
+        `${normalizeOpenAiBase(baseUrl)}/models`,
+        { method: "GET", headers },
+        5_000,
+      );
+      if (res.status < 200 || res.status >= 300) {
+        return {
+          ok: false,
+          models: [...meta.presetModels],
+          error: `Сервер моделей вернул HTTP ${res.status}`,
+        };
+      }
+      const obj = asObj(res.data);
+      const list = Array.isArray(obj.data) ? obj.data : [];
+      let names = list
+        .map((item) => {
+          const rec = asObj(item);
+          return typeof rec.id === "string" ? rec.id : "";
+        })
+        .filter(Boolean);
+      if (params.provider === "openai") {
+        const filtered = names.filter((n) => /^(?:gpt-|o[1-9])/.test(n));
+        if (filtered.length) names = filtered;
+      }
+      return {
+        ok: true,
+        models: names.length ? names.slice(0, 40) : [...meta.presetModels],
+      };
+    }
+
+    if (params.provider === "gemini") {
+      if (!apiKey) {
+        return { ok: true, models: [...meta.presetModels] };
+      }
+      const res = await fetchJsonWithTimeout(
+        `${baseUrl}/v1beta/models`,
+        { method: "GET", headers: { "x-goog-api-key": apiKey } },
+        5_000,
+      );
+      if (res.status < 200 || res.status >= 300) {
+        return {
+          ok: false,
+          models: [...meta.presetModels],
+          error: `Gemini вернул HTTP ${res.status}`,
+        };
+      }
+      const obj = asObj(res.data);
+      const list = Array.isArray(obj.models) ? obj.models : [];
+      const names = list
+        .filter((item) => {
+          const rec = asObj(item);
+          const methods = Array.isArray(rec.supportedGenerationMethods)
+            ? rec.supportedGenerationMethods
+            : [];
+          return (
+            methods.includes("generateContent") &&
+            typeof rec.name === "string" &&
+            rec.name.includes("gemini-")
+          );
+        })
+        .map((item) => String(asObj(item).name).replace(/^models\//, ""))
+        .filter(Boolean);
+      return {
+        ok: true,
+        models: names.length ? names.slice(0, 30) : [...meta.presetModels],
+      };
+    }
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : "Не удалось подключиться к серверу";
+    return {
+      ok: false,
+      models: [...meta.presetModels],
+      error: `Ошибка поиска моделей: ${clip(msg, 180)}`,
+    };
+  }
+
+  return { ok: true, models: [...meta.presetModels] };
+}
+
+function asObj(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {};
+  }
+  return value as Record<string, unknown>;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function executeDeviceCommand(
+  userId: string,
+  device: DeviceRow,
+  type: CommandType,
+  payload: Record<string, unknown>,
+  waitMs = 12_000,
+): Promise<{
+  commandId: string;
+  status: "completed" | "failed";
+  exitCode: number | null;
+  output: string;
+}> {
+  const validated = validateCommandPayload(type, payload);
+  const queued = await enqueueCommand(userId, device.id, type, validated);
+  if (device.kind === "simulator") {
+    await tickSimulator(userId);
+  } else if (device.kind === "target") {
+    await drainLocalCommands(device);
+  }
+  const deadline = Date.now() + waitMs;
+  let current = await getOwnedCommand(userId, queued.id);
+  while (
+    current &&
+    current.status !== "completed" &&
+    current.status !== "failed" &&
+    Date.now() < deadline
+  ) {
+    await delay(250);
+    current = await getOwnedCommand(userId, queued.id);
+  }
+  if (!current) {
+    return {
+      commandId: queued.id,
+      status: "failed",
+      exitCode: 1,
+      output: "Команда не найдена после отправки",
+    };
+  }
+  if (current.status !== "completed" && current.status !== "failed") {
+    return {
+      commandId: current.id,
+      status: "failed",
+      exitCode: 124,
+      output: "Устройство не успело ответить за отведённое время",
+    };
+  }
+  const textParts = [current.stdout, current.stderr]
+    .map((x) => (x ?? "").trim())
+    .filter(Boolean);
+  return {
+    commandId: current.id,
+    status: current.status,
+    exitCode: current.exit_code,
+    output: clip(textParts.join("\n") || "Готово", 1600),
+  };
+}
+
+/* ---------- Built-in Zero-Config Local Intent Planner ---------- */
+
+type PlannedAction = {
+  index: number;
+  thought: string;
+  type: CommandType;
+  payload: Record<string, unknown>;
+};
+
+const APP_ALIAS_TABLE: Array<{
+  keys: string[];
+  sim: string;
+  android: string;
+  ios: string;
+}> = [
+  {
+    keys: ["telegram", "телеграм", "телега", "тг"],
+    sim: "Telegram",
+    android: "org.telegram.messenger",
+    ios: "ph.telegra.Telegraph",
+  },
+  {
+    keys: ["chrome", "хром", "браузер", "browser"],
+    sim: "Chrome",
+    android: "com.android.chrome",
+    ios: "com.apple.mobilesafari",
+  },
+  {
+    keys: ["safari", "сафари"],
+    sim: "Chrome",
+    android: "com.android.chrome",
+    ios: "com.apple.mobilesafari",
+  },
+  {
+    keys: ["настройки", "настроек", "settings"],
+    sim: "Настройки",
+    android: "com.android.settings",
+    ios: "com.apple.Preferences",
+  },
+  {
+    keys: ["камера", "камеру", "camera"],
+    sim: "Камера",
+    android: "com.android.camera2",
+    ios: "com.apple.camera",
+  },
+  {
+    keys: ["карты", "maps"],
+    sim: "Карты",
+    android: "com.google.android.apps.maps",
+    ios: "com.apple.Maps",
+  },
+  {
+    keys: ["почта", "почту", "mail", "gmail"],
+    sim: "Почта",
+    android: "com.google.android.gm",
+    ios: "com.apple.mobilemail",
+  },
+  {
+    keys: ["termux", "термукс"],
+    sim: "Termux",
+    android: "com.termux",
+    ios: "com.termux",
+  },
+  {
+    keys: ["галерея", "галерею", "фото", "gallery", "photos"],
+    sim: "Галерея",
+    android: "com.google.android.apps.photos",
+    ios: "com.apple.mobileslideshow",
+  },
+  {
+    keys: ["youtube", "ютуб"],
+    sim: "Chrome",
+    android: "com.google.android.youtube",
+    ios: "com.google.ios.youtube",
+  },
+];
+
+function resolveAppTarget(raw: string, device: DeviceRow): string {
+  const token = raw
+    .trim()
+    .replace(/^[«"'`]+|[»"'`,.;:!?]+$/g, "")
+    .trim();
+  const lower = token.toLowerCase();
+  if (/^[a-zA-Z0-9][a-zA-Z0-9._]{2,}$/.test(token) && token.includes(".")) {
+    return token;
+  }
+  for (const item of APP_ALIAS_TABLE) {
+    if (item.keys.some((k) => lower === k || lower.includes(k))) {
+      if (device.kind === "simulator") return item.sim;
+      if (device.platform === "ios") return item.ios;
+      return item.android;
+    }
+  }
+  return token;
+}
+
+function resolvePackageForDanger(raw: string, device: DeviceRow): string {
+  const resolved = resolveAppTarget(raw, device);
+  if (/^[a-zA-Z0-9][a-zA-Z0-9._]{1,179}$/.test(resolved)) {
+    return resolved;
+  }
+  const lower = raw.toLowerCase();
+  for (const item of APP_ALIAS_TABLE) {
+    if (item.keys.some((k) => lower.includes(k))) {
+      return device.platform === "ios" ? item.ios : item.android;
+    }
+  }
+  return "com.android.chrome";
+}
+
+function resolveDirectory(goalLower: string): string {
+  const explicitPath = goalLower.match(/\/(?:sdcard|storage|documents|tmp|data)[a-z0-9_./-]*/i);
+  if (explicitPath) return explicitPath[0];
+  if (goalLower.includes("download") || goalLower.includes("загрузк")) {
+    return "/sdcard/Download";
+  }
+  if (goalLower.includes("dcim") || goalLower.includes("фото")) {
+    return "/sdcard/DCIM";
+  }
+  if (goalLower.includes("documents") || goalLower.includes("документ")) {
+    return "/sdcard/Documents";
+  }
+  if (goalLower.includes("sdcard")) return "/sdcard";
+  return "/sdcard";
+}
+
+function planBuiltinSteps(goal: string, device: DeviceRow): PlannedAction[] {
+  const actions: PlannedAction[] = [];
+  const lower = goal.toLowerCase();
+  const seenKey = new Set<string>();
+
+  const push = (
+    index: number,
+    thought: string,
+    type: CommandType,
+    payload: Record<string, unknown>,
+  ) => {
+    const key = `${type}:${JSON.stringify(payload)}`;
+    if (seenKey.has(key)) return;
+    seenKey.add(key);
+    actions.push({ index, thought, type, payload });
+  };
+
+  // Explicit dangerous intents (enforced by safety gate downstream)
+  const uninstallRe = /(?:удали(?:ть)?\s+(?:приложени[ея]|программ[уы])?|uninstall)\s+([a-zа-яё0-9._-]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = uninstallRe.exec(goal)) !== null) {
+    const pkg = resolvePackageForDanger(m[1], device);
+    push(
+      m.index,
+      `Запланировано удаление приложения «${pkg}»`,
+      "uninstall_app",
+      { app: pkg },
+    );
+  }
+
+  const clearDataRe = /(?:очисти(?:ть)?\s+данны[ея]|clear\s+data)\s+(?:приложени[ея]\s+)?([a-zа-яё0-9._-]+)/gi;
+  while ((m = clearDataRe.exec(goal)) !== null) {
+    const pkg = resolvePackageForDanger(m[1], device);
+    push(
+      m.index,
+      `Запланирована очистка данных «${pkg}»`,
+      "clear_app_data",
+      { app: pkg },
+    );
+  }
+
+  const shellMatch = /(?:shell\s*:|выполни\s+команду)\s*([^\n;]+)/i.exec(goal);
+  if (shellMatch && shellMatch[1].trim()) {
+    push(
+      shellMatch.index,
+      `Выполнение команды оболочки`,
+      "shell",
+      { command: shellMatch[1].trim(), adb: device.platform === "adb" },
+    );
+  }
+
+  // Launch app
+  const launchRe = /(?:открой|открыть|запусти|запустить|open|launch)\s+(?:приложени[ея]\s+)?([a-zа-яё0-9._-]+)/gi;
+  while ((m = launchRe.exec(goal)) !== null) {
+    const rawTarget = m[1];
+    const tLow = rawTarget.toLowerCase();
+    if (
+      tLow === "файл" ||
+      tLow === "файлы" ||
+      tLow === "папку" ||
+      tLow === "ссылку" ||
+      tLow === "url" ||
+      tLow === "сайт"
+    ) {
+      continue;
+    }
+    const app = resolveAppTarget(rawTarget, device);
+    if (app) {
+      push(m.index, `Открываю приложение «${app}»`, "launch_app", { app });
+    }
+  }
+
+  // Terminate app
+  const stopRe = /(?:закрой|закрыть|останови|остановить|stop|close|kill)\s+(?:приложени[ея]\s+)?([a-zа-яё0-9._-]+)/gi;
+  while ((m = stopRe.exec(goal)) !== null) {
+    const app = resolveAppTarget(m[1], device);
+    if (app) {
+      push(m.index, `Останавливаю приложение «${app}»`, "terminate_app", {
+        app,
+      });
+    }
+  }
+
+  // Open URL
+  const urlMatch = /https?:\/\/[^\s"'<>)]+/i.exec(goal);
+  if (urlMatch) {
+    push(urlMatch.index, `Открываю ссылку ${urlMatch[0]}`, "open_url", {
+      url: urlMatch[0],
+    });
+  }
+
+  // Screenshot
+  const shotMatch = /(скрин|снимок|экран|screenshot)/i.exec(lower);
+  if (shotMatch) {
+    push(shotMatch.index, "Делаю снимок экрана устройства", "screenshot", {
+      format: "jpeg",
+      quality: 65,
+      maxWidth: 720,
+    });
+  }
+
+  // File download
+  const fdlMatch = /(?:скачай|скачать|download)\s+(?:файл\s+)?(\/[^\s,;]+)/i.exec(
+    goal,
+  );
+  if (fdlMatch) {
+    push(fdlMatch.index, `Скачиваю файл ${fdlMatch[1]}`, "file_download", {
+      path: fdlMatch[1],
+    });
+  }
+
+  // File list
+  const fileMatch = /(файл|папк|каталог|загрузк|download|sdcard|dcim|documents)/i.exec(
+    lower,
+  );
+  if (fileMatch && !fdlMatch) {
+    const dir = resolveDirectory(lower);
+    push(fileMatch.index, `Проверяю файлы в ${dir}`, "file_list", {
+      path: dir,
+    });
+  }
+
+  // List apps
+  const listAppsMatch = /(список\s+прилож|какие\s+прилож|установлен|list\s+apps)/i.exec(
+    lower,
+  );
+  if (listAppsMatch) {
+    push(listAppsMatch.index, "Получаю список приложений", "list_apps", {});
+  }
+
+  // Ring / find phone
+  const ringMatch = /(найди\s+телефон|сигнал|позвони|\bring\b|\bbeep\b)/i.exec(
+    lower,
+  );
+  if (ringMatch) {
+    push(ringMatch.index, "Включаю звуковой сигнал поиска телефона", "ring", {
+      durationMs: 4000,
+    });
+  }
+
+  // Vibrate
+  const vibMatch = /(вибрац|вибрир|vibrate)/i.exec(lower);
+  if (vibMatch) {
+    push(vibMatch.index, "Включаю вибрацию", "vibrate", { durationMs: 500 });
+  }
+
+  // Notifications (send vs list)
+  const notifySendMatch = /(?:отправь|пошли|напиши)\s+уведомл\S*(?:\s+(?:с\s+текстом|текст))?\s*[:«"']?\s*([^»"'\n]+)/i.exec(
+    goal,
+  );
+  const notifyListMatch = /(уведомл|notifications)/i.exec(lower);
+  if (notifySendMatch && notifySendMatch[1].trim().length > 0 && !/(покажи|проверь|список|получи)/i.test(lower)) {
+    push(notifySendMatch.index, "Отправляю уведомление на телефон", "notify", {
+      title: "Пульт ИИ",
+      body: clip(notifySendMatch[1].trim(), 240),
+    });
+  } else if (notifyListMatch) {
+    push(
+      notifyListMatch.index,
+      "Читаю активные уведомления на телефоне",
+      "notifications_list",
+      {},
+    );
+  }
+
+  // SMS
+  const smsMatch = /(смс|\bsms\b)/i.exec(lower);
+  if (smsMatch) {
+    push(smsMatch.index, "Загружаю последние SMS", "sms_list", { limit: 10 });
+  }
+
+  // Clipboard
+  const clipSetMatch = /(?:запиши|скопируй|положи)\s+в\s+буфер\s*[:«"']?\s*([^»"'\n]+)/i.exec(
+    goal,
+  );
+  if (clipSetMatch && clipSetMatch[1].trim()) {
+    push(
+      clipSetMatch.index,
+      "Записываю текст в буфер обмена",
+      "clipboard_set",
+      { text: clipSetMatch[1].trim() },
+    );
+  } else {
+    const clipGetMatch = /(буфер|clipboard)/i.exec(lower);
+    if (clipGetMatch) {
+      push(clipGetMatch.index, "Читаю буфер обмена", "clipboard_get", {});
+    }
+  }
+
+  // Nav keys
+  const keyRules: Array<[RegExp, string, string]> = [
+    [/(назад|\bback\b)/i, "BACK", "Нажимаю «Назад»"],
+    [/(домой|\bhome\b)/i, "HOME", "Перехожу на главный экран"],
+    [/(недавн|recents)/i, "RECENTS", "Открываю недавние приложения"],
+    [/(громче|volume\s*up)/i, "VOLUME_UP", "Увеличиваю громкость"],
+    [/(тише|volume\s*down)/i, "VOLUME_DOWN", "Уменьшаю громкость"],
+  ];
+  for (const [re, key, thought] of keyRules) {
+    const km = re.exec(lower);
+    if (km) {
+      push(km.index, thought, "input", { mode: "keyevent", key });
+    }
+  }
+
+  // Tap coordinates
+  const tapMatch = /(?:тап|нажми|tap)\s*(?:по\s*)?(\d{1,4})\s*[,xXхХ\s]\s*(\d{1,4})/i.exec(
+    goal,
+  );
+  if (tapMatch) {
+    const x = Number(tapMatch[1]);
+    const y = Number(tapMatch[2]);
+    push(tapMatch.index, `Нажимаю на экран (${x}, ${y})`, "input", {
+      mode: "tap",
+      x,
+      y,
+    });
+  }
+
+  // Diagnostics / status / ping
+  const diagMatch = /(заряд|батар|памят|озу|статус|связ|пинг|диагностик|состоян|battery|status|\bping\b)/i.exec(
+    lower,
+  );
+  if (diagMatch) {
+    push(diagMatch.index, "Проверяю связь и телеметрию устройства", "ping", {});
+  }
+
+  if (actions.length === 0) {
+    push(
+      0,
+      "Не нашёл прямую команду, сначала проверю связь и состояние устройства",
+      "ping",
+      {},
+    );
+  }
+
+  actions.sort((a, b) => a.index - b.index);
+  return actions;
+}
+
+function summarizeDevice(d: PublicDevice): string {
+  const parts: string[] = [];
+  parts.push(d.online ? "онлайн" : "офлайн");
+  if (d.batteryPercent != null) {
+    parts.push(`заряд ${d.batteryPercent}%${d.charging ? " (заряжается)" : ""}`);
+  }
+  if (d.storageFreeMb != null && d.storageTotalMb != null) {
+    parts.push(
+      `память свободно ${Math.round(d.storageFreeMb / 1024)}/${Math.round(d.storageTotalMb / 1024)} ГБ`,
+    );
+  }
+  if (d.ramFreeMb != null && d.ramTotalMb != null) {
+    parts.push(`ОЗУ ${Math.round(d.ramFreeMb / 1024)}/${Math.round(d.ramTotalMb / 1024)} ГБ`);
+  }
+  if (d.activeApp) parts.push(`активно: ${d.activeApp}`);
+  return parts.join(", ");
+}
+
+/* ---------- LLM Prompting & Provider Transports ---------- */
+
+function buildSystemPrompt(
+  device: PublicDevice,
+  allowDangerous: boolean,
+  dryRun: boolean,
+): string {
+  const allowedTools = [
+    ...SAFE_AI_COMMANDS,
+    ...(allowDangerous ? [...DANGEROUS_AI_COMMANDS] : []),
+  ];
+  return [
+    "Ты — автономный ИИ-агент управления мобильным устройством в панели «Пульт».",
+    "Твоя задача: пошагово выполнить просьбу пользователя, выбирая команды устройства и анализируя их реальный вывод.",
+    "Отвечай СТРОГО одним JSON-объектом без markdown-разметки:",
+    'Если нужно выполнить следующий шаг: {"thought":"краткая мысль на русском","done":false,"action":{"type":"<команда>","payload":{...}}}',
+    'Если задача завершена: {"thought":"итог","done":true,"answer":"краткий и понятный ответ пользователю на русском"}',
+    "",
+    "Текущее устройство:",
+    JSON.stringify({
+      name: device.name,
+      kind: device.kind,
+      platform: device.platform,
+      model: device.model,
+      os: [device.osName, device.osVersion].filter(Boolean).join(" "),
+      online: device.online,
+      batteryPercent: device.batteryPercent,
+      charging: device.charging,
+      storageFreeMb: device.storageFreeMb,
+      storageTotalMb: device.storageTotalMb,
+      ramFreeMb: device.ramFreeMb,
+      ramTotalMb: device.ramTotalMb,
+      screen:
+        device.screenWidth && device.screenHeight
+          ? `${device.screenWidth}x${device.screenHeight}`
+          : null,
+      activeApp: device.activeApp,
+      capabilities: device.capabilities,
+    }),
+    "",
+    `Режим dryRun (только план): ${dryRun ? "ДА — не считай команды выполненными, просто спланируй их по шагам" : "НЕТ"}.`,
+    `Опасные команды (shell, uninstall_app, clear_app_data, install_app): ${allowDangerous ? "РАЗРЕШЕНЫ" : "ЗАПРЕЩЕНЫ"}.`,
+    `Доступные команды: ${allowedTools.join(", ")}.`,
+    "Схемы payload:",
+    '- ping: {}',
+    '- screenshot: {"format":"jpeg","quality":65,"maxWidth":720}',
+    '- list_apps: {}',
+    '- launch_app: {"app":"<имя или package id>"}',
+    '- terminate_app: {"app":"<имя или package id>"}',
+    '- open_url: {"url":"https://..."}',
+    '- clipboard_get: {} | clipboard_set: {"text":"..."}',
+    '- notify: {"title":"Пульт","body":"текст"}',
+    '- vibrate: {"durationMs":500} | ring: {"durationMs":4000}',
+    '- sms_list: {"limit":10} | notifications_list: {}',
+    '- file_list: {"path":"/sdcard/Download"} | file_download: {"path":"/sdcard/..."}',
+    '- input: {"mode":"tap","x":540,"y":1200} | {"mode":"keyevent","key":"BACK|HOME|RECENTS|POWER|VOLUME_UP|VOLUME_DOWN"} | {"mode":"text","text":"ascii"}',
+    '- shizuku_status: {}',
+    ...(allowDangerous
+      ? [
+          '- shell: {"command":"...","adb":false}',
+          '- clear_app_data: {"app":"com.example"} | uninstall_app: {"app":"com.example"}',
+        ]
+      : []),
+    "Не повторяй уже выполненные команды без необходимости. Начинай с первого полезного шага.",
+  ].join("\n");
+}
+
+function parseAgentDecision(rawText: string): AgentDecision {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  let jsonText = cleaned;
+  if (!jsonText.startsWith("{")) {
+    const start = jsonText.indexOf("{");
+    const end = jsonText.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      jsonText = jsonText.slice(start, end + 1);
+    }
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText) as unknown;
+  } catch {
+    return {
+      thought: "Модель вернула текстовый ответ",
+      done: true,
+      answer: clip(rawText.trim(), 1200),
+    };
+  }
+  const obj = asObj(parsed);
+  const thought =
+    typeof obj.thought === "string" ? clip(obj.thought.trim(), 400) : "";
+  const done = obj.done === true;
+  const answer =
+    typeof obj.answer === "string" ? clip(obj.answer.trim(), 1600) : undefined;
+  const rawAction = asObj(obj.action);
+  const actionType =
+    typeof rawAction.type === "string" ? rawAction.type.trim() : "";
+  const actionPayload = asObj(rawAction.payload);
+
+  if (done || !actionType) {
+    return { thought, done: true, answer: answer || thought || "Готово" };
+  }
+  return {
+    thought,
+    done: false,
+    action: { type: actionType, payload: actionPayload },
+  };
+}
+
+async function callLlmProvider(params: {
+  provider: AiProviderId;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  systemPrompt: string;
+  turns: ChatTurn[];
+}): Promise<string> {
+  const meta = getProviderMeta(params.provider);
+  const baseUrl = validateAiBaseUrl(params.baseUrl || meta.defaultBaseUrl);
+  if (meta.requiresApiKey && !params.apiKey.trim()) {
+    throw new Error(
+      `Для «${meta.label}» укажите API-ключ в настройках ИИ-агента`,
+    );
+  }
+
+  if (params.provider === "ollama") {
+    const messages = [
+      { role: "system", content: params.systemPrompt },
+      ...params.turns,
+    ];
+    const res = await fetchJsonWithTimeout(
+      `${baseUrl}/api/chat`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: params.model,
+          messages,
+          stream: false,
+          format: "json",
+          options: { temperature: 0.2 },
+        }),
+      },
+      30_000,
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(
+        `Ollama вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+      );
+    }
+    const content = asObj(asObj(res.data).message).content;
+    if (typeof content !== "string" || !content.trim()) {
+      throw new Error("Ollama вернул пустой ответ");
+    }
+    return content;
+  }
+
+  if (params.provider === "openai" || params.provider === "openai_compat") {
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+    };
+    if (params.apiKey.trim()) {
+      headers.authorization = `Bearer ${params.apiKey.trim()}`;
+    }
+    const body: Record<string, unknown> = {
+      model: params.model,
+      messages: [
+        { role: "system", content: params.systemPrompt },
+        ...params.turns,
+      ],
+      temperature: 0.2,
+    };
+    if (params.provider === "openai") {
+      body.response_format = { type: "json_object" };
+    }
+    const res = await fetchJsonWithTimeout(
+      `${normalizeOpenAiBase(baseUrl)}/chat/completions`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      },
+      30_000,
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(
+        `${meta.label} вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+      );
+    }
+    const choices = asObj(res.data).choices;
+    const first = Array.isArray(choices) ? asObj(choices[0]) : {};
+    const content = asObj(first.message).content;
+    if (typeof content !== "string" || !content.trim()) {
+      throw new Error(`${meta.label} вернул пустой ответ`);
+    }
+    return content;
+  }
+
+  if (params.provider === "gemini") {
+    const contents = params.turns.map((turn) => ({
+      role: turn.role === "assistant" ? "model" : "user",
+      parts: [{ text: turn.content }],
+    }));
+    const res = await fetchJsonWithTimeout(
+      `${baseUrl}/v1beta/models/${encodeURIComponent(params.model)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": params.apiKey.trim(),
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: params.systemPrompt }] },
+          contents,
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: "application/json",
+          },
+        }),
+      },
+      30_000,
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(
+        `Gemini вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+      );
+    }
+    const candidates = asObj(res.data).candidates;
+    const first = Array.isArray(candidates) ? asObj(candidates[0]) : {};
+    const parts = asObj(first.content).parts;
+    const text = Array.isArray(parts) ? asObj(parts[0]).text : "";
+    if (typeof text !== "string" || !text.trim()) {
+      throw new Error("Gemini вернул пустой ответ");
+    }
+    return text;
+  }
+
+  if (params.provider === "anthropic") {
+    const res = await fetchJsonWithTimeout(
+      `${baseUrl}/v1/messages`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": params.apiKey.trim(),
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+          model: params.model,
+          max_tokens: 1024,
+          system: params.systemPrompt,
+          messages: params.turns.map((t) => ({
+            role: t.role,
+            content: t.content,
+          })),
+        }),
+      },
+      30_000,
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(
+        `Anthropic вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+      );
+    }
+    const contentBlocks = asObj(res.data).content;
+    const textBlock = Array.isArray(contentBlocks)
+      ? contentBlocks.find((b) => asObj(b).type === "text")
+      : undefined;
+    const text = asObj(textBlock).text;
+    if (typeof text !== "string" || !text.trim()) {
+      throw new Error("Anthropic вернул пустой ответ");
+    }
+    return text;
+  }
+
+  throw new Error("Неподдерживаемый провайдер ИИ");
+}
+
+/* ---------- Main Autonomous Agent Runner ---------- */
+
+export async function runAiAgent(params: {
+  userId: string;
+  device: DeviceRow;
+  goal: string;
+  dryRun?: boolean;
+  allowDangerous?: boolean;
+  maxSteps?: number;
+  providerOverride?: unknown;
+  baseUrlOverride?: unknown;
+  modelOverride?: unknown;
+}): Promise<AiAgentRunResult> {
+  const goal = clip(params.goal.trim(), 1200);
+  if (!goal) throw new Error("Опишите задачу для ИИ-агента");
+
+  const dryRun = params.dryRun === true;
+  const allowDangerous = params.allowDangerous === true;
+  const maxSteps = Math.max(
+    1,
+    Math.min(8, Math.round(Number(params.maxSteps) || 5)),
+  );
+
+  const saved = await getAiConfig(params.userId);
+  const provider: AiProviderId =
+    params.providerOverride !== undefined
+      ? isAiProviderId(params.providerOverride)
+        ? params.providerOverride
+        : (() => {
+            throw new Error("Неизвестный провайдер ИИ");
+          })()
+      : saved.provider;
+  const meta = getProviderMeta(provider);
+  const baseUrl =
+    provider === "builtin"
+      ? ""
+      : validateAiBaseUrl(
+          typeof params.baseUrlOverride === "string" &&
+            params.baseUrlOverride.trim() !== ""
+            ? params.baseUrlOverride
+            : saved.provider === provider && saved.baseUrl
+              ? saved.baseUrl
+              : meta.defaultBaseUrl,
+        );
+  const model = clip(
+    typeof params.modelOverride === "string" &&
+      params.modelOverride.trim() !== ""
+      ? params.modelOverride.trim()
+      : saved.provider === provider && saved.model
+        ? saved.model
+        : meta.defaultModel,
+    120,
+  );
+  const apiKey =
+    saved.provider === provider && saved.apiKey
+      ? saved.apiKey
+      : envApiKeyFor(provider);
+
+  const steps: AiAgentStep[] = [];
+  let answer = "";
+
+  if (provider === "builtin") {
+    const planned = planBuiltinSteps(goal, params.device).slice(0, maxSteps);
+    for (let i = 0; i < planned.length; i += 1) {
+      const item = planned[i];
+      const stepNum = i + 1;
+      if (DANGEROUS_AI_COMMANDS.has(item.type) && !allowDangerous) {
+        steps.push({
+          step: stepNum,
+          thought: item.thought,
+          actionType: item.type,
+          payload: item.payload,
+          status: "blocked",
+          output:
+            "Заблокировано: включите «Разрешить опасные команды» в настройках ИИ.",
+        });
+        continue;
+      }
+      if (dryRun) {
+        steps.push({
+          step: stepNum,
+          thought: item.thought,
+          actionType: item.type,
+          payload: item.payload,
+          status: "planned",
+          output: "План (команда не отправлялась на устройство)",
+        });
+        continue;
+      }
+      try {
+        const res = await executeDeviceCommand(
+          params.userId,
+          params.device,
+          item.type,
+          item.payload,
+        );
+        steps.push({
+          step: stepNum,
+          thought: item.thought,
+          actionType: item.type,
+          payload: item.payload,
+          status: res.status,
+          commandId: res.commandId,
+          exitCode: res.exitCode,
+          output: res.output,
+        });
+      } catch (err) {
+        steps.push({
+          step: stepNum,
+          thought: item.thought,
+          actionType: item.type,
+          payload: item.payload,
+          status: "error",
+          output: err instanceof Error ? err.message : "Ошибка выполнения",
+        });
+      }
+    }
+
+    const freshDevice =
+      (await getOwnedDevice(params.userId, params.device.id)) ?? params.device;
+    const pub = toPublicDevice(freshDevice);
+    const doneCount = steps.filter((s) => s.status === "completed").length;
+    const blockedCount = steps.filter((s) => s.status === "blocked").length;
+    if (dryRun) {
+      answer = `Сформирован план из ${steps.length} шаг(ов). Выполнение пропущено (режим «Только план»).`;
+    } else if (blockedCount > 0 && doneCount === 0) {
+      answer = `Выполнение остановлено политикой безопасности: ${blockedCount} опасн. шаг(ов) заблокировано.`;
+    } else {
+      answer = `Выполнено шагов: ${doneCount} из ${steps.length}. Состояние устройства: ${summarizeDevice(pub)}.`;
+      if (blockedCount > 0) {
+        answer += ` Заблокировано опасных шагов: ${blockedCount}.`;
+      }
+    }
+
+    return {
+      ok: true,
+      provider,
+      model,
+      dryRun,
+      answer,
+      steps,
+      device: pub,
+    };
+  }
+
+  // LLM-backed autonomous multi-step ReAct loop
+  const publicDevice = toPublicDevice(params.device);
+  const systemPrompt = buildSystemPrompt(publicDevice, allowDangerous, dryRun);
+  const turns: ChatTurn[] = [
+    { role: "user", content: `Задача пользователя: ${goal}` },
+  ];
+
+  for (let stepNum = 1; stepNum <= maxSteps; stepNum += 1) {
+    const rawReply = await callLlmProvider({
+      provider,
+      baseUrl,
+      model,
+      apiKey,
+      systemPrompt,
+      turns,
+    });
+    const decision = parseAgentDecision(rawReply);
+    turns.push({ role: "assistant", content: rawReply });
+
+    if (decision.done || !decision.action) {
+      answer = decision.answer || decision.thought || "Задача завершена.";
+      break;
+    }
+
+    const actionType = decision.action.type;
+    const actionPayload = decision.action.payload;
+
+    if (!isCommandType(actionType)) {
+      const errText = `Неизвестная команда «${actionType}». Выбери команду из списка доступных.`;
+      steps.push({
+        step: stepNum,
+        thought: decision.thought || `Попытка вызвать ${actionType}`,
+        actionType,
+        payload: actionPayload,
+        status: "error",
+        output: errText,
+      });
+      turns.push({ role: "user", content: `Результат шага ${stepNum}: ${errText}` });
+      continue;
+    }
+
+    if (
+      DANGEROUS_AI_COMMANDS.has(actionType) &&
+      !allowDangerous
+    ) {
+      const blockText = `Команда «${actionType}» заблокирована: dangerous-режим выключен. Выбери безопасную альтернативу или заверши работу.`;
+      steps.push({
+        step: stepNum,
+        thought: decision.thought || `Запрос опасной команды ${actionType}`,
+        actionType,
+        payload: actionPayload,
+        status: "blocked",
+        output:
+          "Заблокировано: включите «Разрешить опасные команды» в настройках ИИ.",
+      });
+      turns.push({ role: "user", content: `Результат шага ${stepNum}: ${blockText}` });
+      continue;
+    }
+
+    if (!SAFE_AI_COMMANDS.has(actionType) && !DANGEROUS_AI_COMMANDS.has(actionType)) {
+      const disallowText = `Команда «${actionType}» не поддерживается ИИ-агентом.`;
+      steps.push({
+        step: stepNum,
+        thought: decision.thought,
+        actionType,
+        payload: actionPayload,
+        status: "blocked",
+        output: disallowText,
+      });
+      turns.push({ role: "user", content: `Результат шага ${stepNum}: ${disallowText}` });
+      continue;
+    }
+
+    let validatedPayload: Record<string, unknown>;
+    try {
+      validatedPayload = validateCommandPayload(actionType, actionPayload);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Некорректные аргументы";
+      steps.push({
+        step: stepNum,
+        thought: decision.thought,
+        actionType,
+        payload: actionPayload,
+        status: "error",
+        output: msg,
+      });
+      turns.push({
+        role: "user",
+        content: `Результат шага ${stepNum}: ошибка аргументов (${msg}). Исправь payload или заверши задачу.`,
+      });
+      continue;
+    }
+
+    if (dryRun) {
+      steps.push({
+        step: stepNum,
+        thought: decision.thought,
+        actionType,
+        payload: validatedPayload,
+        status: "planned",
+        output: "План (команда не отправлялась на устройство)",
+      });
+      turns.push({
+        role: "user",
+        content: `Результат шага ${stepNum}: (dryRun: команда ${actionType} запланирована, но не выполнялась). Переходи к следующему шагу плана или верни done=true.`,
+      });
+      continue;
+    }
+
+    try {
+      const res = await executeDeviceCommand(
+        params.userId,
+        params.device,
+        actionType,
+        validatedPayload,
+      );
+      steps.push({
+        step: stepNum,
+        thought: decision.thought,
+        actionType,
+        payload: validatedPayload,
+        status: res.status,
+        commandId: res.commandId,
+        exitCode: res.exitCode,
+        output: res.output,
+      });
+      turns.push({
+        role: "user",
+        content: `Результат шага ${stepNum} (${actionType}, status=${res.status}, exitCode=${res.exitCode ?? "null"}):\n${res.output}`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Ошибка отправки команды";
+      steps.push({
+        step: stepNum,
+        thought: decision.thought,
+        actionType,
+        payload: validatedPayload,
+        status: "error",
+        output: msg,
+      });
+      turns.push({
+        role: "user",
+        content: `Результат шага ${stepNum}: ошибка выполнения (${msg}).`,
+      });
+    }
+  }
+
+  if (!answer) {
+    answer = dryRun
+      ? `Сформирован план из ${steps.length} шаг(ов) (лимит шагов достигнут).`
+      : `Достигнут лимит шагов (${maxSteps}). Выполнено: ${steps.filter((s) => s.status === "completed").length}.`;
+  }
+
+  const freshDevice =
+    (await getOwnedDevice(params.userId, params.device.id)) ?? params.device;
+  return {
+    ok: true,
+    provider,
+    model,
+    dryRun,
+    answer,
+    steps,
+    device: toPublicDevice(freshDevice),
+  };
+}

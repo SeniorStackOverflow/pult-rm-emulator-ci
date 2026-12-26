@@ -1852,6 +1852,120 @@
     }
     .toast button:hover { background: var(--bg-soft); color: var(--ink); }
 
+    /* AI Agent (experimental) */
+    .ai-beta {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 5px;
+      margin-left: 4px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1.3;
+      background: var(--accent-soft);
+      color: var(--accent);
+      vertical-align: middle;
+    }
+    .ai-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 9px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--bg);
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+    .ai-run-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .ai-run-form textarea {
+      min-height: 68px;
+      resize: vertical;
+    }
+    .ai-run-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .ai-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .ai-trace {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin: 12px 0;
+    }
+    .ai-answer {
+      border: 1px solid color-mix(in oklab, var(--accent) 42%, var(--line));
+      background: var(--accent-soft);
+      color: var(--ink);
+      border-radius: 12px;
+      padding: 11px 13px;
+      font-size: 13.5px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .ai-answer b {
+      display: block;
+      font-size: 11.5px;
+      color: var(--accent);
+      margin-bottom: 3px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .ai-step {
+      border: 1px solid var(--line);
+      background: var(--bg);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .ai-step-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .ai-step-thought {
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    .ai-step-out {
+      margin: 0;
+      padding: 7px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--bg-elev);
+      color: var(--ink);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      max-height: 140px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
     /* Responsive */
     @media (max-width: 1420px) {
       .control-workspace { grid-template-columns: 1fr; }
@@ -1927,18 +2041,20 @@
       .action-btn-top svg { width: 15px; height: 15px; }
       .action-btn-hint { font-size: 11px; }
       .tablist {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        display: flex;
+        flex-wrap: wrap;
         gap: 6px;
         border-bottom: 0;
         overflow-x: visible;
       }
       .tab {
+        flex: 1 1 calc(33.33% - 6px);
+        min-width: 92px;
         border: 1px solid var(--line);
         border-radius: 10px;
         background: var(--bg);
         text-align: center;
-        padding: 8px 10px;
+        padding: 8px 8px;
         font-size: 13px;
       }
       .tab[aria-selected="true"] {
@@ -1958,6 +2074,7 @@
       .phone-bezel { border-radius: 24px; padding: 5px; }
       .phone-screen { border-radius: 19px; }
       .app-row { flex-direction: column; align-items: stretch; }
+      .ai-grid { grid-template-columns: 1fr; }
       .app-row .row { flex-wrap: wrap; }
       .fb-row { flex-wrap: wrap; }
     }
@@ -2304,7 +2421,22 @@
         fpathManualByDevice: {},
         autoFetchedShotByDevice: {},
         autoFetchedAppsByDevice: {},
-        autoFetchedFilesByDevice: {}
+        autoFetchedFilesByDevice: {},
+        aiConfig: null,
+        aiConfigLoaded: false,
+        aiConfigLoading: false,
+        aiRunning: false,
+        aiGoal: "",
+        aiDryRun: false,
+        aiAllowDangerous: false,
+        aiMaxSteps: 5,
+        aiProviderDraft: "builtin",
+        aiBaseUrlDraft: "",
+        aiModelDraft: "pult-local-planner-v1",
+        aiSettingsOpen: false,
+        aiDiscoveredModels: [],
+        aiStatusNote: "",
+        aiResultByDevice: {}
       };
 
       const view = document.getElementById("view");
@@ -4176,6 +4308,211 @@
         }
       }
 
+      const AI_DEFAULT_PROVIDERS = [
+        { id: "builtin", locality: "local", label: "Встроенный (офлайн)", defaultBaseUrl: "", defaultModel: "pult-local-planner-v1", requiresApiKey: false, presetModels: ["pult-local-planner-v1"] },
+        { id: "ollama", locality: "local", label: "Ollama (локальный)", defaultBaseUrl: "http://127.0.0.1:11434", defaultModel: "qwen2.5:7b", requiresApiKey: false, presetModels: ["qwen2.5:7b", "llama3.2:3b", "mistral:7b", "deepseek-r1:8b"] },
+        { id: "openai_compat", locality: "local", label: "LM Studio / OpenAI-совм.", defaultBaseUrl: "http://127.0.0.1:1234/v1", defaultModel: "local-model", requiresApiKey: false, presetModels: ["local-model"] },
+        { id: "gemini", locality: "cloud", label: "Google Gemini (облако)", defaultBaseUrl: "https://generativelanguage.googleapis.com", defaultModel: "gemini-3.8-flash", requiresApiKey: true, presetModels: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"] },
+        { id: "openai", locality: "cloud", label: "OpenAI (облако)", defaultBaseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini", requiresApiKey: true, presetModels: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1"] },
+        { id: "anthropic", locality: "cloud", label: "Anthropic Claude (облако)", defaultBaseUrl: "https://api.anthropic.com", defaultModel: "claude-sonnet-4-5", requiresApiKey: true, presetModels: ["claude-sonnet-4-5", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"] }
+      ];
+
+      function aiProvidersList() {
+        return (state.aiConfig && Array.isArray(state.aiConfig.providers) && state.aiConfig.providers.length)
+          ? state.aiConfig.providers
+          : AI_DEFAULT_PROVIDERS;
+      }
+
+      function aiProviderMeta(id) {
+        return aiProvidersList().find(function (p) { return p.id === id; }) || AI_DEFAULT_PROVIDERS[0];
+      }
+
+      async function loadAiConfig(force) {
+        if (state.aiConfigLoading || (state.aiConfigLoaded && !force)) return;
+        state.aiConfigLoading = true;
+        try {
+          const cfg = await api("/api/panel/ai/config");
+          state.aiConfig = cfg;
+          state.aiConfigLoaded = true;
+          state.aiProviderDraft = cfg.provider || "builtin";
+          state.aiBaseUrlDraft = cfg.baseUrl || "";
+          state.aiModelDraft = cfg.model || aiProviderMeta(state.aiProviderDraft).defaultModel;
+          state.aiDiscoveredModels = [];
+        } catch (err) {
+          state.aiStatusNote = err.message || "Не удалось загрузить настройки ИИ";
+        } finally {
+          state.aiConfigLoading = false;
+          updateAiLive();
+        }
+      }
+
+      function buildAiModeBarHtml() {
+        const activeId = (state.aiConfig && state.aiConfig.provider) || state.aiProviderDraft || "builtin";
+        const meta = aiProviderMeta(activeId);
+        const model = (state.aiConfig && state.aiConfig.model) || meta.defaultModel;
+        const locLabel = meta.locality === "cloud" ? "Облако" : "Локальный";
+        const locCls = meta.locality === "cloud" ? "warn" : "on";
+        return `
+          <div class="row" style="gap:6px">
+            <span class="pill ${locCls}"><span class="dot" aria-hidden="true"></span>${esc(locLabel)}</span>
+            <strong>${esc(meta.label)}</strong>
+            <span class="xs muted mono">${esc(model)}</span>
+          </div>
+          <span class="pill">Экспериментально</span>`;
+      }
+
+      function buildAiTraceHtml() {
+        if (state.aiRunning) {
+          return `<div class="ai-step"><div class="ai-step-head"><span>Агент планирует и выполняет шаги…</span><span class="pill warn">В работе</span></div><div class="ai-step-thought">Подождите, команды отправляются на устройство по очереди.</div></div>`;
+        }
+        const res = state.deviceId ? state.aiResultByDevice[state.deviceId] : null;
+        if (!res) {
+          return state.aiStatusNote ? `<div class="banner err" role="alert" style="margin:8px 0 0">${esc(state.aiStatusNote)}</div>` : "";
+        }
+        if (res.error) {
+          return `<div class="banner err" role="alert" style="margin:8px 0 0">${esc(res.error)}</div>`;
+        }
+        const stepStatusMap = {
+          completed: ["on", "Готово"],
+          failed: ["err", "Ошибка"],
+          planned: ["warn", "План"],
+          blocked: ["err", "Блок"],
+          error: ["err", "Ошибка"]
+        };
+        const stepsHtml = (res.steps || []).map(function (st) {
+          const stPair = stepStatusMap[st.status] || ["", st.status];
+          const cmdTitle = labels[st.actionType] || st.actionType;
+          const payloadStr = st.payload && Object.keys(st.payload).length ? JSON.stringify(st.payload) : "";
+          return `
+            <div class="ai-step">
+              <div class="ai-step-head">
+                <span>${esc(st.step)}. ${esc(cmdTitle)}</span>
+                <span class="pill ${stPair[0]}">${esc(stPair[1])}</span>
+              </div>
+              ${st.thought ? `<div class="ai-step-thought">${esc(st.thought)}</div>` : ""}
+              ${payloadStr ? `<div class="xs muted mono" style="overflow-wrap:anywhere">${esc(payloadStr)}</div>` : ""}
+              ${st.output ? `<pre class="ai-step-out">${esc(st.output)}</pre>` : ""}
+            </div>`;
+        }).join("");
+        return `
+          <div class="ai-answer">
+            <b>Итог агента (${esc(res.model || res.provider || "ai")})</b>
+            <div>${esc(res.answer || "Готово")}</div>
+          </div>
+          ${stepsHtml}`;
+      }
+
+      function buildAiSettingsBodyHtml() {
+        const list = aiProvidersList();
+        const locals = list.filter(function (p) { return p.locality === "local"; });
+        const clouds = list.filter(function (p) { return p.locality === "cloud"; });
+        const curId = state.aiProviderDraft || "builtin";
+        const meta = aiProviderMeta(curId);
+        const cfg = state.aiConfig;
+        const hasSavedKey = Boolean(cfg && cfg.provider === curId && cfg.hasApiKey);
+        const keyHint = hasSavedKey ? (cfg.apiKeyHint || "сохранён") : "";
+        const modelOptions = Array.from(new Set(
+          (state.aiDiscoveredModels || []).concat(meta.presetModels || []).filter(Boolean)
+        ));
+        return `
+          <div class="ai-grid">
+            <div class="field" style="margin-bottom:8px">
+              <label for="ai-provider">Провайдер ИИ</label>
+              <select id="ai-provider">
+                <optgroup label="Локальный ИИ">
+                  ${locals.map(function (p) {
+                    return `<option value="${esc(p.id)}" ${p.id === curId ? "selected" : ""}>${esc(p.label)}</option>`;
+                  }).join("")}
+                </optgroup>
+                <optgroup label="Облачный ИИ">
+                  ${clouds.map(function (p) {
+                    return `<option value="${esc(p.id)}" ${p.id === curId ? "selected" : ""}>${esc(p.label)}</option>`;
+                  }).join("")}
+                </optgroup>
+              </select>
+            </div>
+            <div class="field" style="margin-bottom:8px">
+              <label for="ai-max-steps">Максимум шагов (1–8)</label>
+              <input id="ai-max-steps" type="number" min="1" max="8" value="${esc(state.aiMaxSteps)}" />
+            </div>
+          </div>
+          <div class="field" style="margin-bottom:8px" ${curId === "builtin" ? "hidden" : ""}>
+            <label for="ai-base-url">Адрес API (Base URL)</label>
+            <input id="ai-base-url" type="url" value="${esc(state.aiBaseUrlDraft)}" placeholder="${esc(meta.defaultBaseUrl)}" />
+          </div>
+          <div class="field" style="margin-bottom:8px">
+            <label for="ai-model">Модель</label>
+            <div class="inline-form">
+              <input id="ai-model" list="ai-model-list" value="${esc(state.aiModelDraft)}" placeholder="${esc(meta.defaultModel)}" />
+              <datalist id="ai-model-list">
+                ${modelOptions.map(function (m) { return `<option value="${esc(m)}"></option>`; }).join("")}
+              </datalist>
+              ${curId !== "builtin" ? `<button class="btn sm" type="button" id="ai-discover-btn">Найти модели</button>` : ""}
+            </div>
+            ${modelOptions.length > 1 ? `<div class="preset-row">${modelOptions.slice(0, 6).map(function (m) {
+              return `<button class="preset-chip" type="button" data-ai-model-pick="${esc(m)}">${esc(m)}</button>`;
+            }).join("")}</div>` : ""}
+          </div>
+          <div class="field" style="margin-bottom:8px" ${curId === "builtin" ? "hidden" : ""}>
+            <label for="ai-api-key">API-ключ ${hasSavedKey ? `<span class="pill on" style="margin-left:6px">Сохранён ${esc(keyHint)}</span>` : ""}</label>
+            <div class="inline-form">
+              <input id="ai-api-key" type="password" autocomplete="off" placeholder="${hasSavedKey ? "Оставьте пустым, чтобы сохранить текущий" : (meta.requiresApiKey ? "Обязателен для облачного ИИ" : "Необязательно для локального ИИ")}" />
+              ${hasSavedKey ? `<button class="btn sm danger" type="button" id="ai-clear-key">Удалить</button>` : ""}
+            </div>
+          </div>
+          <div class="field" style="margin-bottom:10px">
+            <label class="check-label" for="ai-allow-dangerous">
+              <input id="ai-allow-dangerous" type="checkbox" ${state.aiAllowDangerous ? "checked" : ""} />
+              <span>Разрешить опасные команды (shell, очистка, удаление)</span>
+            </label>
+          </div>
+          <div class="row">
+            <button class="btn primary sm" type="button" id="ai-save-cfg">Сохранить настройки</button>
+            <span class="xs muted">${esc(meta.description || "")}</span>
+          </div>`;
+      }
+
+      function buildAiPaneHtml() {
+        return `
+          <div class="ai-bar" id="ai-mode-bar">${buildAiModeBarHtml()}</div>
+          <form id="ai-run-form" class="ai-run-form">
+            <label for="ai-goal" class="sr-only">Задача для ИИ-агента</label>
+            <textarea id="ai-goal" maxlength="1200" placeholder="Опишите задачу: например, «Открой Telegram, сделай скриншот и покажи файлы в Download»">${esc(state.aiGoal)}</textarea>
+            <div class="ai-run-actions">
+              <label class="check-label" for="ai-dry-run">
+                <input id="ai-dry-run" type="checkbox" ${state.aiDryRun ? "checked" : ""} />
+                <span>Только план (без запуска)</span>
+              </label>
+              <button class="btn primary" type="submit" id="ai-run-btn" ${state.aiRunning ? "disabled" : ""}>${state.aiRunning ? "Выполняю…" : "Выполнить"}</button>
+            </div>
+          </form>
+          <div class="preset-row" aria-label="Примеры задач">
+            <button class="preset-chip" type="button" data-ai-example="Открой Telegram, сделай скриншот и покажи файлы в Download">Telegram + скриншот + файлы</button>
+            <button class="preset-chip" type="button" data-ai-example="Проверь заряд, память и покажи файлы в Download">Батарея и файлы</button>
+            <button class="preset-chip" type="button" data-ai-example="Найди телефон (включи сигнал)">Найти телефон</button>
+            <button class="preset-chip" type="button" data-ai-example="Покажи уведомления и последние SMS">Уведомления и SMS</button>
+          </div>
+          <div class="ai-trace" id="ai-trace">${buildAiTraceHtml()}</div>
+          <details class="adv-box" id="ai-settings-details" style="margin-top:10px;margin-bottom:0" ${state.aiSettingsOpen ? "open" : ""}>
+            <summary>Настройки ИИ-агента (локальный / облачный)</summary>
+            <div class="adv-body" id="ai-settings-body">${buildAiSettingsBodyHtml()}</div>
+          </details>`;
+      }
+
+      function updateAiLive() {
+        const bar = document.getElementById("ai-mode-bar");
+        if (bar) bar.innerHTML = buildAiModeBarHtml();
+        const trace = document.getElementById("ai-trace");
+        if (trace) trace.innerHTML = buildAiTraceHtml();
+        const runBtn = document.getElementById("ai-run-btn");
+        if (runBtn) {
+          runBtn.disabled = state.aiRunning;
+          runBtn.textContent = state.aiRunning ? "Выполняю…" : "Выполнить";
+        }
+        const settingsBody = document.getElementById("ai-settings-body");
+        if (settingsBody) settingsBody.innerHTML = buildAiSettingsBodyHtml();
+      }
+
       function setControlTab(tabId) {
         state.controlTab = tabId;
         document.querySelectorAll("[data-ctab]").forEach(function (btn) {
@@ -4186,6 +4523,9 @@
         document.querySelectorAll("[data-cpane]").forEach(function (pane) {
           pane.hidden = pane.getAttribute("data-cpane") !== tabId;
         });
+        if (tabId === "ai" && !state.aiConfigLoaded) {
+          loadAiConfig(false);
+        }
         autoLoadControlContext(tabId);
       }
 
@@ -4198,7 +4538,7 @@
           const title = item.kind === "simulator" ? "Симулятор" : item.name;
           return `<option value="${esc(item.id)}" ${item.id === state.deviceId ? "selected" : ""}>${esc(title)} ${item.online ? "· онлайн" : "· офлайн"}</option>`;
         }).join("");
-        const validTabs = ["actions", "apps", "files", "terminal"];
+        const validTabs = ["actions", "apps", "files", "terminal", "ai"];
         const t = validTabs.indexOf(state.controlTab) >= 0 ? state.controlTab : "actions";
         state.controlTab = t;
         const isSim = Boolean(device && device.kind === "simulator");
@@ -4275,6 +4615,7 @@
                   <button class="tab" type="button" role="tab" id="tab-apps" aria-controls="pane-apps" data-ctab="apps" aria-selected="${t === "apps" ? "true" : "false"}" tabindex="${t === "apps" ? "0" : "-1"}">Приложения</button>
                   <button class="tab" type="button" role="tab" id="tab-files" aria-controls="pane-files" data-ctab="files" aria-selected="${t === "files" ? "true" : "false"}" tabindex="${t === "files" ? "0" : "-1"}">Файлы</button>
                   <button class="tab" type="button" role="tab" id="tab-terminal" aria-controls="pane-terminal" data-ctab="terminal" aria-selected="${t === "terminal" ? "true" : "false"}" tabindex="${t === "terminal" ? "0" : "-1"}">Терминал</button>
+                  <button class="tab" type="button" role="tab" id="tab-ai" aria-controls="pane-ai" data-ctab="ai" aria-selected="${t === "ai" ? "true" : "false"}" tabindex="${t === "ai" ? "0" : "-1"}">ИИ<span class="ai-beta">β</span></button>
                 </div>
 
                 <div id="pane-actions" role="tabpanel" aria-labelledby="tab-actions" data-cpane="actions" ${t === "actions" ? "" : "hidden"}>
@@ -4402,6 +4743,8 @@
                     </div>
                   </div>
                 </div>
+
+                <div id="pane-ai" role="tabpanel" aria-labelledby="tab-ai" data-cpane="ai" ${t === "ai" ? "" : "hidden"}>${buildAiPaneHtml()}</div>
               </section>
 
               <details class="adv-box" style="margin-bottom:0">
@@ -4416,6 +4759,9 @@
               </details>
             </div>
           </div>`}`;
+        if (t === "ai" && !state.aiConfigLoaded) {
+          loadAiConfig(false);
+        }
         autoLoadControlContext(t);
       }
 
@@ -5225,8 +5571,23 @@
           state.patcherRules = event.target.value;
         } else if (event.target.id === "fpath" && state.deviceId) {
           state.fpathManualByDevice[state.deviceId] = true;
+        } else if (event.target.id === "ai-goal") {
+          state.aiGoal = event.target.value;
+        } else if (event.target.id === "ai-base-url") {
+          state.aiBaseUrlDraft = event.target.value;
+        } else if (event.target.id === "ai-model") {
+          state.aiModelDraft = event.target.value;
+        } else if (event.target.id === "ai-max-steps") {
+          const n = Number(event.target.value);
+          if (Number.isFinite(n)) state.aiMaxSteps = Math.max(1, Math.min(8, Math.round(n)));
         }
       });
+
+      view.addEventListener("toggle", function (event) {
+        if (event.target.id === "ai-settings-details") {
+          state.aiSettingsOpen = event.target.open;
+        }
+      }, true);
 
       view.addEventListener("keydown", function (event) {
         const tab = event.target.closest("[data-ctab]");
@@ -5247,6 +5608,43 @@
       });
 
       view.addEventListener("submit", async function (event) {
+        if (event.target.id === "ai-run-form") {
+          event.preventDefault();
+          const goalEl = document.getElementById("ai-goal");
+          const goal = goalEl ? goalEl.value.trim() : state.aiGoal.trim();
+          state.aiGoal = goal;
+          if (!goal) {
+            toast("Опишите задачу для ИИ-агента", "err");
+            if (goalEl) goalEl.focus();
+            return;
+          }
+          if (!state.deviceId || state.aiRunning) return;
+          state.aiRunning = true;
+          state.aiStatusNote = "";
+          updateAiLive();
+          try {
+            const res = await api("/api/panel/devices/" + state.deviceId + "/ai", {
+              method: "POST",
+              body: JSON.stringify({
+                goal: goal,
+                dryRun: Boolean(state.aiDryRun),
+                allowDangerous: Boolean(state.aiAllowDangerous),
+                maxSteps: Number(state.aiMaxSteps) || 5
+              })
+            });
+            state.aiResultByDevice[state.deviceId] = res;
+            toast(res.dryRun ? "План ИИ-агента готов" : "ИИ-агент завершил задачу", "ok");
+            await loadDetail();
+            updateControlLive();
+          } catch (err) {
+            state.aiResultByDevice[state.deviceId] = { error: err.message || "Ошибка запуска ИИ-агента" };
+            toast(err.message || "Ошибка ИИ-агента", "err");
+          } finally {
+            state.aiRunning = false;
+            updateAiLive();
+          }
+          return;
+        }
         if (event.target.id === "shell-form") {
           event.preventDefault();
           const input = document.getElementById("shell");
@@ -5305,6 +5703,91 @@
           }
           if (target.dataset.ctab) {
             setControlTab(target.dataset.ctab);
+            return;
+          }
+          if (target.dataset.aiExample) {
+            state.aiGoal = target.dataset.aiExample;
+            const goalEl = document.getElementById("ai-goal");
+            if (goalEl) {
+              goalEl.value = state.aiGoal;
+              goalEl.focus();
+            }
+            return;
+          }
+          if (target.dataset.aiModelPick) {
+            state.aiModelDraft = target.dataset.aiModelPick;
+            const modelEl = document.getElementById("ai-model");
+            if (modelEl) modelEl.value = state.aiModelDraft;
+            return;
+          }
+          if (target.id === "ai-discover-btn") {
+            const keyEl = document.getElementById("ai-api-key");
+            const payload = {
+              provider: state.aiProviderDraft,
+              baseUrl: state.aiBaseUrlDraft,
+              apiKey: keyEl ? keyEl.value.trim() : ""
+            };
+            try {
+              const res = await api("/api/panel/ai/models", {
+                method: "POST",
+                body: JSON.stringify(payload)
+              });
+              state.aiDiscoveredModels = Array.isArray(res.models) ? res.models : [];
+              if (res.ok && state.aiDiscoveredModels.length) {
+                state.aiModelDraft = state.aiDiscoveredModels[0];
+                toast("Найдено моделей: " + state.aiDiscoveredModels.length, "ok");
+              } else if (res.error) {
+                toast(res.error, "err");
+              }
+              updateAiLive();
+            } catch (err) {
+              toast(err.message || "Не удалось найти модели", "err");
+            }
+            return;
+          }
+          if (target.id === "ai-save-cfg") {
+            const keyEl = document.getElementById("ai-api-key");
+            try {
+              const saved = await api("/api/panel/ai/config", {
+                method: "PUT",
+                body: JSON.stringify({
+                  provider: state.aiProviderDraft,
+                  baseUrl: state.aiBaseUrlDraft,
+                  model: state.aiModelDraft,
+                  apiKey: keyEl ? keyEl.value.trim() : ""
+                })
+              });
+              state.aiConfig = saved;
+              state.aiConfigLoaded = true;
+              state.aiProviderDraft = saved.provider;
+              state.aiBaseUrlDraft = saved.baseUrl || "";
+              state.aiModelDraft = saved.model || "";
+              state.aiStatusNote = "";
+              toast("Настройки ИИ-агента сохранены", "ok");
+              updateAiLive();
+            } catch (err) {
+              toast(err.message || "Не удалось сохранить настройки ИИ", "err");
+            }
+            return;
+          }
+          if (target.id === "ai-clear-key") {
+            try {
+              const saved = await api("/api/panel/ai/config", {
+                method: "PUT",
+                body: JSON.stringify({
+                  provider: state.aiProviderDraft,
+                  baseUrl: state.aiBaseUrlDraft,
+                  model: state.aiModelDraft,
+                  clearApiKey: true
+                })
+              });
+              state.aiConfig = saved;
+              state.aiConfigLoaded = true;
+              toast("API-ключ удалён", "ok");
+              updateAiLive();
+            } catch (err) {
+              toast(err.message || "Не удалось удалить ключ", "err");
+            }
             return;
           }
           if (target.dataset.fillTarget) {
@@ -5780,6 +6263,26 @@
             }
             updateBulkToolbar();
           }
+          if (event.target.id === "ai-dry-run") {
+            state.aiDryRun = Boolean(event.target.checked);
+          }
+          if (event.target.id === "ai-allow-dangerous") {
+            state.aiAllowDangerous = Boolean(event.target.checked);
+          }
+          if (event.target.id === "ai-provider") {
+            const nextProvider = event.target.value;
+            state.aiProviderDraft = nextProvider;
+            const meta = aiProviderMeta(nextProvider);
+            state.aiBaseUrlDraft = (state.aiConfig && state.aiConfig.provider === nextProvider && state.aiConfig.baseUrl)
+              ? state.aiConfig.baseUrl
+              : meta.defaultBaseUrl;
+            state.aiModelDraft = (state.aiConfig && state.aiConfig.provider === nextProvider && state.aiConfig.model)
+              ? state.aiConfig.model
+              : meta.defaultModel;
+            state.aiDiscoveredModels = [];
+            const bodyEl = document.getElementById("ai-settings-body");
+            if (bodyEl) bodyEl.innerHTML = buildAiSettingsBodyHtml();
+          }
           if (event.target.id === "adb" && state.deviceId) {
             state.adbManualByDevice[state.deviceId] = Boolean(event.target.checked);
           }
@@ -5879,6 +6382,7 @@
           });
         });
         if (state.deviceId && currentPath() === "/control") {
+          items.push({ label: "ИИ-агент (экспериментально)", hint: "ai", run: function () { setControlTab("ai"); const el = document.getElementById("ai-goal"); if (el) el.focus(); } });
           items.push({ label: "Действие: Снимок экрана", hint: "screenshot", run: function () { sendCommand("screenshot", { format: "jpeg", quality: 65, maxWidth: 720 }); } });
           items.push({ label: "Действие: Сигнал", hint: "ring", run: function () { sendCommand("ring", { durationMs: 4000 }); } });
           items.push({ label: "Действие: Вибрация", hint: "vibrate", run: function () { sendCommand("vibrate", { durationMs: 500 }); } });
