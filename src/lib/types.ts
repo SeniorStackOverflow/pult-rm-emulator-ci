@@ -23,6 +23,7 @@ export const COMMAND_TYPES = [
   "list_targets",
   "shizuku_status",
   "shizuku_request",
+  "ui_tree",
 ] as const;
 
 export type CommandType = (typeof COMMAND_TYPES)[number];

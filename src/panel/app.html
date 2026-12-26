@@ -2356,7 +2356,9 @@
         screenshot: "Снимок экрана",
         list_targets: "Список целей",
         shizuku_status: "Статус Shizuku",
-        shizuku_request: "Доступ Shizuku (ADB)"
+        shizuku_request: "Доступ Shizuku (ADB)",
+        ui_tree: "Анализ экрана (UI)",
+        verify: "ИИ-проверяющий"
       };
       const statusLabels = {
         queued: "В очереди",
@@ -4381,6 +4383,8 @@
         }
         const stepStatusMap = {
           completed: ["on", "Готово"],
+          verified: ["on", "Подтверждено"],
+          rejected: ["warn", "Исправляем"],
           failed: ["err", "Ошибка"],
           planned: ["warn", "План"],
           blocked: ["err", "Блок"],

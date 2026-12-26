@@ -365,6 +365,94 @@ function parseLsLa(raw: string): Array<{ name: string; type: "dir" | "file" | "l
   return entries;
 }
 
+function decodeXmlEntities(s: string): string {
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n) || 32))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, h) => String.fromCodePoint(parseInt(h, 16) || 32));
+}
+
+function parseUiHierarchyXml(xml: string): { app: string; count: number; text: string } {
+  const lines: string[] = [];
+  let app = "";
+  const nodeRe = /<node\b([^>]*?)\/?>/g;
+  const getAttr = (attrs: string, name: string): string => {
+    const m = new RegExp(`\\b${name}="([^"]*)"`).exec(attrs);
+    return m ? decodeXmlEntities(m[1]).trim() : "";
+  };
+  let m: RegExpExecArray | null;
+  let idx = 0;
+  let inListBounds: { x1: number; y1: number; x2: number; y2: number } | null = null;
+  const seenKeys = new Set<string>();
+  while ((m = nodeRe.exec(xml)) !== null && idx < 70) {
+    const attrs = m[1];
+    const pkg = getAttr(attrs, "package");
+    if (!app && pkg) app = pkg;
+    const text = getAttr(attrs, "text");
+    const desc = getAttr(attrs, "content-desc");
+    const resIdRaw = getAttr(attrs, "resource-id");
+    const resId = resIdRaw.includes("/") ? resIdRaw.split("/").pop() || "" : resIdRaw;
+    const clsRaw = getAttr(attrs, "class");
+    const cls = clsRaw.includes(".") ? clsRaw.split(".").pop() || clsRaw : clsRaw;
+    const clickable = getAttr(attrs, "clickable") === "true";
+    const scrollable = getAttr(attrs, "scrollable") === "true";
+    const editable = /EditText/i.test(clsRaw);
+    const boundsRaw = getAttr(attrs, "bounds");
+    const bm = /^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/.exec(boundsRaw);
+    if (!bm) continue;
+    const x1 = Number(bm[1]);
+    const y1 = Number(bm[2]);
+    const x2 = Number(bm[3]);
+    const y2 = Number(bm[4]);
+    const w = x2 - x1;
+    const h = y2 - y1;
+    if (w <= 0 || h <= 0) continue;
+    if (/RecyclerView|ListView/i.test(clsRaw) && scrollable) {
+      inListBounds = { x1, y1, x2, y2 };
+    }
+    const isRowInList = Boolean(
+      inListBounds &&
+      (clsRaw.endsWith("ViewGroup") || clsRaw.endsWith("LinearLayout") || clsRaw.endsWith("FrameLayout")) &&
+      w >= 250 && h >= 50 && h <= 260 &&
+      y1 >= inListBounds.y1 && y2 <= inListBounds.y2
+    );
+    if (!text && !desc && !editable && !scrollable && !isRowInList && !(clickable && w < 780 && h < 400)) {
+      continue;
+    }
+    const cx = Math.round((x1 + x2) / 2);
+    const cy = Math.round((y1 + y2) / 2);
+    const label = [text, desc].filter(Boolean).join(" / ").slice(0, 90);
+    const flags = [
+      clickable ? "click" : "",
+      scrollable ? "scroll" : "",
+      editable ? "edit" : "",
+      !label && isRowInList ? "row" : "",
+    ].filter(Boolean).join(",");
+    const dedupKey = `${cx},${cy},${label},${flags}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+    idx += 1;
+    const parts = [
+      `[${idx}] (${cx},${cy})`,
+      flags ? `[${flags}]` : "",
+      label ? `"${label}"` : cls,
+      resId ? `#${resId}` : "",
+      `[${x1},${y1}..${x2},${y2}]`,
+    ].filter(Boolean);
+    lines.push(parts.join(" "));
+  }
+  const header = `App: ${app || "unknown"} (${lines.length} elements)`;
+  return {
+    app: app || "unknown",
+    count: lines.length,
+    text: lines.length ? `${header}\n${lines.join("\n")}` : `${header}\n(нет видимых элементов)`,
+  };
+}
+
 export async function syncLocalBridge(ownerKey: string): Promise<{ bridge: DeviceRow | null; targets: BridgeTarget[]; tools: { adb: boolean; idb: boolean } }> {
   const tools = hostTools();
   if (!tools.adb && !tools.idb) return { bridge: null, targets: [], tools };
@@ -644,6 +732,15 @@ async function executeAdb(device: DeviceRow, serial: string, type: string, paylo
       }
     }
     return { exitCode: 1, stdout: "", stderr: "для локальной установки нужен загруженный APK", payload: {} };
+  }
+  if (type === "ui_tree") {
+    const cmd = "uiautomator dump /data/local/tmp/pult_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/pult_ui.xml; rm -f /data/local/tmp/pult_ui.xml";
+    const result = await adb(serial, ["shell", cmd], 20_000);
+    if (!result.stdout.includes("<hierarchy")) {
+      return { exitCode: result.code || 1, stdout: "", stderr: result.stderr || "uiautomator не вернул разметку экрана", payload: { count: 0 } };
+    }
+    const parsed = parseUiHierarchyXml(result.stdout);
+    return { exitCode: 0, stdout: parsed.text, stderr: "", payload: { app: parsed.app, count: parsed.count, text: parsed.text } };
   }
   if (type === "list_targets") {
     const targets = await discoverHostTargets();

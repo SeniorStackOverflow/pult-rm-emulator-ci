@@ -6,10 +6,11 @@ import {
   enqueueCommand,
   getOwnedCommand,
   getOwnedDevice,
+  getOwnedFile,
   toPublicDevice,
 } from "./store";
 import type { CommandType, DeviceRow, PublicDevice } from "./types";
-import { isCommandType, validateCommandPayload } from "./validate";
+import { isCommandType, parseJsonField, validateCommandPayload } from "./validate";
 
 export const AI_PROVIDER_IDS = [
   "builtin",
@@ -72,11 +73,16 @@ export const AI_PROVIDERS: readonly AiProviderMeta[] = [
     id: "gemini",
     locality: "cloud",
     label: "Google Gemini (облако)",
-    description: "Облачные модели Google Gemini через API-ключ",
+    description: "Облачные модели Google Gemini (Vision + быстрый анализ экрана)",
     defaultBaseUrl: "https://generativelanguage.googleapis.com",
-    defaultModel: "gemini-3.8-flash",
+    defaultModel: "gemini-2.5-flash",
     requiresApiKey: true,
-    presetModels: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
+    presetModels: [
+      "gemini-2.5-flash",
+      "gemini-3-flash-preview",
+      "gemini-2.5-pro",
+      "gemini-2.5-flash-lite",
+    ],
   },
   {
     id: "groq",
@@ -180,6 +186,7 @@ export const SAFE_AI_COMMANDS = new Set<CommandType>([
   "file_download",
   "input",
   "shizuku_status",
+  "ui_tree",
 ]);
 
 export const DANGEROUS_AI_COMMANDS = new Set<CommandType>([
@@ -227,6 +234,8 @@ export type PublicAiConfig = {
 
 export type AiStepStatus =
   | "completed"
+  | "verified"
+  | "rejected"
   | "failed"
   | "planned"
   | "blocked"
@@ -266,10 +275,29 @@ type AgentDecision = {
   };
 };
 
+type ChatImage = {
+  mime: string;
+  base64: string;
+};
+
 type ChatTurn = {
   role: "user" | "assistant";
   content: string;
+  image?: ChatImage;
 };
+
+function providerSupportsVision(provider: AiProviderId, model: string): boolean {
+  if (provider === "gemini" || provider === "openai" || provider === "anthropic") {
+    return true;
+  }
+  if (provider === "openrouter") {
+    return !/(?:text-only|deepseek-r1|llama-3\.1-8b)/i.test(model);
+  }
+  if (provider === "ollama" || provider === "openai_compat") {
+    return /(?:vision|vl|llava|pixtral|gemma-3|gpt-4o|gemini|claude|scout|maverick)/i.test(model);
+  }
+  return false;
+}
 
 export function isAiProviderId(value: unknown): value is AiProviderId {
   return (
@@ -688,12 +716,13 @@ async function executeDeviceCommand(
   device: DeviceRow,
   type: CommandType,
   payload: Record<string, unknown>,
-  waitMs = 12_000,
+  waitMs = 15_000,
 ): Promise<{
   commandId: string;
   status: "completed" | "failed";
   exitCode: number | null;
   output: string;
+  fileId?: string;
 }> {
   const validated = validateCommandPayload(type, payload);
   const queued = await enqueueCommand(userId, device.id, type, validated);
@@ -732,12 +761,35 @@ async function executeDeviceCommand(
   const textParts = [current.stdout, current.stderr]
     .map((x) => (x ?? "").trim())
     .filter(Boolean);
+  const resPayload = parseJsonField(current.result_payload);
+  const fileId = typeof resPayload.fileId === "string" ? resPayload.fileId : undefined;
   return {
     commandId: current.id,
     status: current.status,
     exitCode: current.exit_code,
-    output: clip(textParts.join("\n") || "Готово", 1600),
+    output: clip(textParts.join("\n") || "Готово", 4000),
+    fileId,
   };
+}
+
+async function loadScreenshotImage(
+  userId: string,
+  fileId?: string,
+): Promise<ChatImage | null> {
+  if (!fileId) return null;
+  try {
+    const file = await getOwnedFile(userId, fileId);
+    if (!file || !file.content_b64) return null;
+    const mime =
+      file.mime && file.mime.startsWith("image/")
+        ? file.mime
+        : /\.png$/i.test(file.name)
+          ? "image/png"
+          : "image/jpeg";
+    return { mime, base64: file.content_b64 };
+  } catch {
+    return null;
+  }
 }
 
 /* ---------- Built-in Zero-Config Local Intent Planner ---------- */
@@ -1168,7 +1220,8 @@ function buildSystemPrompt(
     `Доступные команды: ${allowedTools.join(", ")}.`,
     "Схемы payload:",
     '- ping: {}',
-    '- screenshot: {"format":"jpeg","quality":65,"maxWidth":720}',
+    '- ui_tree: {} (получить структуру экрана с точным текстом, флагами и координатами центров элементов)',
+    '- screenshot: {"format":"jpeg","quality":70,"maxWidth":800} (снимок экрана; система прикрепит картинку или подробную карту экрана)',
     '- list_apps: {}',
     '- launch_app: {"app":"<имя или package id>"}',
     '- terminate_app: {"app":"<имя или package id>"}',
@@ -1178,7 +1231,7 @@ function buildSystemPrompt(
     '- vibrate: {"durationMs":500} | ring: {"durationMs":4000}',
     '- sms_list: {"limit":10} | notifications_list: {}',
     '- file_list: {"path":"/sdcard/Download"} | file_download: {"path":"/sdcard/..."}',
-    '- input: {"mode":"tap","x":540,"y":1200} | {"mode":"keyevent","key":"BACK|HOME|RECENTS|POWER|VOLUME_UP|VOLUME_DOWN"} | {"mode":"text","text":"ascii"}',
+    '- input: {"mode":"tap","x":400,"y":600} | {"mode":"swipe","x1":400,"y1":900,"x2":400,"y2":300,"durationMs":300} | {"mode":"keyevent","key":"BACK|HOME|RECENTS|POWER|VOLUME_UP|VOLUME_DOWN"} | {"mode":"text","text":"любой текст"}',
     '- shizuku_status: {}',
     ...(allowDangerous
       ? [
@@ -1186,8 +1239,13 @@ function buildSystemPrompt(
           '- clear_app_data: {"app":"com.example"} | uninstall_app: {"app":"com.example"}',
         ]
       : []),
-    "Не повторяй уже выполненные команды без необходимости. Начинай с первого полезного шага.",
-    "Примечание: list_apps возвращает запускаемые пользовательские и системные приложения; используй точные package id (например, org.telegram.messenger для Telegram). Ввод input и полноэкранные скриншоты любых приложений работают при наличии shizuku_ready или adb в capabilities.",
+    "СТРОГИЕ ПРАВИЛА ПРОТИВ ОШИБОК:",
+    "1. НИКОГДА не угадывай координаты (x, y) наугад! Сначала вызови ui_tree и/или screenshot, чтобы увидеть реальный экран и точные координаты в пикселях устройства.",
+    "1b. В приложениях со списками чатов (особенно Telegram, где в ui_tree строки выглядят как безымянные [row] ViewGroup без названий) СНАЧАЛА вызывай screenshot — ты получишь визуальную карту с точными пометками [archive], [channel], [chat] и координатами (x,y). НИКОГДА не нажимай безымянную первую строку [row] ViewGroup!",
+    "2. Если нужно открыть «любую переписку» / «чат» в Telegram: НИКОГДА не нажимай «Архив чатов» ([archive]), поиск или вкладки. Нажимай на реальный [chat] ниже. Если сейчас уже открыт «Архив чатов», сначала нажми BACK и ОБЯЗАТЕЛЬНО сделай screenshot, чтобы выбрать строку [chat] на главном экране (не первую строку архива!).",
+    "3. Если экран перекрыт системным окном (например, «Авто очистка» или диалог разрешений), сначала закрой его («Отмена» / BACK), затем продолжай задачу.",
+    "4. list_apps возвращает запускаемые пользовательские и системные приложения; используй точные package id (например, org.telegram.messenger для Telegram). Ввод input, ui_tree и полноэкранные скриншоты работают при наличии shizuku_ready или adb в capabilities.",
+    "5. Не возвращай done=true, пока не убедишься на реальном экране (ui_tree/screenshot), что цель действительно достигнута — после done=true тебя проверит независимый ИИ-проверяющий.",
   ].join("\n");
 }
 
@@ -1278,6 +1336,7 @@ async function callLlmProvider(params: {
   apiKey: string;
   systemPrompt: string;
   turns: ChatTurn[];
+  allowImageRetry?: boolean;
 }): Promise<string> {
   const meta = getProviderMeta(params.provider);
   const baseUrl = validateAiBaseUrl(params.baseUrl || meta.defaultBaseUrl);
@@ -1288,11 +1347,28 @@ async function callLlmProvider(params: {
       false,
     );
   }
+  const hasImages = params.turns.some((t) => Boolean(t.image));
+  const useVision = hasImages && providerSupportsVision(params.provider, params.model);
+
+  const retryTextOnly = async (err: LlmRequestError): Promise<string> => {
+    if (useVision && err.status === 400 && params.allowImageRetry !== false) {
+      return callLlmProvider({
+        ...params,
+        turns: params.turns.map((t) => ({ role: t.role, content: t.content })),
+        allowImageRetry: false,
+      });
+    }
+    throw err;
+  };
 
   if (params.provider === "ollama") {
     const messages = [
       { role: "system", content: params.systemPrompt },
-      ...params.turns,
+      ...params.turns.map((t) =>
+        useVision && t.image
+          ? { role: t.role, content: t.content, images: [t.image.base64] }
+          : { role: t.role, content: t.content },
+      ),
     ];
     const res = await fetchJsonWithTimeout(
       `${baseUrl}/api/chat`,
@@ -1310,10 +1386,12 @@ async function callLlmProvider(params: {
       30_000,
     );
     if (res.status < 200 || res.status >= 300) {
-      throw new LlmRequestError(
-        `Ollama вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
-        res.status,
-        isRetryableStatus(res.status),
+      return retryTextOnly(
+        new LlmRequestError(
+          `Ollama вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+          res.status,
+          isRetryableStatus(res.status),
+        ),
       );
     }
     const content = asObj(asObj(res.data).message).content;
@@ -1338,7 +1416,21 @@ async function callLlmProvider(params: {
       model: params.model,
       messages: [
         { role: "system", content: params.systemPrompt },
-        ...params.turns,
+        ...params.turns.map((t) => {
+          if (useVision && t.image && t.role === "user") {
+            return {
+              role: t.role,
+              content: [
+                { type: "text", text: t.content },
+                {
+                  type: "image_url",
+                  image_url: { url: `data:${t.image.mime};base64,${t.image.base64}` },
+                },
+              ],
+            };
+          }
+          return { role: t.role, content: t.content };
+        }),
       ],
       temperature: 0.2,
     };
@@ -1355,10 +1447,12 @@ async function callLlmProvider(params: {
       30_000,
     );
     if (res.status < 200 || res.status >= 300) {
-      throw new LlmRequestError(
-        `${meta.label} вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
-        res.status,
-        isRetryableStatus(res.status),
+      return retryTextOnly(
+        new LlmRequestError(
+          `${meta.label} вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+          res.status,
+          isRetryableStatus(res.status),
+        ),
       );
     }
     const choices = asObj(res.data).choices;
@@ -1371,10 +1465,21 @@ async function callLlmProvider(params: {
   }
 
   if (params.provider === "gemini") {
-    const contents = params.turns.map((turn) => ({
-      role: turn.role === "assistant" ? "model" : "user",
-      parts: [{ text: turn.content }],
-    }));
+    const contents = params.turns.map((turn) => {
+      const parts: Array<Record<string, unknown>> = [{ text: turn.content }];
+      if (useVision && turn.image && turn.role === "user") {
+        parts.push({
+          inlineData: {
+            mimeType: turn.image.mime,
+            data: turn.image.base64,
+          },
+        });
+      }
+      return {
+        role: turn.role === "assistant" ? "model" : "user",
+        parts,
+      };
+    });
     const res = await fetchJsonWithTimeout(
       `${baseUrl}/v1beta/models/${encodeURIComponent(params.model)}:generateContent`,
       {
@@ -1395,10 +1500,12 @@ async function callLlmProvider(params: {
       30_000,
     );
     if (res.status < 200 || res.status >= 300) {
-      throw new LlmRequestError(
-        `Gemini вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
-        res.status,
-        isRetryableStatus(res.status),
+      return retryTextOnly(
+        new LlmRequestError(
+          `Gemini вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+          res.status,
+          isRetryableStatus(res.status),
+        ),
       );
     }
     const candidates = asObj(res.data).candidates;
@@ -1425,19 +1532,36 @@ async function callLlmProvider(params: {
           model: params.model,
           max_tokens: 1024,
           system: params.systemPrompt,
-          messages: params.turns.map((t) => ({
-            role: t.role,
-            content: t.content,
-          })),
+          messages: params.turns.map((t) => {
+            if (useVision && t.image && t.role === "user") {
+              return {
+                role: t.role,
+                content: [
+                  {
+                    type: "image",
+                    source: {
+                      type: "base64",
+                      media_type: t.image.mime,
+                      data: t.image.base64,
+                    },
+                  },
+                  { type: "text", text: t.content },
+                ],
+              };
+            }
+            return { role: t.role, content: t.content };
+          }),
         }),
       },
       30_000,
     );
     if (res.status < 200 || res.status >= 300) {
-      throw new LlmRequestError(
-        `Anthropic вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
-        res.status,
-        isRetryableStatus(res.status),
+      return retryTextOnly(
+        new LlmRequestError(
+          `Anthropic вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+          res.status,
+          isRetryableStatus(res.status),
+        ),
       );
     }
     const contentBlocks = asObj(res.data).content;
@@ -1452,6 +1576,193 @@ async function callLlmProvider(params: {
   }
 
   throw new LlmRequestError("Неподдерживаемый провайдер ИИ", 400, false);
+}
+
+/* ---------- Vision Screen Reader & Dedicated Verifier AI ---------- */
+
+async function describeScreenshotWithGemini(params: {
+  image: ChatImage;
+  device: PublicDevice;
+  goal: string;
+}): Promise<string> {
+  const gemKey = envApiKeyFor("gemini");
+  if (!gemKey) return "";
+  const w = params.device.screenWidth || 800;
+  const h = params.device.screenHeight || 1280;
+  const prompt = [
+    `Ты — быстрый анализатор экрана Android для ИИ-агента. Физический размер экрана: ${w}x${h} пикселей.`,
+    `Задача пользователя: ${params.goal}`,
+    "Опиши кратко на русском в JSON ({\"summary\":\"...\",\"blockingPopup\":null|\"...\",\"elements\":[{\"label\":\"...\",\"kind\":\"chat|archive|channel|button|popup|tab|input|other\",\"x\":400,\"y\":320}]}):",
+    "- Точно укажи, какое приложение и какой экран сейчас открыты.",
+    "- Если открыт системный попап (например «Авто очистка» или запрос разрешений), укажи его в blockingPopup и кнопку закрытия в elements.",
+    "- В списке чатов Telegram СТРОГО помечай «Архив чатов» как kind:\"archive\" (НЕ обычный чат!), каналы как kind:\"channel\", обычные переписки/группы как kind:\"chat\".",
+    `- Для каждого видимого важного элемента/строки дай координаты центра (x, y) в системе 0..${w} по X и 0..${h} по Y (учитывай масштаб картинки!).`,
+  ].join("\n");
+  try {
+    const raw = await callLlmProvider({
+      provider: "gemini",
+      baseUrl: "https://generativelanguage.googleapis.com",
+      model: "gemini-2.5-flash",
+      apiKey: gemKey,
+      systemPrompt: prompt,
+      turns: [{ role: "user", content: "Проанализируй этот скриншот.", image: params.image }],
+    });
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+    const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+    const summary = typeof parsed.summary === "string" ? parsed.summary.trim() : "";
+    const popup = typeof parsed.blockingPopup === "string" ? parsed.blockingPopup.trim() : "";
+    const els = Array.isArray(parsed.elements) ? parsed.elements : [];
+    const lines: string[] = [];
+    if (summary) lines.push(`Экран: ${summary}`);
+    if (popup) lines.push(`БЛОКИРУЮЩИЙ ПОПАП: ${popup}`);
+    for (const item of els.slice(0, 18)) {
+      const rec = asObj(item);
+      const label = typeof rec.label === "string" ? rec.label : "";
+      const kind = typeof rec.kind === "string" ? rec.kind : "other";
+      const x = typeof rec.x === "number" ? Math.round(rec.x) : 0;
+      const y = typeof rec.y === "number" ? Math.round(rec.y) : 0;
+      if (label || x || y) {
+        lines.push(`- [${kind}] (${x},${y}) ${label}`);
+      }
+    }
+    return clip(lines.join("\n"), 2200);
+  } catch {
+    return "";
+  }
+}
+
+type VerifierOutcome = {
+  verified: boolean;
+  reason: string;
+  fixHint: string;
+  usedVision: boolean;
+};
+
+async function verifyTaskCompletion(params: {
+  userId: string;
+  provider: AiProviderId;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  goal: string;
+  device: PublicDevice;
+  uiTreeText: string;
+  visualMap: string;
+  screenshotImage: ChatImage | null;
+  stepsSummary: string;
+}): Promise<VerifierOutcome> {
+  const w = params.device.screenWidth || 800;
+  const h = params.device.screenHeight || 1280;
+  const verifierPrompt = [
+    "Ты — строгий независимый ИИ-ПРОВЕРЯЮЩИЙ в панели «Пульт».",
+    "Твоя единственная задача — честно проверить по РЕАЛЬНОМУ состоянию экрана, выполнена ли цель пользователя.",
+    `Физический размер экрана: ${w}x${h} px.`,
+    "Отвечай СТРОГО одним JSON-объектом:",
+    '{"verified":true|false,"reason":"краткая причина на русском","fixHint":"если verified=false: конкретно что сделать (например, нажать BACK и тапнуть чат (x,y))"}',
+    "СТРОГИЕ КРИТЕРИИ ОТКЛОНЕНИЯ (verified=false):",
+    "- Если пользователь просил открыть «любую переписку» / «чат» / «диалог» в Telegram, а открыт «Архив чатов» — ЭТО ОШИБКА (verified=false)! Подскажи нажать BACK и выбрать обычный чат ниже.",
+    "- Если открыт список чатов (ещё не зашли внутрь переписки), экран поиска, настройки, меню или системный попап (например «Авто очистка») — verified=false!",
+    "- Если открыто не то приложение или целевой экран не соответствует задаче — verified=false!",
+    "- Если на экране действительно открыта целевая переписка/экран (видны сообщения и поле ввода «Сообщение») или задача реально выполнена — verified=true.",
+  ].join("\n");
+
+  const contextLines = [
+    `Цель пользователя: ${params.goal}`,
+    `Выполненные шаги агента:\n${params.stepsSummary}`,
+    params.uiTreeText ? `UI-дерево экрана:\n${params.uiTreeText}` : "",
+    params.visualMap ? `Визуальная карта экрана:\n${params.visualMap}` : "",
+  ].filter(Boolean).join("\n\n");
+
+  // Prefer native Vision verifier: active provider if vision-capable, else server Gemini 2.5 Flash
+  let raw = "";
+  let usedVision = false;
+  const gemKey = params.device.kind === "simulator" && process.env.PULT_ENABLE_SIM_VISION !== "1"
+    ? ""
+    : envApiKeyFor("gemini");
+
+  try {
+    if (params.screenshotImage && providerSupportsVision(params.provider, params.model)) {
+      usedVision = true;
+      const res = await callLlmWithFailover({
+        userId: params.userId,
+        provider: params.provider,
+        baseUrl: params.baseUrl,
+        model: params.model,
+        apiKeysRaw: params.apiKey,
+        systemPrompt: verifierPrompt,
+        turns: [{ role: "user", content: contextLines, image: params.screenshotImage }],
+      });
+      raw = res.content;
+    } else if (params.screenshotImage && gemKey) {
+      usedVision = true;
+      raw = await callLlmProvider({
+        provider: "gemini",
+        baseUrl: "https://generativelanguage.googleapis.com",
+        model: "gemini-2.5-flash",
+        apiKey: gemKey,
+        systemPrompt: verifierPrompt,
+        turns: [{ role: "user", content: contextLines, image: params.screenshotImage }],
+      });
+    } else {
+      const res = await callLlmWithFailover({
+        userId: params.userId,
+        provider: params.provider,
+        baseUrl: params.baseUrl,
+        model: params.model,
+        apiKeysRaw: params.apiKey,
+        systemPrompt: verifierPrompt,
+        turns: [{ role: "user", content: contextLines }],
+      });
+      raw = res.content;
+    }
+  } catch {
+    return {
+      verified: true,
+      reason: "Проверка пропущена (провайдер проверки недоступен)",
+      fixHint: "",
+      usedVision: false,
+    };
+  }
+
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const cleaned = (withoutThink || raw)
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  const jsonText = cleaned.startsWith("{")
+    ? cleaned
+    : (() => {
+        const s = cleaned.indexOf("{");
+        const e = cleaned.lastIndexOf("}");
+        return s >= 0 && e > s ? cleaned.slice(s, e + 1) : cleaned;
+      })();
+  try {
+    const obj = JSON.parse(jsonText) as Record<string, unknown>;
+    if (typeof obj.verified !== "boolean") {
+      return {
+        verified: true,
+        reason: "Проверка пропущена (провайдер не вернул поле verified).",
+        fixHint: "",
+        usedVision,
+      };
+    }
+    const verified = obj.verified === true;
+    const reason = typeof obj.reason === "string" && obj.reason.trim()
+      ? clip(obj.reason.trim(), 400)
+      : verified
+        ? "Цель подтверждена на экране."
+        : "Экран не соответствует цели пользователя.";
+    const fixHint = typeof obj.fixHint === "string" ? clip(obj.fixHint.trim(), 400) : "";
+    return { verified, reason, fixHint, usedVision };
+  } catch {
+    return {
+      verified: true,
+      reason: "ИИ-проверяющий вернул неструктурированный ответ — проверка пропущена.",
+      fixHint: "",
+      usedVision,
+    };
+  }
 }
 
 async function callLlmWithFailover(params: {
@@ -1541,7 +1852,7 @@ export async function runAiAgent(params: {
   const allowDangerous = params.allowDangerous === true;
   const maxSteps = Math.max(
     1,
-    Math.min(8, Math.round(Number(params.maxSteps) || 5)),
+    Math.min(12, Math.round(Number(params.maxSteps) || 8)),
   );
 
   const saved = await getAiConfig(params.userId);
@@ -1676,6 +1987,21 @@ export async function runAiAgent(params: {
   let lastKeyIndexUsed = 0;
   let totalKeys = parseApiKeys(apiKey).length;
   let totalFailedKeys = 0;
+  let hasUiMutation = false;
+  let verifiedAfterLastMutation = false;
+  let verificationsUsed = 0;
+  const deviceCanUiTree =
+    params.device.kind === "simulator" ||
+    params.device.platform === "adb" ||
+    publicDevice.capabilities.includes("shizuku_ready");
+  const deviceCanFullShot =
+    params.device.kind === "simulator" ||
+    params.device.platform === "adb" ||
+    publicDevice.capabilities.includes("shizuku_ready");
+  const helperGeminiKey =
+    params.device.kind === "simulator" && process.env.PULT_ENABLE_SIM_VISION !== "1"
+      ? ""
+      : envApiKeyFor("gemini");
 
   for (let stepNum = 1; stepNum <= maxSteps; stepNum += 1) {
     const llmReply = await callLlmWithFailover({
@@ -1695,6 +2021,106 @@ export async function runAiAgent(params: {
     turns.push({ role: "assistant", content: rawReply });
 
     if (decision.done || !decision.action) {
+      const wantsVerify =
+        !dryRun &&
+        hasUiMutation &&
+        !verifiedAfterLastMutation &&
+        verificationsUsed < 2 &&
+        stepNum < maxSteps &&
+        deviceCanUiTree;
+
+      if (wantsVerify) {
+        verificationsUsed += 1;
+        let uiTreeText = "";
+        let screenshotImage: ChatImage | null = null;
+        let visualMap = "";
+
+        try {
+          const uiRes = await executeDeviceCommand(params.userId, params.device, "ui_tree", {}, 12_000);
+          if (uiRes.status === "completed") uiTreeText = uiRes.output;
+        } catch {
+          /* ignore */
+        }
+
+        const shouldTakeShot =
+          deviceCanFullShot &&
+          (providerSupportsVision(provider, model) || Boolean(helperGeminiKey));
+        if (shouldTakeShot) {
+          try {
+            const shotRes = await executeDeviceCommand(
+              params.userId,
+              params.device,
+              "screenshot",
+              { format: "jpeg", quality: 70, maxWidth: 800 },
+              15_000,
+            );
+            if (shotRes.status === "completed" && shotRes.fileId) {
+              screenshotImage = await loadScreenshotImage(params.userId, shotRes.fileId);
+              if (screenshotImage && !providerSupportsVision(provider, model) && helperGeminiKey) {
+                visualMap = await describeScreenshotWithGemini({
+                  image: screenshotImage,
+                  device: publicDevice,
+                  goal,
+                });
+              }
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+
+        const stepsSummary = steps
+          .slice(-6)
+          .map((s) => `${s.step}. ${s.actionType}(${JSON.stringify(s.payload)}) -> ${s.status}`)
+          .join("\n");
+
+        const verdict = await verifyTaskCompletion({
+          userId: params.userId,
+          provider,
+          baseUrl,
+          model,
+          apiKey,
+          goal,
+          device: publicDevice,
+          uiTreeText,
+          visualMap,
+          screenshotImage,
+          stepsSummary,
+        });
+
+        steps.push({
+          step: stepNum,
+          thought: verdict.reason,
+          actionType: "verify",
+          payload: { vision: verdict.usedVision },
+          status: verdict.verified ? "verified" : "rejected",
+          output: verdict.verified
+            ? verdict.reason
+            : [verdict.reason, verdict.fixHint ? `Что исправить: ${verdict.fixHint}` : ""].filter(Boolean).join("\n"),
+        });
+
+        if (verdict.verified) {
+          verifiedAfterLastMutation = true;
+          answer = decision.answer || decision.thought || "Задача завершена и подтверждена.";
+          break;
+        }
+
+        // Rejected by verifier — feed real screen state back to executor so it corrects itself!
+        const feedback = [
+          `ИИ-ПРОВЕРЯЮЩИЙ ОТКЛОНИЛ ЗАВЕРШЕНИЕ: ${verdict.reason}`,
+          verdict.fixHint ? `Рекомендация: ${verdict.fixHint}` : "",
+          uiTreeText ? `Актуальное UI-дерево:\n${uiTreeText}` : "",
+          visualMap ? `Актуальная визуальная карта экрана:\n${visualMap}` : "",
+          "Исправь ошибку следующими действиями и НЕ завершай задачу, пока цель не будет реально открыта на экране.",
+        ].filter(Boolean).join("\n\n");
+        turns.push({
+          role: "user",
+          content: feedback,
+          image: screenshotImage && providerSupportsVision(provider, model) ? screenshotImage : undefined,
+        });
+        continue;
+      }
+
       answer = decision.answer || decision.thought || "Задача завершена.";
       break;
     }
@@ -1791,6 +2217,13 @@ export async function runAiAgent(params: {
         actionType,
         validatedPayload,
       );
+      if (
+        res.status === "completed" &&
+        (actionType === "launch_app" || actionType === "input" || actionType === "open_url")
+      ) {
+        hasUiMutation = true;
+        verifiedAfterLastMutation = false;
+      }
       steps.push({
         step: stepNum,
         thought: decision.thought,
@@ -1801,9 +2234,30 @@ export async function runAiAgent(params: {
         exitCode: res.exitCode,
         output: res.output,
       });
+      let turnText = `Результат шага ${stepNum} (${actionType}, status=${res.status}, exitCode=${res.exitCode ?? "null"}):\n${res.output}`;
+      let turnImage: ChatImage | undefined;
+      if (actionType === "screenshot" && res.status === "completed" && res.fileId) {
+        const img = await loadScreenshotImage(params.userId, res.fileId);
+        if (img) {
+          if (providerSupportsVision(provider, model)) {
+            turnImage = img;
+            turnText += `\n(К ответу прикреплён реальный скриншот экрана ${publicDevice.screenWidth || 800}x${publicDevice.screenHeight || 1280} px.)`;
+          } else if (helperGeminiKey) {
+            const visualMap = await describeScreenshotWithGemini({
+              image: img,
+              device: publicDevice,
+              goal,
+            });
+            if (visualMap) {
+              turnText += `\n\nВизуальная карта экрана (${publicDevice.screenWidth || 800}x${publicDevice.screenHeight || 1280} px):\n${visualMap}`;
+            }
+          }
+        }
+      }
       turns.push({
         role: "user",
-        content: `Результат шага ${stepNum} (${actionType}, status=${res.status}, exitCode=${res.exitCode ?? "null"}):\n${res.output}`,
+        content: turnText,
+        image: turnImage,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Ошибка отправки команды";

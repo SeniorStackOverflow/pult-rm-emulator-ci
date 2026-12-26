@@ -651,6 +651,29 @@ async function runSimulated(
       payload: { fileId: saved.id, path: reqPath, sizeBytes: content.length, simulated: true },
     };
   }
+  if (type === "ui_tree") {
+    const isTg = /telegram/i.test(st.activeApp);
+    const lines = isTg
+      ? [
+          "App: org.telegram.messenger (4 elements)",
+          '[1] (540,160) [click] "Поиск" #search_btn [40,110..1040,210]',
+          '[2] (540,360) [click,row] "Архив чатов" [0,270..1080,450]',
+          '[3] (540,560) [click,row] "Мария — Привет!" [0,470..1080,650]',
+          '[4] (540,760) [click,row] "Алексей — До встречи" [0,670..1080,850]',
+        ]
+      : [
+          `App: ${st.activeApp} (2 elements)`,
+          `[1] (540,220) [click] "${st.activeApp}" [40,160..1040,280]`,
+          '[2] (540,2280) [click] "Назад" [100,2220..980,2340]',
+        ];
+    const text = lines.join("\n");
+    return {
+      exitCode: 0,
+      stdout: text,
+      stderr: "",
+      payload: { app: st.activeApp, count: lines.length - 1, text, simulated: true },
+    };
+  }
   if (
     type === "install_app" ||
     type === "vibrate" ||

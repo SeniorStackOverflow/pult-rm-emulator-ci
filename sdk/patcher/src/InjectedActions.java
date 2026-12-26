@@ -84,6 +84,7 @@ public final class InjectedActions implements PultActions {
             return uninstallApp(firstNonEmpty(strOf(payloadJson, "app"), strOf(payloadJson, "package")));
         }
         if ("screenshot".equals(type)) return screenshot(payloadJson);
+        if ("ui_tree".equals(type)) return uiTree();
         if ("input".equals(type)) return inputCmd(payloadJson);
         if ("install_app".equals(type)) return installApp(payloadJson);
         if ("vibrate".equals(type)) return vibrate(PultClient.jsonInt(payloadJson, "durationMs", 400));
@@ -442,11 +443,29 @@ public final class InjectedActions implements PultActions {
                 if (text == null || text.isEmpty() || text.length() > 500) {
                     return PultResult.fail("input text requires 1..500 characters");
                 }
+                boolean isAscii = true;
                 for (int i = 0; i < text.length(); i++) {
                     char ch = text.charAt(i);
                     if (ch < 0x20 || ch > 0x7e) {
-                        return PultResult.fail("Для input text поддерживаются только печатные ASCII-символы");
+                        isAscii = false;
+                        break;
                     }
+                }
+                if (!isAscii) {
+                    PultResult clipRes = clipboardSet(text);
+                    if (clipRes.exitCode != 0) {
+                        return PultResult.fail("Не удалось скопировать текст в буфер для вставки: " + clipRes.stderr);
+                    }
+                    try {
+                        Thread.sleep(150L);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    ShizukuBridge.ExecResult pasteRes = ShizukuBridge.execText(new String[]{"input", "keyevent", "279"}, 10);
+                    if (pasteRes.exitCode == 0) {
+                        return PultResult.ok("input text pasted (utf8, " + text.length() + " chars)");
+                    }
+                    return new PultResult(pasteRes.exitCode, pasteRes.stdoutText(), pasteRes.stderr, "{}");
                 }
                 String encoded = text.replace(" ", "%s");
                 argv = new String[]{"input", "text", encoded};
@@ -474,6 +493,147 @@ public final class InjectedActions implements PultActions {
             return new PultResult(res.exitCode, res.stdoutText(), res.stderr, "{}");
         } catch (Throwable error) {
             return PultResult.fail(String.valueOf(error));
+        }
+    }
+
+    private static PultResult uiTree() {
+        if (!ShizukuBridge.isReady()) {
+            return PultResult.fail("Анализ UI-дерева (ui_tree) требует Shizuku (uid 2000). Запустите Shizuku и выдайте доступ.");
+        }
+        try {
+            String cmd = "uiautomator dump /data/local/tmp/pult_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/pult_ui.xml; rm -f /data/local/tmp/pult_ui.xml";
+            ShizukuBridge.ExecResult res = ShizukuBridge.execText(new String[]{"sh", "-c", cmd}, 20);
+            String xml = res.stdoutText();
+            if (xml == null || !xml.contains("<hierarchy")) {
+                return PultResult.fail("uiautomator не вернул разметку экрана"
+                        + (res.stderr != null && !res.stderr.trim().isEmpty() ? ": " + res.stderr.trim() : ""));
+            }
+            String parsed = parseUiHierarchyXml(xml);
+            int lineCount = 0;
+            String[] lines = parsed.split("\\r?\\n");
+            if (lines.length > 1) lineCount = lines.length - 1;
+            String payload = "{\"count\":" + lineCount + ",\"text\":\"" + PultClient.escape(parsed) + "\"}";
+            return new PultResult(0, parsed, "", payload);
+        } catch (Throwable error) {
+            return PultResult.fail(String.valueOf(error));
+        }
+    }
+
+    private static String parseUiHierarchyXml(String xml) {
+        StringBuilder out = new StringBuilder();
+        String app = "";
+        int pos = 0;
+        int idx = 0;
+        int listX1 = -1, listY1 = -1, listX2 = -1, listY2 = -1;
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        while (idx < 70) {
+            int start = xml.indexOf("<node ", pos);
+            if (start < 0) break;
+            int end = xml.indexOf('>', start);
+            if (end < 0) break;
+            String node = xml.substring(start, end + 1);
+            pos = end + 1;
+
+            String pkg = xmlAttr(node, "package");
+            if (app.isEmpty() && !pkg.isEmpty()) app = pkg;
+            String text = xmlAttr(node, "text");
+            String desc = xmlAttr(node, "content-desc");
+            String resRaw = xmlAttr(node, "resource-id");
+            int slash = resRaw.lastIndexOf('/');
+            String resId = slash >= 0 ? resRaw.substring(slash + 1) : resRaw;
+            String clsRaw = xmlAttr(node, "class");
+            int dot = clsRaw.lastIndexOf('.');
+            String cls = dot >= 0 ? clsRaw.substring(dot + 1) : clsRaw;
+            boolean clickable = "true".equals(xmlAttr(node, "clickable"));
+            boolean scrollable = "true".equals(xmlAttr(node, "scrollable"));
+            boolean editable = clsRaw.toLowerCase(Locale.US).contains("edittext");
+            String bounds = xmlAttr(node, "bounds");
+            int[] b = parseBounds(bounds);
+            if (b == null) continue;
+            int w = b[2] - b[0];
+            int h = b[3] - b[1];
+            if (w <= 0 || h <= 0) continue;
+
+            if (scrollable && (clsRaw.contains("RecyclerView") || clsRaw.contains("ListView"))) {
+                listX1 = b[0];
+                listY1 = b[1];
+                listX2 = b[2];
+                listY2 = b[3];
+            }
+            boolean isRowInList = listX1 >= 0
+                    && (clsRaw.endsWith("ViewGroup") || clsRaw.endsWith("LinearLayout") || clsRaw.endsWith("FrameLayout"))
+                    && w >= 250 && h >= 50 && h <= 260
+                    && b[1] >= listY1 && b[3] <= listY2;
+
+            if (text.isEmpty() && desc.isEmpty() && !editable && !scrollable && !isRowInList
+                    && !(clickable && w < 780 && h < 400)) {
+                continue;
+            }
+            int cx = (b[0] + b[2]) / 2;
+            int cy = (b[1] + b[3]) / 2;
+            String label = text;
+            if (!desc.isEmpty()) {
+                label = label.isEmpty() ? desc : (label + " / " + desc);
+            }
+            if (label.length() > 90) label = label.substring(0, 90);
+            StringBuilder flags = new StringBuilder();
+            if (clickable) flags.append("click");
+            if (scrollable) { if (flags.length() > 0) flags.append(','); flags.append("scroll"); }
+            if (editable) { if (flags.length() > 0) flags.append(','); flags.append("edit"); }
+            if (label.isEmpty() && isRowInList) { if (flags.length() > 0) flags.append(','); flags.append("row"); }
+
+            String key = cx + "," + cy + "," + label + "," + flags;
+            if (!seen.add(key)) continue;
+
+            idx++;
+            out.append('\n').append('[').append(idx).append("] (").append(cx).append(',').append(cy).append(')');
+            if (flags.length() > 0) out.append(" [").append(flags).append(']');
+            if (!label.isEmpty()) out.append(" \"").append(label).append('"');
+            else out.append(' ').append(cls);
+            if (!resId.isEmpty()) out.append(" #").append(resId);
+            out.append(" [").append(b[0]).append(',').append(b[1]).append("..").append(b[2]).append(',').append(b[3]).append(']');
+        }
+        String header = "App: " + (app.isEmpty() ? "unknown" : app) + " (" + idx + " elements)";
+        return idx > 0 ? header + out : header + "\n(нет видимых элементов)";
+    }
+
+    private static String xmlAttr(String node, String name) {
+        String key = name + "=\"";
+        int i = node.indexOf(key);
+        if (i < 0) return "";
+        int start = i + key.length();
+        int end = node.indexOf('"', start);
+        if (end < 0) return "";
+        return decodeXmlEntities(node.substring(start, end)).trim();
+    }
+
+    private static String decodeXmlEntities(String s) {
+        if (s.indexOf('&') < 0) return s;
+        return s.replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
+    }
+
+    private static int[] parseBounds(String bounds) {
+        if (bounds == null || !bounds.startsWith("[")) return null;
+        try {
+            int mid = bounds.indexOf("][");
+            if (mid < 0 || !bounds.endsWith("]")) return null;
+            String p1 = bounds.substring(1, mid);
+            String p2 = bounds.substring(mid + 2, bounds.length() - 1);
+            int c1 = p1.indexOf(',');
+            int c2 = p2.indexOf(',');
+            if (c1 < 0 || c2 < 0) return null;
+            return new int[]{
+                    Integer.parseInt(p1.substring(0, c1)),
+                    Integer.parseInt(p1.substring(c1 + 1)),
+                    Integer.parseInt(p2.substring(0, c2)),
+                    Integer.parseInt(p2.substring(c2 + 1))
+            };
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 

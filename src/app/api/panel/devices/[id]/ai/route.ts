@@ -28,7 +28,7 @@ export async function POST(
       goal,
       dryRun: body.dryRun === true,
       allowDangerous: body.allowDangerous === true,
-      maxSteps: typeof body.maxSteps === "number" ? body.maxSteps : 5,
+      maxSteps: typeof body.maxSteps === "number" ? body.maxSteps : 8,
       providerOverride: body.providerOverride,
       baseUrlOverride: body.baseUrlOverride,
       modelOverride: body.modelOverride,

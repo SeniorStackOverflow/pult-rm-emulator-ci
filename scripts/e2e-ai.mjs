@@ -228,13 +228,18 @@ try {
 
   // 7. Live HTTP mock Ollama server (/api/tags + 3-turn /api/chat ReAct loop)
   let ollamaTurns = 0;
-  mockOllama = await startMockServer(({ res, url }) => {
+  mockOllama = await startMockServer(({ res, url, body }) => {
     res.setHeader("content-type", "application/json");
     if (url.pathname === "/api/tags") {
       res.end(JSON.stringify({ models: [{ name: "qwen2.5:7b" }, { name: "llama3.2:3b" }] }));
       return;
     }
     if (url.pathname === "/api/chat") {
+      const sys = String(body?.messages?.[0]?.content || "");
+      if (sys.includes("ИИ-ПРОВЕРЯЮЩИЙ")) {
+        res.end(JSON.stringify({ message: { role: "assistant", content: JSON.stringify({ verified: true, reason: "Камера открыта", fixHint: "" }) } }));
+        return;
+      }
       ollamaTurns += 1;
       let reply;
       if (ollamaTurns === 1) {
@@ -270,7 +275,12 @@ try {
       maxSteps: 5,
     }),
   });
-  assert(ollamaRun.response.status === 200 && ollamaRun.data.steps?.length === 2, `Ollama run failed: ${JSON.stringify(ollamaRun.data)}`);
+  assert(
+    ollamaRun.response.status === 200 &&
+      ollamaRun.data.steps?.filter((s) => s.actionType !== "verify").length === 2 &&
+      ollamaRun.data.steps?.some((s) => s.actionType === "verify" && s.status === "verified"),
+    `Ollama run failed: ${JSON.stringify(ollamaRun.data)}`,
+  );
   assert(ollamaTurns === 3, `expected 3 Ollama turns, got ${ollamaTurns}`);
   assert(ollamaRun.data.device?.activeApp === "Камера", `expected activeApp=Камера after Ollama run, got ${ollamaRun.data.device?.activeApp}`);
 
@@ -425,7 +435,57 @@ try {
     await mockGroq.close();
   }
 
-  console.log("ai e2e ok (auth, isolation, key masking, SSRF, builtin planner, safety gates, Ollama/LM Studio/Gemini/Groq failover)");
+  // 10. Dedicated Verifier AI ("ИИ-проверяющий") rejects wrong screen ("Архив чатов") and approves after correction
+  let verifierCalls = 0;
+  let execCalls = 0;
+  const mockVerifier = await startMockServer(({ res, body }) => {
+    const sys = String(body?.messages?.[0]?.content || "");
+    res.setHeader("content-type", "application/json");
+    let reply;
+    if (sys.includes("ИИ-ПРОВЕРЯЮЩИЙ")) {
+      verifierCalls += 1;
+      reply = verifierCalls === 1
+        ? { verified: false, reason: "Открыт Архив чатов вместо обычной переписки", fixHint: "Нажми BACK и открой реальный чат ниже" }
+        : { verified: true, reason: "Открыта обычная переписка в Telegram", fixHint: "" };
+    } else {
+      execCalls += 1;
+      if (execCalls === 1) {
+        reply = { thought: "Открываю Telegram", done: false, action: { type: "launch_app", payload: { app: "org.telegram.messenger" } } };
+      } else if (execCalls === 2) {
+        reply = { thought: "Думаю, что уже готово", done: true, answer: "Открыто" };
+      } else if (execCalls === 3) {
+        reply = { thought: "Выхожу из архива и открываю обычный чат", done: false, action: { type: "input", payload: { mode: "keyevent", key: "BACK" } } };
+      } else {
+        reply = { thought: "Теперь открыта обычная переписка", done: true, answer: "Реальная переписка открыта." };
+      }
+    }
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }));
+  });
+  try {
+    await jsonApi("/api/panel/ai/config", ownerCookie, {
+      method: "PUT",
+      body: JSON.stringify({
+        provider: "openai_compat",
+        baseUrl: `${mockVerifier.url}/v1`,
+        model: "mock-exec-verifier",
+        apiKey: "",
+      }),
+    });
+    const vRun = await jsonApi(`/api/panel/devices/${simId}/ai`, ownerCookie, {
+      method: "POST",
+      body: JSON.stringify({ goal: "Открой любую переписку в Telegram", maxSteps: 8 }),
+    });
+    assert(vRun.response.status === 200 && vRun.data.ok === true, `verifier run failed: ${JSON.stringify(vRun.data)}`);
+    const vSteps = vRun.data.steps || [];
+    assert(verifierCalls === 2, `expected 2 verifier calls, got ${verifierCalls}`);
+    assert(vSteps.some((s) => s.actionType === "verify" && s.status === "rejected"), `expected rejected verify step: ${JSON.stringify(vSteps)}`);
+    assert(vSteps.some((s) => s.actionType === "verify" && s.status === "verified"), `expected verified verify step: ${JSON.stringify(vSteps)}`);
+    assert(vSteps.some((s) => s.actionType === "input" && s.payload?.key === "BACK"), "executor must correct itself via BACK after verifier rejection");
+  } finally {
+    await mockVerifier.close();
+  }
+
+  console.log("ai e2e ok (auth, isolation, key masking, SSRF, builtin planner, safety gates, Ollama/LM Studio/Gemini/Groq failover, verifier AI)");
 } finally {
   if (mockOllama) await mockOllama.close();
   if (mockOpenAi) await mockOpenAi.close();

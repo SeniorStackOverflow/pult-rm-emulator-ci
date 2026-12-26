@@ -66,7 +66,8 @@ export function validateCommandPayload(type: CommandType, payload: Record<string
     type === "notifications_list" ||
     type === "list_targets" ||
     type === "shizuku_status" ||
-    type === "shizuku_request"
+    type === "shizuku_request" ||
+    type === "ui_tree"
   ) {
     return {};
   }
