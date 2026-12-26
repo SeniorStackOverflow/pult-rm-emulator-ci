@@ -1,4 +1,4 @@
-import { isAllowedApkDownloadUrl, isValidPackageName, searchApkCatalog } from "@/lib/apkpure-catalog";
+import { isAllowedApkDownloadUrl, isValidPackageName, searchApkCatalog } from "@/lib/apk-catalog";
 import { requirePanel } from "@/lib/panel-auth";
 import {
   patcherAvailable,

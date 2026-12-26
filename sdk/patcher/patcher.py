@@ -608,7 +608,7 @@ def inspect_apk(apk_path):
             "Это неполный base.apk из Split-бандла (требуются сплиты: "
             + ", ".join(info["requiredSplitTypes"])
             + "; отсутствуют нативные библиотеки lib/). Android не установит такой APK — "
-            "загрузите полный .xapk/.apks или скачайте приложение через поиск APKPure."
+            "загрузите полный .xapk/.apks или скачайте приложение через встроенный каталог."
         )
     elif info["requiredSplitTypes"] or info["isSplitRequired"]:
         warnings.append(
@@ -2047,7 +2047,7 @@ def cmd_inject(args):
         req_str = ", ".join(insp["requiredSplitTypes"])
         raise SystemExit(
             f"Это неполный base.apk из Split-бандла (требуются сплиты: {req_str}; нет библиотек lib/). "
-            "Android отклонит его как несовместимый. Скачайте приложение через встроенный поиск APKPure "
+            "Android отклонит его как несовместимый. Скачайте приложение через встроенный каталог "
             "(загрузит полный XAPK и объединит в один APK) или загрузите полный .xapk/.apks."
         )
     for warn in insp["warnings"]:

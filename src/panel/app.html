@@ -1966,7 +1966,7 @@
       word-break: break-word;
     }
 
-    /* APKPure catalog search inside Patcher */
+    /* Built-in app catalog search inside Patcher */
     .patcher-source-tabs {
       display: inline-flex;
       gap: 4px;
@@ -4996,7 +4996,7 @@
       /* ---------- View 4: Patcher (/patcher) ---------- */
       const patcherStageLabels = {
         queued: "В очереди",
-        download: "Скачиваю с APKPure",
+        download: "Скачиваю из каталога",
         starting: "Запуск сборки",
         validate: "Проверка входного APK",
         decode: "Распаковка ресурсов и smali",
@@ -5195,7 +5195,7 @@
 
       function buildCatalogResultsHtml() {
         if (state.patcherCatalogLoading) {
-          return `<div class="muted small" style="margin-top:10px">Ищу приложения в APKPure…</div>`;
+          return `<div class="muted small" style="margin-top:10px">Ищу приложения в каталоге…</div>`;
         }
         if (state.patcherCatalogError) {
           return `<div class="banner err" role="alert" style="margin-top:10px;margin-bottom:0">${esc(state.patcherCatalogError)}</div>`;
@@ -5216,8 +5216,8 @@
           const metaParts = [];
           if (item.versionName) metaParts.push("v" + item.versionName);
           if (item.sizeBytes) metaParts.push(fmtBytes(item.sizeBytes));
-          const srcPill = item.apkpureAvailable
-            ? `<span class="pill on" style="padding:1px 6px;font-size:10.5px">APKPure</span>`
+          const srcPill = item.directAvailable
+            ? `<span class="pill on" style="padding:1px 6px;font-size:10.5px">Прямая загрузка</span>`
             : `<span class="pill" style="padding:1px 6px;font-size:10.5px">Каталог</span>`;
           return `
             <button class="catalog-item ${isSel ? "selected" : ""}" type="button" data-catalog-pick="${idx}" aria-pressed="${isSel ? "true" : "false"}">
@@ -5234,7 +5234,7 @@
       function buildCatalogSelectedHtml() {
         const sel = state.patcherCatalogSelected;
         if (!sel) return "";
-        const info = [sel.versionName ? "v" + sel.versionName : "", sel.sizeBytes ? fmtBytes(sel.sizeBytes) : "", sel.apkpureAvailable ? "APKPure" : "Aptoide"].filter(Boolean).join(" · ");
+        const info = [sel.versionName ? "v" + sel.versionName : "", sel.sizeBytes ? fmtBytes(sel.sizeBytes) : ""].filter(Boolean).join(" · ");
         return `
           <div class="catalog-selected-bar">
             <div style="min-width:0">
@@ -5285,7 +5285,7 @@
         const urlVal = state.patcherUrl || location.origin;
         const docJava = data.doctor && data.doctor.java && data.doctor.java.ok ? data.doctor.java.version : "";
         const hasJobs = (data.jobs || []).length > 0;
-        const isStore = state.patcherSource === "apkpure";
+        const isStore = state.patcherSource === "catalog";
         view.innerHTML = `
           <div class="topbar">
             <div class="row">
@@ -5298,7 +5298,7 @@
           <section class="card">
             <div class="patcher-source-tabs" role="tablist" aria-label="Источник APK">
               <button class="patcher-source-btn ${!isStore ? "active" : ""}" type="button" id="p-src-file" role="tab" aria-selected="${!isStore ? "true" : "false"}">Загрузить файл</button>
-              <button class="patcher-source-btn ${isStore ? "active" : ""}" type="button" id="p-src-apkpure" role="tab" aria-selected="${isStore ? "true" : "false"}">Найти в APKPure</button>
+              <button class="patcher-source-btn ${isStore ? "active" : ""}" type="button" id="p-src-catalog" role="tab" aria-selected="${isStore ? "true" : "false"}">Найти в каталоге</button>
             </div>
             ${!isStore ? `
             <div class="field">
@@ -5311,7 +5311,7 @@
             </div>
             ` : `
             <div class="field">
-              <label for="p-store-q">Поиск в APKPure (название или package ID)</label>
+              <label for="p-store-q">Поиск в каталоге (название или package ID)</label>
               <div class="inline-form">
                 <input id="p-store-q" type="search" autocomplete="off" maxlength="80" value="${esc(state.patcherCatalogQuery)}" placeholder="Например: youtube, telegram или org.fossify.math" />
                 <button class="btn" type="button" id="p-store-search" ${state.patcherCatalogLoading ? "disabled" : ""}>Найти</button>
@@ -6402,10 +6402,10 @@
             else state.localNote = "Найдено целей: " + state.localTargets.length + ". Они добавлены в список устройств.";
             renderPair();
           }
-          if (target.id === "p-src-file" || target.id === "p-src-apkpure") {
-            state.patcherSource = target.id === "p-src-apkpure" ? "apkpure" : "file";
+          if (target.id === "p-src-file" || target.id === "p-src-catalog") {
+            state.patcherSource = target.id === "p-src-catalog" ? "catalog" : "file";
             renderPatcher();
-            if (state.patcherSource === "apkpure") {
+            if (state.patcherSource === "catalog") {
               const qi = document.getElementById("p-store-q");
               if (qi) qi.focus();
             }
@@ -6450,10 +6450,10 @@
             return;
           }
           if (target.id === "pbuild") {
-            if (state.patcherSource === "apkpure") {
+            if (state.patcherSource === "catalog") {
               const sel = state.patcherCatalogSelected;
               if (!sel) {
-                toast("Сначала найдите и выберите приложение в APKPure", "err");
+                toast("Сначала найдите и выберите приложение в каталоге", "err");
                 return;
               }
               const enteredName = ((document.getElementById("dname2") || {}).value || "").trim();
@@ -6477,7 +6477,7 @@
               state.patcherLog = "";
               state.patcherLogOpen = false;
               state.error = "";
-              toast("Загрузка с APKPure и сборка запущены", "ok");
+              toast("Загрузка из каталога и сборка запущены", "ok");
               await patcherPoll();
               state.patcher = await api("/api/panel/patcher");
               updatePatcherLive();

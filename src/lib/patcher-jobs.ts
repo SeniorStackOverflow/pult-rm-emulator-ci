@@ -4,7 +4,7 @@ import { access, constants, mkdir, readFile, rm, stat, writeFile } from "node:fs
 import os from "node:os";
 import path from "node:path";
 import { sql } from "./db";
-import { downloadCatalogApkToDir, isAllowedApkDownloadUrl, isValidPackageName } from "./apkpure-catalog";
+import { downloadCatalogApkToDir, isAllowedApkDownloadUrl, isValidPackageName } from "./apk-catalog";
 import { emitUserUpdate } from "./events-bus";
 import { iso } from "./validate";
 
@@ -941,7 +941,7 @@ export async function startPatcherJob(input: {
 }
 
 /**
- * Фоновая задача: скачивает APK/XAPK из APKPure (или Aptoide fallback) прямо на сервер
+ * Фоновая задача: скачивает APK/XAPK из встроенного каталога прямо на сервер
  * и сразу запускает sdk/patcher/patcher.py inject с живым прогрессом и поддержкой отмены.
  */
 export async function startRemotePatcherJob(input: {
@@ -1079,7 +1079,7 @@ export async function startRemotePatcherJob(input: {
       .catch(() => {});
   };
 
-  // Register cancel handle immediately so user can cancel during APKPure download
+  // Register cancel handle immediately so user can cancel during catalog download
   children.set(id, {
     child: {} as ChildProcess,
     userId: input.userId,
@@ -1094,7 +1094,7 @@ export async function startRemotePatcherJob(input: {
   // Fire-and-forget download -> patch pipeline
   (async () => {
     try {
-      await appendLog(id, `[download] ищу и скачиваю ${pkg} с APKPure...\n`);
+      await appendLog(id, `[download] ищу и скачиваю ${pkg} из каталога...\n`);
       const dl = await downloadCatalogApkToDir({
         packageName: pkg,
         destDir: dir,
@@ -1265,7 +1265,7 @@ export async function startRemotePatcherJob(input: {
         await finalize("failed", "cancelled", 0, 130, null, "", "Отменено пользователем");
         return;
       }
-      const msg = err instanceof Error ? err.message : "Не удалось скачать APK с APKPure";
+      const msg = err instanceof Error ? err.message : "Не удалось скачать APK из каталога";
       await appendLog(id, `[fatal] ${msg}\n`).catch(() => {});
       await finalize("failed", "failed", 0, 1, null, "", msg);
     }

@@ -522,7 +522,7 @@ try {
   assert(deletedUser.response.status === 200, "DELETE /api/panel/users failed");
 }
 
-// APKPure catalog API auth, validation, SSRF protection & UI markers
+// Built-in app catalog API auth, validation, SSRF protection & UI markers
 const catUnauthGet = await raw("/api/panel/patcher/catalog?q=youtube", { headers: { "x-pult-panel": "1" } });
 assert(catUnauthGet.status === 401, `catalog GET unauth expected 401, got ${catUnauthGet.status}`);
 const catUnauthPost = await raw("/api/panel/patcher/catalog", {
@@ -544,6 +544,6 @@ const catSsrf = await jsonApi("/api/panel/patcher/catalog", cookie, {
 });
 assert(catSsrf.response.status === 400, `catalog SSRF fallbackUrl expected 400, got ${catSsrf.response.status}`);
 const patcherPageHtml = await (await raw("/patcher", { headers: { cookie } })).text();
-assert(patcherPageHtml.includes("p-src-apkpure") && patcherPageHtml.includes("APKPure"), "patcher HTML missing APKPure search UI");
+assert(patcherPageHtml.includes("p-src-catalog") && patcherPageHtml.includes("Найти в каталоге"), "patcher HTML missing catalog search UI");
 
-console.log("ui e2e ok (pages, a11y, contrast, SSE, device/file lifecycle, simulator, patcher v2 + APKPure + bundle + accounts)");
+console.log("ui e2e ok (pages, a11y, contrast, SSE, device/file lifecycle, simulator, patcher v2 + catalog + bundle + accounts)");

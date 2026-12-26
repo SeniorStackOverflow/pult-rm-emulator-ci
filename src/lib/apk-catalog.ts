@@ -4,12 +4,13 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 
 /**
- * Поиск приложений и потоковая загрузка APK/XAPK из APKPure (CDN winudf.com)
- * с резервным поиском/фолбэком по открытому каталогу Aptoide и строгим allowlist доменов.
+ * Поиск приложений и потоковая загрузка APK/XAPK из встроенного каталога
+ * со строгим allowlist доменов.
  */
 
 export const SAFE_APK_PACKAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._]{2,150}$/;
 const ALLOWED_APK_HOST_RE = /(?:^|\.)(?:winudf\.com|apkpure\.net|apkpure\.com|cdnpure\.com|aptoide\.com)$/i;
+const DEFAULT_DIRECT_BASE = "https://d.apkpure.net/b";
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -20,12 +21,12 @@ export type CatalogAppItem = {
   sizeBytes: number | null;
   icon: string;
   fileName: string;
-  source: "apkpure" | "aptoide";
-  apkpureAvailable: boolean;
+  source: "catalog" | "mirror";
+  directAvailable: boolean;
   fallbackUrl: string;
 };
 
-export type ApkPureProbe = {
+export type CatalogProbe = {
   downloadUrl: string;
   fileName: string;
   sizeBytes: number | null;
@@ -37,7 +38,7 @@ export type DownloadedCatalogApk = {
   fileName: string;
   sizeBytes: number;
   sha256: string;
-  source: "apkpure" | "aptoide";
+  source: "catalog" | "mirror";
 };
 
 export function isValidPackageName(value: string): boolean {
@@ -64,6 +65,7 @@ function sanitizeFileName(raw: string, fallback: string): string {
   const cleaned = raw
     .replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, "_")
     .replace(/\s+/g, "_")
+    .replace(/_[a-z]+pure(?=\.(?:apk|xapk|apks)$)/i, "")
     .trim()
     .slice(0, 140);
   if (!cleaned) return fallback;
@@ -71,7 +73,7 @@ function sanitizeFileName(raw: string, fallback: string): string {
 }
 
 function parseVersionFromFilename(fileName: string): string {
-  const m = /_(\d+(?:\.\d+)+[a-zA-Z0-9._-]*?)_APKPure\.(?:apk|xapk)$/i.exec(fileName);
+  const m = /_(\d+(?:\.\d+)+[a-zA-Z0-9._-]*?)(?:_[a-zA-Z0-9]+)?\.(?:apk|xapk)$/i.exec(fileName);
   return m ? m[1] : "";
 }
 
@@ -103,10 +105,10 @@ async function fetchWithTimeout(
   }
 }
 
-export function selectBestApkPureProbe(
-  apk: ApkPureProbe | null,
-  xapk: ApkPureProbe | null,
-): ApkPureProbe | null {
+export function selectBestCatalogProbe(
+  apk: CatalogProbe | null,
+  xapk: CatalogProbe | null,
+): CatalogProbe | null {
   if (apk && xapk) {
     if (
       xapk.ext === ".xapk" &&
@@ -122,16 +124,18 @@ export function selectBestApkPureProbe(
   return apk ?? xapk;
 }
 
-export async function probeApkPurePackage(
+export async function probeCatalogPackage(
   packageName: string,
   timeoutMs = 7_000,
   outerSignal?: AbortSignal,
-): Promise<ApkPureProbe | null> {
+): Promise<CatalogProbe | null> {
   const pkg = packageName.trim();
   if (!isValidPackageName(pkg)) return null;
 
-  const probeKind = async (kind: "APK" | "XAPK"): Promise<ApkPureProbe | null> => {
-    const url = `https://d.apkpure.net/b/${kind}/${encodeURIComponent(pkg)}?version=latest`;
+  const directBase = (process.env.PULT_CATALOG_DIRECT_URL?.trim() || DEFAULT_DIRECT_BASE).replace(/\/$/, "");
+
+  const probeKind = async (kind: "APK" | "XAPK"): Promise<CatalogProbe | null> => {
+    const url = `${directBase}/${kind}/${encodeURIComponent(pkg)}?version=latest`;
     try {
       const res = await fetchWithTimeout(
         url,
@@ -157,7 +161,7 @@ export async function probeApkPurePackage(
   };
 
   const [apk, xapk] = await Promise.all([probeKind("APK"), probeKind("XAPK")]);
-  return selectBestApkPureProbe(apk, xapk);
+  return selectBestCatalogProbe(apk, xapk);
 }
 
 export async function searchApkCatalog(rawQuery: string): Promise<CatalogAppItem[]> {
@@ -182,8 +186,8 @@ export async function searchApkCatalog(rawQuery: string): Promise<CatalogAppItem
       sizeBytes: null,
       icon: "",
       fileName: `${q}.apk`,
-      source: "apkpure",
-      apkpureAvailable: false,
+      source: "catalog",
+      directAvailable: false,
       fallbackUrl: "",
     });
   }
@@ -221,8 +225,8 @@ export async function searchApkCatalog(rawQuery: string): Promise<CatalogAppItem
           sizeBytes,
           icon,
           fileName: sanitizeFileName(`${name}${ver ? `_${ver}` : ""}.apk`, `${pkg}.apk`),
-          source: "aptoide",
-          apkpureAvailable: false,
+          source: "mirror",
+          directAvailable: false,
           fallbackUrl,
         });
       }
@@ -233,17 +237,17 @@ export async function searchApkCatalog(rawQuery: string): Promise<CatalogAppItem
     }
   }
 
-  // Enrich top 4 results in parallel with live APKPure metadata (filename/version/size)
+  // Enrich top 4 results in parallel with live direct catalog metadata (filename/version/size)
   const enrichTargets = items.slice(0, 4);
   await Promise.all(
     enrichTargets.map(async (item) => {
-      const probe = await probeApkPurePackage(item.packageName, 2_800);
+      const probe = await probeCatalogPackage(item.packageName, 2_800);
       if (!probe) return;
-      item.apkpureAvailable = true;
-      item.source = "apkpure";
-      item.fileName = probe.fileName;
-      if (probe.sizeBytes) item.sizeBytes = probe.sizeBytes;
+      item.directAvailable = true;
+      item.source = "catalog";
       const pv = parseVersionFromFilename(probe.fileName);
+      item.fileName = sanitizeFileName(probe.fileName, item.fileName);
+      if (probe.sizeBytes) item.sizeBytes = probe.sizeBytes;
       if (pv) item.versionName = pv;
     }),
   );
@@ -366,7 +370,7 @@ export async function downloadCatalogApkToDir(params: {
   fallbackUrl?: string;
   maxBytes: number;
   signal?: AbortSignal;
-  onProgress?: (downloaded: number, total: number | null, source: "apkpure" | "aptoide") => void;
+  onProgress?: (downloaded: number, total: number | null, source: "catalog" | "mirror") => void;
 }): Promise<DownloadedCatalogApk> {
   const pkg = params.packageName.trim();
   if (!isValidPackageName(pkg)) {
@@ -375,8 +379,8 @@ export async function downloadCatalogApkToDir(params: {
 
   let lastErr: unknown = null;
 
-  // 1. Primary: APKPure direct CDN (d.apkpure.net -> data.winudf.com)
-  const probe = await probeApkPurePackage(pkg, 10_000, params.signal);
+  // 1. Primary direct catalog mirror
+  const probe = await probeCatalogPackage(pkg, 10_000, params.signal);
   if (probe) {
     const destPath = path.join(params.destDir, `input${probe.ext}`);
     try {
@@ -385,14 +389,14 @@ export async function downloadCatalogApkToDir(params: {
         destPath,
         maxBytes: params.maxBytes,
         signal: params.signal,
-        onProgress: (dl, total) => params.onProgress?.(dl, total ?? probe.sizeBytes, "apkpure"),
+        onProgress: (dl, total) => params.onProgress?.(dl, total ?? probe.sizeBytes, "catalog"),
       });
       return {
         inputPath: destPath,
         fileName: probe.fileName,
         sizeBytes: done.sizeBytes,
         sha256: done.sha256,
-        source: "apkpure",
+        source: "catalog",
       };
     } catch (err) {
       if (params.signal?.aborted) throw new Error("cancelled");
@@ -400,7 +404,7 @@ export async function downloadCatalogApkToDir(params: {
     }
   }
 
-  // 2. Fallback: validated Aptoide URL if provided
+  // 2. Fallback catalog mirror
   if (params.fallbackUrl && isAllowedApkDownloadUrl(params.fallbackUrl)) {
     const destPath = path.join(params.destDir, "input.apk");
     const done = await streamUrlToFile({
@@ -408,18 +412,18 @@ export async function downloadCatalogApkToDir(params: {
       destPath,
       maxBytes: params.maxBytes,
       signal: params.signal,
-      onProgress: (dl, total) => params.onProgress?.(dl, total, "aptoide"),
+      onProgress: (dl, total) => params.onProgress?.(dl, total, "mirror"),
     });
     return {
       inputPath: destPath,
       fileName: sanitizeFileName(`${pkg}.apk`, `${pkg}.apk`),
       sizeBytes: done.sizeBytes,
       sha256: done.sha256,
-      source: "aptoide",
+      source: "mirror",
     };
   }
 
   throw lastErr instanceof Error
     ? lastErr
-    : new Error(`Не удалось найти «${pkg}» на APKPure — попробуйте загрузить APK вручную`);
+    : new Error(`Не удалось найти «${pkg}» в каталоге — попробуйте загрузить APK вручную`);
 }
