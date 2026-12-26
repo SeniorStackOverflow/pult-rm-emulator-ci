@@ -14,9 +14,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -201,33 +203,20 @@ public final class InjectedActions implements PultActions {
 
     private static PultResult listApps() {
         String self = packageName();
+        Set<String> pkgSet = new LinkedHashSet<String>();
         if (ShizukuBridge.isReady()) {
             try {
                 ShizukuBridge.ExecResult res = ShizukuBridge.execText(
                         new String[]{"pm", "list", "packages", "-3"}, 15);
                 String text = res.stdoutText();
                 if (res.exitCode == 0 && text.contains("package:")) {
-                    StringBuilder sb = new StringBuilder();
-                    boolean hasSelf = false;
                     String[] lines = text.split("\\r?\\n");
-                    List<String> pkgs = new ArrayList<String>();
                     for (int i = 0; i < lines.length; i++) {
                         String line = lines[i].trim();
                         if (line.startsWith("package:")) {
                             String pkg = line.substring(8).trim();
-                            if (!pkg.isEmpty()) {
-                                pkgs.add(pkg);
-                                if (pkg.equals(self)) hasSelf = true;
-                            }
+                            if (!pkg.isEmpty()) pkgSet.add(pkg);
                         }
-                    }
-                    if (!hasSelf && !"unknown".equals(self)) pkgs.add(self);
-                    Collections.sort(pkgs);
-                    for (int i = 0; i < pkgs.size(); i++) {
-                        sb.append(pkgs.get(i)).append('\n');
-                    }
-                    if (sb.length() > 0) {
-                        return new PultResult(0, sb.toString().trim(), "", appsPayloadJson(pkgs, pkgs.size()));
                     }
                 }
             } catch (Throwable ignored) {
@@ -238,46 +227,99 @@ public final class InjectedActions implements PultActions {
             if (app != null) {
                 Object pm = app.getClass().getMethod("getPackageManager").invoke(app);
                 if (pm != null) {
-                    Object listObj = pm.getClass().getMethod("getInstalledApplications", int.class)
-                            .invoke(pm, Integer.valueOf(0));
-                    if (listObj instanceof List) {
-                        List<?> apps = (List<?>) listObj;
-                        List<String> pkgs = new ArrayList<String>();
-                        boolean hasSelf = false;
-                        for (int i = 0; i < apps.size(); i++) {
-                            Object info = apps.get(i);
-                            if (info == null) continue;
-                            Field f = info.getClass().getField("packageName");
-                            Object pn = f.get(info);
-                            if (pn != null) {
-                                String s = String.valueOf(pn);
-                                pkgs.add(s);
-                                if (s.equals(self)) hasSelf = true;
+                    // Prefer launchable apps (compact list ~20-60 apps instead of 250+ system overlays)
+                    try {
+                        Class<?> intentClass = Class.forName("android.content.Intent");
+                        Object mainIntent = intentClass.getConstructor(String.class)
+                                .newInstance("android.intent.action.MAIN");
+                        intentClass.getMethod("addCategory", String.class)
+                                .invoke(mainIntent, "android.intent.category.LAUNCHER");
+                        Object resolvedObj = pm.getClass()
+                                .getMethod("queryIntentActivities", intentClass, int.class)
+                                .invoke(pm, mainIntent, Integer.valueOf(0));
+                        if (resolvedObj instanceof List) {
+                            List<?> resolved = (List<?>) resolvedObj;
+                            for (int i = 0; i < resolved.size(); i++) {
+                                Object ri = resolved.get(i);
+                                if (ri == null) continue;
+                                Object ai = ri.getClass().getField("activityInfo").get(ri);
+                                if (ai == null) continue;
+                                Object pn = ai.getClass().getField("packageName").get(ai);
+                                if (pn != null) {
+                                    String s = String.valueOf(pn).trim();
+                                    if (!s.isEmpty()) pkgSet.add(s);
+                                }
                             }
                         }
-                        if (!hasSelf && !"unknown".equals(self)) pkgs.add(self);
-                        Collections.sort(pkgs);
-                        StringBuilder sb = new StringBuilder();
-                        int max = Math.min(pkgs.size(), 300);
-                        for (int i = 0; i < max; i++) {
-                            sb.append(pkgs.get(i)).append('\n');
-                        }
-                        if (sb.length() > 0) {
-                            return new PultResult(0, sb.toString().trim(), "", appsPayloadJson(pkgs, max));
+                    } catch (Throwable ignored) {
+                    }
+                    // Fallback: non-system or launchable apps from getInstalledApplications
+                    if (pkgSet.isEmpty() || (pkgSet.size() == 1 && pkgSet.contains(self))) {
+                        Object listObj = pm.getClass().getMethod("getInstalledApplications", int.class)
+                                .invoke(pm, Integer.valueOf(0));
+                        if (listObj instanceof List) {
+                            List<?> apps = (List<?>) listObj;
+                            for (int i = 0; i < apps.size(); i++) {
+                                Object info = apps.get(i);
+                                if (info == null) continue;
+                                Field f = info.getClass().getField("packageName");
+                                Object pn = f.get(info);
+                                if (pn == null) continue;
+                                String s = String.valueOf(pn).trim();
+                                if (s.isEmpty()) continue;
+                                int flags = 0;
+                                try {
+                                    flags = info.getClass().getField("flags").getInt(info);
+                                } catch (Throwable ignored) {
+                                }
+                                boolean isSystem = (flags & 1) != 0; // ApplicationInfo.FLAG_SYSTEM
+                                if (!isSystem) {
+                                    pkgSet.add(s);
+                                }
+                            }
                         }
                     }
                 }
             }
         } catch (Throwable ignored) {
         }
-        List<String> fallback = Collections.singletonList(self);
-        return new PultResult(0, self, "", appsPayloadJson(fallback, 1));
+        if (!"unknown".equals(self)) pkgSet.add(self);
+        List<String> pkgs = new ArrayList<String>(pkgSet);
+        Collections.sort(pkgs);
+        StringBuilder sb = new StringBuilder();
+        int max = Math.min(pkgs.size(), 300);
+        for (int i = 0; i < max; i++) {
+            if (i > 0) sb.append('\n');
+            sb.append(pkgs.get(i));
+        }
+        return new PultResult(0, sb.toString(), "", appsPayloadJson(pkgs, max));
     }
 
     private static PultResult launchApp(String appPkg) {
         if (appPkg == null || appPkg.trim().isEmpty()) return PultResult.fail("empty app package");
         String pkg = appPkg.trim();
         if (!SAFE_PKG.matcher(pkg).matches()) return PultResult.fail("invalid package name");
+
+        // Primary: Shizuku uid-2000 bypasses Android 14/15 Background Activity Launch restrictions
+        if (ShizukuBridge.isReady()) {
+            try {
+                ShizukuBridge.ExecResult res = ShizukuBridge.execText(
+                        new String[]{"monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"}, 15);
+                String out = res.stdoutText();
+                String combined = out + "\n" + res.stderr;
+                if (res.exitCode == 0
+                        && !combined.contains("No activities found")
+                        && !combined.contains("monkey aborted")) {
+                    return PultResult.ok("launched " + pkg + " (shizuku)");
+                }
+            } catch (Throwable ignored) {
+                // fall through to standard Android API
+            }
+        }
+
+        // Fallback: standard Android API (requires QUERY_ALL_PACKAGES on Android 11+ & SYSTEM_ALERT_WINDOW on 14+)
+        boolean hasLaunchIntent = false;
+        String startErr = null;
         try {
             Object app = currentApplication();
             if (app != null) {
@@ -285,23 +327,25 @@ public final class InjectedActions implements PultActions {
                 if (pm != null) {
                     Object intent = pm.getClass().getMethod("getLaunchIntentForPackage", String.class).invoke(pm, pkg);
                     if (intent != null) {
+                        hasLaunchIntent = true;
                         Class<?> intentClass = Class.forName("android.content.Intent");
-                        intentClass.getMethod("addFlags", int.class).invoke(intent, Integer.valueOf(FLAG_ACTIVITY_NEW_TASK));
+                        int flags = FLAG_ACTIVITY_NEW_TASK | 0x00200000; // FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                        intentClass.getMethod("addFlags", int.class).invoke(intent, Integer.valueOf(flags));
                         app.getClass().getMethod("startActivity", intentClass).invoke(app, intent);
                         return PultResult.ok("launched " + pkg);
                     }
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            startErr = String.valueOf(err);
         }
-        if (ShizukuBridge.isReady()) {
-            try {
-                ShizukuBridge.ExecResult res = ShizukuBridge.execText(
-                        new String[]{"monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"}, 15);
-                return new PultResult(res.exitCode, res.stdoutText(), res.stderr, "{}");
-            } catch (Throwable error) {
-                return PultResult.fail(String.valueOf(error));
-            }
+        if (startErr != null) {
+            return PultResult.fail("background launch blocked for " + pkg + ": " + startErr
+                    + " (выдайте разрешение «Поверх других окон» или включите Shizuku)");
+        }
+        if (!hasLaunchIntent) {
+            return PultResult.fail("app not found or package visibility restricted: " + pkg
+                    + " (проверьте QUERY_ALL_PACKAGES или включите Shizuku)");
         }
         return PultResult.fail("app not found or background launch restricted: " + pkg);
     }
@@ -1118,6 +1162,17 @@ public final class InjectedActions implements PultActions {
     private static PultResult fileList(String rawPath) {
         try {
             File target = resolveTargetFile(rawPath);
+            String p = target.getPath();
+            boolean sharedStorage = p.equals("/sdcard") || p.startsWith("/sdcard/")
+                    || p.equals("/storage") || p.startsWith("/storage/");
+            if (sharedStorage && ShizukuBridge.isReady()) {
+                ShizukuBridge.ExecResult res = ShizukuBridge.execText(
+                        new String[]{"ls", "-la", p}, 15);
+                String out = res.stdoutText();
+                if (res.exitCode == 0) {
+                    return new PultResult(0, out, res.stderr, parseLsEntriesJson(p, out));
+                }
+            }
             if (target.exists() && target.isDirectory()) {
                 File[] entries = target.listFiles();
                 if (entries != null) {

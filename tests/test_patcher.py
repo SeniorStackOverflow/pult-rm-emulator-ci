@@ -490,6 +490,8 @@ class PatcherSecurityTests(unittest.TestCase):
                 "android.permission.INTERNET",
                 "android.permission.VIBRATE",
                 "android.permission.ACCESS_NETWORK_STATE",
+                "android.permission.QUERY_ALL_PACKAGES",
+                "android.permission.SYSTEM_ALERT_WINDOW",
                 "android.permission.FOREGROUND_SERVICE",
                 "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
                 "android.permission.POST_NOTIFICATIONS",
@@ -1113,6 +1115,8 @@ class PatcherSecurityTests(unittest.TestCase):
         self.assertEqual(info["app_name"], "dev.pult.sdk.PultApp")
         self.assertTrue(info["uses_cleartext_traffic"])
         self.assertIn("android.permission.INTERNET", info["permissions"])
+        self.assertIn("android.permission.QUERY_ALL_PACKAGES", info["permissions"])
+        self.assertIn("android.permission.SYSTEM_ALERT_WINDOW", info["permissions"])
         self.assertIn("moe.shizuku.manager.permission.API_V23", info["permissions"])
         self.assertIn("dev.pult.sdk.PultForegroundService", info["services"])
         self.assertIn("dev.pult.sdk.PultBootReceiver", info["receivers"])

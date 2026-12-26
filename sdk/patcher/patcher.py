@@ -1129,6 +1129,8 @@ def patch_manifest_and_hook(
         "android.permission.INTERNET",
         "android.permission.VIBRATE",
         "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.QUERY_ALL_PACKAGES",
+        "android.permission.SYSTEM_ALERT_WINDOW",
     ]
     if enable_shizuku:
         wanted_perms.append("moe.shizuku.manager.permission.API_V23")
