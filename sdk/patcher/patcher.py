@@ -968,21 +968,71 @@ def read_min_sdk(decoded):
 
 def choose_smali_dir(decoded, min_sdk):
     """Куда класть smali SDK: новый dex-слот (native multidex) или основной classes.dex."""
-    dirs = sorted(d for d in os.listdir(decoded) if d == "smali" or d.startswith("smali_classes"))
+    entries = os.listdir(decoded) if os.path.isdir(decoded) else []
+    smali_dirs = sorted(d for d in entries if d == "smali" or d.startswith("smali_classes"))
+    raw_dexes = sorted(d for d in entries if re.fullmatch(r"classes\d*\.dex", d))
     if min_sdk >= 21:
-        if not dirs:
+        if not smali_dirs and not raw_dexes:
             return "smali"
-        idx = 2
-        for d in dirs:
+        max_idx = 1
+        for d in smali_dirs:
             m = re.fullmatch(r"smali_classes(\d+)", d)
             if m:
-                idx = max(idx, int(m.group(1)) + 1)
-        return f"smali_classes{idx}"
+                max_idx = max(max_idx, int(m.group(1)))
+        for d in raw_dexes:
+            m = re.fullmatch(r"classes(\d+)\.dex", d)
+            if m:
+                max_idx = max(max_idx, int(m.group(1)))
+        return f"smali_classes{max_idx + 1}"
     return "smali"
 
 
-def _strip_final_from_class(decoded, full_class_name):
-    """Убирает модификатор final у родного Application-класса, чтобы PultApp мог от него наследоваться."""
+def _read_uleb128(data, pos):
+    result = 0
+    shift = 0
+    while pos < len(data):
+        b = data[pos]
+        pos += 1
+        result |= (b & 0x7F) << shift
+        if (b & 0x80) == 0:
+            break
+        shift += 7
+    return result, pos
+
+
+def _dex_class_access_flags(data, descriptor_bytes):
+    """Возвращает access_flags класса из сырого DEX, если найден, иначе None."""
+    if len(data) < 112 or data[:4] != b"dex\n":
+        return None
+    if descriptor_bytes not in data:
+        return None
+    try:
+        string_ids_size, string_ids_off = struct.unpack_from("<II", data, 56)
+        type_ids_size, type_ids_off = struct.unpack_from("<II", data, 64)
+        class_defs_size, class_defs_off = struct.unpack_from("<II", data, 96)
+        for i in range(class_defs_size):
+            off = class_defs_off + i * 32
+            if off + 8 > len(data):
+                break
+            class_idx, access_flags = struct.unpack_from("<II", data, off)
+            if class_idx >= type_ids_size:
+                continue
+            desc_idx = struct.unpack_from("<I", data, type_ids_off + class_idx * 4)[0]
+            if desc_idx >= string_ids_size:
+                continue
+            str_data_off = struct.unpack_from("<I", data, string_ids_off + desc_idx * 4)[0]
+            str_len, pos = _read_uleb128(data, str_data_off)
+            raw = data[pos : pos + str_len]
+            if raw == descriptor_bytes:
+                return access_flags
+    except struct.error:
+        return None
+    return None
+
+
+def _strip_final_from_class(decoded, full_class_name, min_sdk=28):
+    """Убирает модификатор final у родного Application-класса, чтобы PultApp мог от него наследоваться.
+    В быстром режиме (--no-src) разбирает ТОЛЬКО тот один classes*.dex, где реально стоит final."""
     rel = full_class_name.replace(".", os.sep) + ".smali"
     for entry in sorted(os.listdir(decoded)):
         if not (entry == "smali" or entry.startswith("smali_classes")):
@@ -1005,6 +1055,32 @@ def _strip_final_from_class(decoded, full_class_name):
                 f.writelines(lines)
             print(f"  [hook] снят модификатор final с {full_class_name}", flush=True)
             return True
+
+    # Fast --no-src fallback: inspect raw classes*.dex directly
+    descriptor = ("L" + full_class_name.replace(".", "/") + ";").encode("utf-8")
+    for entry in sorted(os.listdir(decoded)):
+        if not re.fullmatch(r"classes\d*\.dex", entry):
+            continue
+        dex_path = os.path.join(decoded, entry)
+        with open(dex_path, "rb") as f:
+            data = f.read()
+        flags = _dex_class_access_flags(data, descriptor)
+        if flags is None:
+            continue
+        if (flags & 0x0010) == 0:
+            # Not final — no need to touch this DEX at all!
+            return False
+        m = re.fullmatch(r"classes(\d*)\.dex", entry)
+        target_smali_dir = "smali" if not m.group(1) else f"smali_classes{m.group(1)}"
+        out_dir = os.path.join(decoded, target_smali_dir)
+        print(f"  [hook] {full_class_name} имеет final в {entry} — разбираю только этот dex", flush=True)
+        driver_cls = ensure_baksmali_driver()
+        java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
+        os.makedirs(out_dir, exist_ok=True)
+        sh([java, "-Xmx1024m", "-cp", APKTOOL + os.pathsep + driver_cls,
+            "BaksmaliDriver", dex_path, out_dir, str(max(14, min_sdk))])
+        os.remove(dex_path)
+        return _strip_final_from_class(decoded, full_class_name, min_sdk=min_sdk)
     return False
 
 
@@ -1145,7 +1221,7 @@ def patch_manifest_and_hook(
     # super-класс PultApp: родной Application приложения или базовый
     if resolved_orig:
         super_cls = resolved_orig
-        _strip_final_from_class(decoded, super_cls)
+        _strip_final_from_class(decoded, super_cls, min_sdk=min_sdk)
         print(f"  [manifest] application: {orig_name} -> PultApp (extends {super_cls})", flush=True)
     else:
         super_cls = "android.app.Application"
@@ -1282,10 +1358,11 @@ def verify_output(
 ):
     pult_pkg = validate_pult_package(pult_pkg)
     pult_class = f"{pult_pkg}.PultApp"
+    pkg_slash = pult_pkg.replace(".", "/")
     pkg_dir = os.path.join(*pult_pkg.split("."))
     print("* самопроверка результата", flush=True)
     check = os.path.join(workdir, "verify-decoded")
-    apktool("d", "-f", "-o", check, out_apk)
+    apktool("d", "-f", "-s", "-o", check, out_apk)
     with open(os.path.join(check, "AndroidManifest.xml"), encoding="utf-8") as f:
         text = f.read()
     assert pult_class in text, f"{pult_class} отсутствует в манифесте результата"
@@ -1297,7 +1374,30 @@ def verify_output(
     if autostart:
         assert f"{pult_pkg}.PultBootReceiver" in text, "PultBootReceiver отсутствует в манифесте результата"
         assert "android.permission.RECEIVE_BOOT_COMPLETED" in text, "RECEIVE_BOOT_COMPLETED отсутствует в манифесте результата"
-    found = globmod.glob(os.path.join(check, "smali*", pkg_dir, "*.smali"))
+
+    marker = f"L{pkg_slash}/PultApp;".encode("utf-8")
+    smali_verify = os.path.join(check, "sdk-verify-smali")
+    os.makedirs(smali_verify, exist_ok=True)
+    driver_cls = ensure_baksmali_driver()
+    java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
+    min_sdk = read_min_sdk(check)
+    matched_dexes = 0
+    with zipfile.ZipFile(out_apk, "r") as zf:
+        for entry in sorted(zf.namelist()):
+            if not re.fullmatch(r"classes\d*\.dex", entry):
+                continue
+            dex_bytes = zf.read(entry)
+            if marker not in dex_bytes:
+                continue
+            matched_dexes += 1
+            dex_tmp = os.path.join(check, f"verify-{entry}")
+            with open(dex_tmp, "wb") as df:
+                df.write(dex_bytes)
+            sh([java, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
+                "BaksmaliDriver", dex_tmp, smali_verify, str(max(14, min_sdk))])
+    assert matched_dexes > 0, f"{pult_class} не найден ни в одном classes*.dex результата"
+
+    found = globmod.glob(os.path.join(smali_verify, pkg_dir, "*.smali"))
     names = sorted(os.path.basename(p) for p in found)
     expected = {
         "PultApp.smali", "Injected.smali", "InjectedActions.smali",
@@ -1543,8 +1643,20 @@ def cmd_inject(args):
     decoded = os.path.join(tmp, "decoded")
 
     emit_stage("decode", 15, f"декодирую {target_apk}")
-    apktool("d", "-f", "-o", decoded, target_apk)
-    min_sdk = read_min_sdk(decoded)
+    fast_dex = not bool(args.rules)
+    if fast_dex:
+        apktool("d", "-f", "-s", "-o", decoded, target_apk)
+        min_sdk = read_min_sdk(decoded)
+        if min_sdk < 21:
+            print(f"  minSdk {min_sdk} < 21 — нужен полный разбор smali", flush=True)
+            fast_dex = False
+            apktool("d", "-f", "-o", decoded, target_apk)
+            min_sdk = read_min_sdk(decoded)
+        else:
+            print(f"  [fast] режим без разбора исходных dex (minSdk: {min_sdk})", flush=True)
+    else:
+        apktool("d", "-f", "-o", decoded, target_apk)
+        min_sdk = read_min_sdk(decoded)
     print(f"  minSdk: {min_sdk}", flush=True)
 
     if args.rules:
@@ -1573,6 +1685,14 @@ def cmd_inject(args):
     has_binder_container = bool(
         globmod.glob(os.path.join(decoded, "smali*", "moe", "shizuku", "api", "BinderContainer.smali"))
     )
+    if not has_binder_container and os.path.isdir(decoded):
+        bc_marker = b"Lmoe/shizuku/api/BinderContainer;"
+        for entry in os.listdir(decoded):
+            if re.fullmatch(r"classes\d*\.dex", entry):
+                with open(os.path.join(decoded, entry), "rb") as df:
+                    if bc_marker in df.read():
+                        has_binder_container = True
+                        break
     count = 0
     for path in globmod.glob(os.path.join(smali, "**", "*.smali"), recursive=True):
         rel = os.path.relpath(path, smali)

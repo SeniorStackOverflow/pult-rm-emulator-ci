@@ -130,7 +130,7 @@ const PATCHER_SCRIPT = process.env.PULT_PATCHER_SCRIPT || path.join(REPO_ROOT, "
 const JOB_TTL_MS = 6 * 60 * 60 * 1000;
 const KEEP_JOBS = 20;
 const MAX_CONCURRENCY = Math.max(1, Number(process.env.PULT_PATCHER_CONCURRENCY || 1));
-const JOB_TIMEOUT_MS = Math.max(10_000, Number(process.env.PULT_PATCHER_TIMEOUT_MS || 5 * 60 * 1000));
+const JOB_TIMEOUT_MS = Math.max(10_000, Number(process.env.PULT_PATCHER_TIMEOUT_MS || 15 * 60 * 1000));
 const DOCTOR_CACHE_MS = 30_000;
 const JOB_ID_RE = /^pj[a-z0-9]+$/i;
 const STAGE_LINE_RE = /^::stage::([a-z0-9_-]+)\s+(\d{1,3})$/i;
@@ -823,15 +823,26 @@ export async function startPatcherJob(input: {
     if (isCancel) cancelled = true;
     else timedOut = true;
     appendLog(id, redact(`${reason}\n`)).catch(() => {});
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // ignore
-    }
+    const terminate = () => {
+      try {
+        if (process.platform === "win32" && child.pid) {
+          spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => {});
+        } else {
+          child.kill("SIGTERM");
+        }
+      } catch {
+        // ignore
+      }
+    };
+    terminate();
     if (killTimer) clearTimeout(killTimer);
     killTimer = setTimeout(() => {
       try {
-        child.kill("SIGKILL");
+        if (process.platform === "win32" && child.pid) {
+          spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => {});
+        } else {
+          child.kill("SIGKILL");
+        }
       } catch {
         // ignore
       }

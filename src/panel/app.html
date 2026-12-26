@@ -2396,6 +2396,7 @@
         patcher: null,
         patcherJob: null,
         patcherLog: "",
+        patcherLogOpen: false,
         patcherName: "",
         patcherNameCustom: false,
         patcherUrl: "",
@@ -5005,10 +5006,10 @@
                 <span class="xs muted">Наведите камеру телефона</span>
               </div>` : ""}
             ${job.status === "failed" ? `<div class="banner err" style="margin-top:10px;margin-bottom:10px" role="alert">${esc(job.error || "Сборка не удалась")}</div>` : ""}
-            <details class="adv-box" style="margin-bottom:0" ${job.status === "failed" ? "open" : ""}>
+            <details class="adv-box" id="p-log-details" style="margin-bottom:0" ${(state.patcherLogOpen || job.status === "failed") ? "open" : ""}>
               <summary>Показать лог</summary>
               <div class="adv-body">
-                <div class="console"><pre>${esc(state.patcherLog || (running ? "Сборка идёт…" : ""))}</pre></div>
+                <div class="console"><pre id="p-log-pre">${esc(state.patcherLog || (running ? "Сборка идёт…" : ""))}</pre></div>
               </div>
             </details>
           </section>`;
@@ -5041,7 +5042,22 @@
 
       function updatePatcherLive() {
         const prog = document.getElementById("patcher-live-progress");
-        if (prog) prog.innerHTML = buildPatcherProgressHtml();
+        if (prog) {
+          const prevDetails = document.getElementById("p-log-details");
+          const prevPre = document.getElementById("p-log-pre");
+          let wasAtBottom = true;
+          let prevScrollTop = 0;
+          if (prevDetails) state.patcherLogOpen = Boolean(prevDetails.open);
+          if (prevPre) {
+            prevScrollTop = prevPre.scrollTop;
+            wasAtBottom = prevPre.scrollTop + prevPre.clientHeight >= prevPre.scrollHeight - 24;
+          }
+          prog.innerHTML = buildPatcherProgressHtml();
+          const nextPre = document.getElementById("p-log-pre");
+          if (nextPre && state.patcherLogOpen) {
+            nextPre.scrollTop = wasAtBottom ? nextPre.scrollHeight : prevScrollTop;
+          }
+        }
         const histWrap = document.getElementById("patcher-history-card");
         const hist = document.getElementById("patcher-live-history");
         const jobs = (state.patcher && state.patcher.jobs) || [];
@@ -5603,6 +5619,8 @@
       view.addEventListener("toggle", function (event) {
         if (event.target.id === "ai-settings-details") {
           state.aiSettingsOpen = event.target.open;
+        } else if (event.target.id === "p-log-details") {
+          state.patcherLogOpen = event.target.open;
         }
       }, true);
 
@@ -6174,6 +6192,7 @@
             const data = await api("/api/panel/patcher", { method: "POST", body: form });
             state.patcherJob = data.job;
             state.patcherLog = "";
+            state.patcherLogOpen = false;
             state.error = "";
             toast("Сборка патчера запущена", "ok");
             await patcherPoll();
@@ -6184,6 +6203,7 @@
             const res = await api("/api/panel/patcher/" + target.dataset.pjobview);
             state.patcherJob = res.job;
             state.patcherLog = res.log || "";
+            state.patcherLogOpen = true;
             updatePatcherLive();
             return;
           }

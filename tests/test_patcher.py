@@ -619,7 +619,7 @@ class PatcherSecurityTests(unittest.TestCase):
 
             def fake_apktool(*args, **_kw):
                 if args[0] == "d":
-                    decoded = args[3]
+                    decoded = args[args.index("-o") + 1]
                     os.makedirs(os.path.join(decoded, "smali"), exist_ok=True)
                     with open(os.path.join(decoded, "AndroidManifest.xml"), "w", encoding="utf-8") as mf:
                         mf.write(
@@ -968,6 +968,94 @@ class PatcherSecurityTests(unittest.TestCase):
         self.assertEqual(args.ks_alias, "rel")
         self.assertEqual(args.ks_pass, "p1")
         self.assertEqual(args.key_pass, "p2")
+
+    def test_choose_smali_dir_respects_raw_dex_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("classes.dex", "classes2.dex", "classes3.dex"):
+                pathlib.Path(tmp, name).write_bytes(b"dex\n035\x00")
+            self.assertEqual(patcher.choose_smali_dir(tmp, 28), "smali_classes4")
+
+    def test_choose_smali_dir_mixed_smali_and_raw_dex(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "smali_classes2"), exist_ok=True)
+            pathlib.Path(tmp, "classes.dex").write_bytes(b"dex\n035\x00")
+            pathlib.Path(tmp, "classes5.dex").write_bytes(b"dex\n035\x00")
+            self.assertEqual(patcher.choose_smali_dir(tmp, 28), "smali_classes6")
+
+    def test_fast_nosrc_inject_and_verify_real_apktool(self):
+        if not (os.path.isfile(patcher.APKTOOL) and os.path.isfile(patcher.R8) and os.path.isfile(patcher.SIGNER)):
+            self.skipTest("patcher tools not downloaded")
+        if not (patcher.JAVA and patcher.JAVAC and patcher.KEYTOOL):
+            self.skipTest("JDK tools not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            # Build a tiny valid base APK with classes.dex (minSdk 24)
+            app_dir = os.path.join(tmp, "app")
+            os.makedirs(os.path.join(app_dir, "smali", "com", "demo"), exist_ok=True)
+            os.makedirs(os.path.join(app_dir, "res", "values"), exist_ok=True)
+            pathlib.Path(app_dir, "res", "values", "strings.xml").write_text(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<resources><string name="app_name">FastDemo</string></resources>',
+                encoding="utf-8",
+            )
+            pathlib.Path(app_dir, "AndroidManifest.xml").write_text(
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.demo.fast">'
+                '  <application android:label="@string/app_name" />'
+                '</manifest>',
+                encoding="utf-8",
+            )
+            pathlib.Path(app_dir, "apktool.yml").write_text(
+                "version: 2.12.1\n"
+                "apkFileName: base.apk\n"
+                "usesFramework:\n"
+                "  ids:\n"
+                "  - 1\n"
+                "sdkInfo:\n"
+                "  minSdkVersion: '24'\n"
+                "  targetSdkVersion: '34'\n",
+                encoding="utf-8",
+            )
+            pathlib.Path(app_dir, "smali", "com", "demo", "Ping.smali").write_text(
+                ".class public Lcom/demo/Ping;\n"
+                ".super Ljava/lang/Object;\n"
+                ".method public constructor <init>()V\n"
+                "    .locals 0\n"
+                "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n"
+                "    return-void\n"
+                ".end method\n",
+                encoding="utf-8",
+            )
+            in_apk = os.path.join(tmp, "base.apk")
+            out_apk = os.path.join(tmp, "patched.apk")
+            work_dir = os.path.join(tmp, "work")
+            patcher.build_apk(app_dir, in_apk)
+            args = mock.MagicMock(
+                apk=in_apk,
+                base_url="https://pult.example",
+                token="tok-fast-123",
+                output=out_apk,
+                workdir=work_dir,
+                rules=None,
+                allow_shell=False,
+                cleartext=None,
+                app_label=None,
+                skip_verify=False,
+                package="dev.pult.sdk",
+                shizuku=True,
+                foreground=False,
+                autostart=False,
+                no_cache=False,
+                keystore=None,
+                ks_alias=None,
+                ks_pass=None,
+                key_pass=None,
+            )
+            patcher.cmd_inject(args)
+            self.assertTrue(os.path.isfile(out_apk))
+            with zipfile.ZipFile(out_apk, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("classes.dex", names)
+                self.assertIn("classes2.dex", names)
 
 
 if __name__ == "__main__":
