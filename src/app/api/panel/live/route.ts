@@ -31,6 +31,8 @@ export async function GET(request: Request) {
       let endTimer: NodeJS.Timeout | null = null;
       let simTimer: NodeJS.Timeout | null = null;
       let unsubscribe: (() => void) | null = null;
+      let lastSentEvent = "";
+      let lastSentPayload = "";
 
       const sendRaw = (chunk: string) => {
         if (closed) return;
@@ -43,6 +45,14 @@ export async function GET(request: Request) {
 
       const send = (event: string, data: unknown) => {
         sendRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      const sendIfChanged = (event: string, data: unknown) => {
+        const payload = JSON.stringify(data);
+        if (event === lastSentEvent && payload === lastSentPayload) return;
+        lastSentEvent = event;
+        lastSentPayload = payload;
+        sendRaw(`event: ${event}\ndata: ${payload}\n\n`);
       };
 
       const cleanup = () => {
@@ -91,14 +101,14 @@ export async function GET(request: Request) {
                 listCommands(key, deviceId, 30),
                 listEvents(key, deviceId, 20),
               ]);
-              send("snapshot", {
+              sendIfChanged("snapshot", {
                 device: toPublicDevice(device),
                 commands: commands.map(toPublicCommand),
                 events: events.map(toPublicEvent),
               });
             } else {
               const devices = await listDevices(key, { includeSimulator: false });
-              send("devices", { devices: devices.map(toPublicDevice) });
+              sendIfChanged("devices", { devices: devices.map(toPublicDevice) });
             }
           } while (dirty && !closed && !request.signal.aborted);
         } catch {

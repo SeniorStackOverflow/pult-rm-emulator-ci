@@ -2542,6 +2542,7 @@
         patcherAdvOpen: false,
         patcherKeystoreOpen: false,
         liveConnected: false,
+        devicesLiveDeferred: false,
         onboardingHidden: (function () { try { return localStorage.getItem("pult-onboarding-hidden") === "1"; } catch (e) { return false; } })(),
         lastDeviceZero: null,
         lastShotKey: "",
@@ -3257,6 +3258,27 @@
         return `<svg class="qr-svg" viewBox="0 0 ${total} ${total}" width="168" height="168" role="img" aria-label="${esc(ariaLabel || "QR-код")}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${d}" fill="#000000"/></svg>`;
       }
 
+      function replaceHtmlIfChanged(el, html) {
+        if (!el) return false;
+        if (el._lastHtml === html) return false;
+        el._lastHtml = html;
+        el.innerHTML = html;
+        return true;
+      }
+
+      function replaceTextIfChanged(el, text) {
+        if (!el) return false;
+        const next = String(text == null ? "" : text);
+        if (el.textContent === next) return false;
+        el.textContent = next;
+        return true;
+      }
+
+      function seedLastHtml(id, html) {
+        const el = document.getElementById(id);
+        if (el) el._lastHtml = html;
+      }
+
       function esc(value) {
         return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
           return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
@@ -3487,7 +3509,7 @@
             const payload = JSON.parse(evt.data);
             state.devices = payload.devices || [];
             setLiveBadge(true);
-            updateDevicesLive();
+            updateDevicesLive({ fromSse: true });
           } catch (e) {}
         });
         source.addEventListener("snapshot", function (evt) {
@@ -3658,7 +3680,7 @@
 
       function updateBulkToolbar() {
         const wrap = document.getElementById("bulk-toolbar-wrap");
-        if (wrap) wrap.innerHTML = buildBulkToolbarHtml();
+        if (wrap) replaceHtmlIfChanged(wrap, buildBulkToolbarHtml());
       }
 
       function buildAccountsListHtml() {
@@ -3812,7 +3834,7 @@
               <div class="card-actions" style="margin-top:auto">
                 <div class="card-actions-row" style="flex-wrap:nowrap">
                   <a class="btn primary sm grow" href="/control?device=${esc(device.id)}" data-link="/control">Открыть пульт</a>
-                  <details class="card-menu">
+                  <details class="card-menu" data-card-menu="${esc(device.id)}">
                     <summary aria-label="Ещё действия для ${esc(device.name)}" title="Ещё действия">⋯</summary>
                     <div class="card-menu-list">
                       <button type="button" data-ping="${esc(device.id)}" ${device.online ? "" : "disabled"}>Проверить связь</button>
@@ -3845,13 +3867,30 @@
         }).join("");
       }
 
-      function updateDevicesLive() {
+      function updateDevicesLive(opts) {
+        const fromSse = Boolean(opts && opts.fromSse);
+        const root = document.getElementById("devices-live-root");
+        const openMenu = root && root.querySelector("details.card-menu[open]");
+        if (fromSse && openMenu) {
+          state.devicesLiveDeferred = true;
+          syncDocumentTitle();
+          return;
+        }
+        state.devicesLiveDeferred = false;
+        const openMenuId = openMenu ? openMenu.dataset.cardMenu : "";
         const toolbar = document.getElementById("devices-toolbar");
         if (toolbar) toolbar.hidden = state.devices.length < 2;
         const filtersEl = document.getElementById("devices-filters");
-        if (filtersEl) filtersEl.innerHTML = buildDeviceFiltersHtml();
-        const root = document.getElementById("devices-live-root");
-        if (root) root.innerHTML = buildDevicesLiveHtml();
+        if (filtersEl) replaceHtmlIfChanged(filtersEl, buildDeviceFiltersHtml());
+        if (root) {
+          const changed = replaceHtmlIfChanged(root, buildDevicesLiveHtml());
+          if (changed && openMenuId) {
+            const nextMenu = Array.from(root.querySelectorAll("details.card-menu")).find(function (m) {
+              return m.dataset.cardMenu === openMenuId;
+            });
+            if (nextMenu) nextMenu.open = true;
+          }
+        }
         updateBulkToolbar();
         syncDocumentTitle();
       }
@@ -3859,6 +3898,10 @@
       function renderDevices() {
         const total = state.devices.length;
         state.lastDeviceZero = total === 0;
+        state.devicesLiveDeferred = false;
+        const filtersHtml = buildDeviceFiltersHtml();
+        const bulkHtml = buildBulkToolbarHtml();
+        const liveHtml = buildDevicesLiveHtml();
         view.innerHTML = `
           <div class="topbar">
             <div class="row">
@@ -3874,10 +3917,13 @@
               <label for="device-search" class="sr-only">Поиск устройств</label>
               <input id="device-search" type="search" aria-label="Поиск устройств" placeholder="Поиск устройств…" value="${esc(state.search)}" />
             </div>
-            <div class="filters" id="devices-filters" role="group" aria-label="Фильтры устройств">${buildDeviceFiltersHtml()}</div>
+            <div class="filters" id="devices-filters" role="group" aria-label="Фильтры устройств">${filtersHtml}</div>
           </div>
-          <div id="bulk-toolbar-wrap">${buildBulkToolbarHtml()}</div>
-          <div id="devices-live-root">${buildDevicesLiveHtml()}</div>`;
+          <div id="bulk-toolbar-wrap">${bulkHtml}</div>
+          <div id="devices-live-root">${liveHtml}</div>`;
+        seedLastHtml("devices-filters", filtersHtml);
+        seedLastHtml("bulk-toolbar-wrap", bulkHtml);
+        seedLastHtml("devices-live-root", liveHtml);
       }
 
       /* ---------- View 2: Control (/control) ---------- */
@@ -4386,43 +4432,56 @@
         const files = (state.detail && state.detail.files) || [];
         const statusEl = document.getElementById("ctrl-header-status");
         if (statusEl && d) {
-          statusEl.className = "pill " + (d.online ? "on" : "off");
-          statusEl.innerHTML = `<span class="dot pulse-dot" aria-hidden="true"></span>${d.online ? "На связи" : "Ожидает подключения"}`;
+          const nextCls = "pill " + (d.online ? "on" : "off");
+          if (statusEl.className !== nextCls) statusEl.className = nextCls;
+          replaceHtmlIfChanged(statusEl, `<span class="dot pulse-dot" aria-hidden="true"></span>${d.online ? "На связи" : "Ожидает подключения"}`);
         }
         const shizukuEl = document.getElementById("ctrl-shizuku-badge");
-        if (shizukuEl) shizukuEl.innerHTML = buildShizukuBadgeHtml(d);
+        if (shizukuEl) replaceHtmlIfChanged(shizukuEl, buildShizukuBadgeHtml(d));
         const hdrTel = document.getElementById("ctrl-header-telemetry");
-        if (hdrTel) hdrTel.innerHTML = buildHeaderTelemetryHtml(d);
+        if (hdrTel) replaceHtmlIfChanged(hdrTel, buildHeaderTelemetryHtml(d));
         const phoneStatus = document.getElementById("ctrl-phone-status");
-        if (phoneStatus && d) phoneStatus.innerHTML = buildPhoneStatusHtml(d);
+        if (phoneStatus && d) replaceHtmlIfChanged(phoneStatus, buildPhoneStatusHtml(d));
         const tel = document.getElementById("ctrl-telemetry");
-        if (tel) tel.innerHTML = buildTelemetryHtml();
+        if (tel) replaceHtmlIfChanged(tel, buildTelemetryHtml());
         const shot = document.getElementById("ctrl-screenshot");
         const nextShotKey = shotKeyForDevice(d);
         if (shot && d && nextShotKey !== state.lastShotKey) {
           state.lastShotKey = nextShotKey;
-          shot.innerHTML = buildScreenshotHtml(d);
+          replaceHtmlIfChanged(shot, buildScreenshotHtml(d));
         }
         const chipsEl = document.getElementById("ctrl-app-chips");
         if (chipsEl && d) {
           const nextChipsHtml = buildAppChipsHtml(d, cmds);
           if (nextChipsHtml !== state.lastChipsKey) {
             state.lastChipsKey = nextChipsHtml;
-            chipsEl.innerHTML = nextChipsHtml;
+            replaceHtmlIfChanged(chipsEl, nextChipsHtml);
           }
         }
         const appMgr = document.getElementById("ctrl-app-manager");
-        if (appMgr) appMgr.innerHTML = buildAppManagerHtml(d, cmds);
+        if (appMgr) replaceHtmlIfChanged(appMgr, buildAppManagerHtml(d, cmds));
         const fb = document.getElementById("ctrl-file-browser");
-        if (fb) fb.innerHTML = buildFileBrowserHtml(d, cmds, files);
+        if (fb) {
+          const fbList = fb.querySelector(".fb-list");
+          const fbScroll = fbList ? fbList.scrollTop : 0;
+          if (replaceHtmlIfChanged(fb, buildFileBrowserHtml(d, cmds, files)) && fbScroll > 0) {
+            const nextFbList = fb.querySelector(".fb-list");
+            if (nextFbList) nextFbList.scrollTop = fbScroll;
+          }
+        }
         const term = document.getElementById("ctrl-terminal-out");
-        if (term) term.textContent = buildTerminalOutput();
+        if (term) replaceTextIfChanged(term, buildTerminalOutput());
         const hist = document.getElementById("ctrl-history");
-        if (hist) hist.innerHTML = buildHistoryHtml();
+        if (hist) {
+          const histScroll = hist.scrollTop;
+          if (replaceHtmlIfChanged(hist, buildHistoryHtml()) && histScroll > 0) {
+            hist.scrollTop = histScroll;
+          }
+        }
         const evts = document.getElementById("ctrl-events");
-        if (evts) evts.innerHTML = buildEventsHtml();
+        if (evts) replaceHtmlIfChanged(evts, buildEventsHtml());
         const histCount = document.getElementById("ctrl-hist-count");
-        if (histCount) histCount.textContent = String(cmds.length);
+        if (histCount) replaceTextIfChanged(histCount, String(cmds.length));
         triggerPendingDownloads(cmds);
         checkLiveScreenProgress();
       }
@@ -4662,16 +4721,18 @@
 
       function updateAiLive() {
         const bar = document.getElementById("ai-mode-bar");
-        if (bar) bar.innerHTML = buildAiModeBarHtml();
+        if (bar) replaceHtmlIfChanged(bar, buildAiModeBarHtml());
         const trace = document.getElementById("ai-trace");
-        if (trace) trace.innerHTML = buildAiTraceHtml();
+        if (trace) replaceHtmlIfChanged(trace, buildAiTraceHtml());
         const runBtn = document.getElementById("ai-run-btn");
         if (runBtn) {
           runBtn.disabled = state.aiRunning;
-          runBtn.textContent = state.aiRunning ? "Выполняю…" : "Выполнить";
+          replaceTextIfChanged(runBtn, state.aiRunning ? "Выполняю…" : "Выполнить");
         }
         const settingsBody = document.getElementById("ai-settings-body");
-        if (settingsBody) settingsBody.innerHTML = buildAiSettingsBodyHtml();
+        if (settingsBody && !settingsBody.contains(document.activeElement)) {
+          replaceHtmlIfChanged(settingsBody, buildAiSettingsBodyHtml());
+        }
       }
 
       function setControlTab(tabId) {
@@ -4923,6 +4984,19 @@
         if (t === "ai" && !state.aiConfigLoaded) {
           loadAiConfig(false);
         }
+        if (device) {
+          seedLastHtml("ctrl-shizuku-badge", buildShizukuBadgeHtml(device));
+          seedLastHtml("ctrl-header-telemetry", buildHeaderTelemetryHtml(device));
+          seedLastHtml("ctrl-phone-status", buildPhoneStatusHtml(device));
+          seedLastHtml("ctrl-telemetry", buildTelemetryHtml());
+          seedLastHtml("ctrl-app-manager", buildAppManagerHtml(device, cmds));
+          seedLastHtml("ctrl-file-browser", buildFileBrowserHtml(device, cmds, (state.detail && state.detail.files) || []));
+          seedLastHtml("ctrl-history", buildHistoryHtml());
+          seedLastHtml("ctrl-events", buildEventsHtml());
+          seedLastHtml("ai-mode-bar", buildAiModeBarHtml());
+          seedLastHtml("ai-trace", buildAiTraceHtml());
+          seedLastHtml("ai-settings-body", buildAiSettingsBodyHtml());
+        }
         autoLoadControlContext(t);
       }
 
@@ -5136,7 +5210,7 @@
         const barCls = job.status === "done" ? " ok" : job.status === "failed" ? " err" : "";
         const running = job.status === "running" || job.status === "queued";
         return `
-          <section class="card" style="margin-top:14px">
+          <section class="card" id="p-progress-card" data-job-id="${esc(job.id)}" data-job-status="${esc(job.status)}" style="margin-top:14px">
             <div class="row-between" style="margin-bottom:6px">
               <h2 style="margin:0">${esc(job.apkName)}</h2>
               <div class="row">
@@ -5145,11 +5219,11 @@
               </div>
             </div>
             <div class="stage-meta">
-              <span>${esc(stageText)}</span>
-              <span class="tabular">${pct}%</span>
+              <span id="p-stage-text">${esc(stageText)}</span>
+              <span class="tabular" id="p-stage-pct">${pct}%</span>
             </div>
-            <div class="stage-bar" role="progressbar" aria-label="Прогресс сборки APK" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
-              <div class="stage-bar-fill${barCls}" style="width:${pct}%"></div>
+            <div class="stage-bar" id="p-stage-bar" role="progressbar" aria-label="Прогресс сборки APK" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+              <div class="stage-bar-fill${barCls}" id="p-stage-bar-fill" style="width:${pct}%"></div>
             </div>
             ${job.status === "done" ? `
               <div class="row" style="margin:12px 0">
@@ -5196,8 +5270,16 @@
       }
 
       function updatePatcherLive() {
+        const data = state.patcher || { jobs: [], busy: false, available: true };
+        const pbuild = document.getElementById("pbuild");
+        if (pbuild) pbuild.disabled = Boolean(data.busy || data.available === false);
+        const busyPill = document.getElementById("p-busy-pill");
+        if (busyPill) busyPill.hidden = !data.busy;
+
         const prog = document.getElementById("patcher-live-progress");
+        const job = state.patcherJob;
         if (prog) {
+          const existingCard = document.getElementById("p-progress-card");
           const prevDetails = document.getElementById("p-log-details");
           const prevPre = document.getElementById("p-log-pre");
           let wasAtBottom = true;
@@ -5207,17 +5289,44 @@
             prevScrollTop = prevPre.scrollTop;
             wasAtBottom = prevPre.scrollTop + prevPre.clientHeight >= prevPre.scrollHeight - 24;
           }
-          prog.innerHTML = buildPatcherProgressHtml();
-          const nextPre = document.getElementById("p-log-pre");
-          if (nextPre && state.patcherLogOpen) {
-            nextPre.scrollTop = wasAtBottom ? nextPre.scrollHeight : prevScrollTop;
+          if (
+            job &&
+            existingCard &&
+            existingCard.dataset.jobId === String(job.id) &&
+            existingCard.dataset.jobStatus === String(job.status)
+          ) {
+            const pct = job.status === "done" ? 100 : Math.max(0, Math.min(100, Number(job.progress || 0)));
+            const stageText = patcherStageLabels[job.stage] || job.stage || (job.status === "running" ? "Сборка…" : "");
+            const stageEl = document.getElementById("p-stage-text");
+            if (stageEl) replaceTextIfChanged(stageEl, stageText);
+            const pctEl = document.getElementById("p-stage-pct");
+            if (pctEl) replaceTextIfChanged(pctEl, pct + "%");
+            const barEl = document.getElementById("p-stage-bar");
+            if (barEl) barEl.setAttribute("aria-valuenow", String(pct));
+            const fillEl = document.getElementById("p-stage-bar-fill");
+            if (fillEl) fillEl.style.width = pct + "%";
+            const running = job.status === "running" || job.status === "queued";
+            if (prevPre) {
+              const logText = state.patcherLog || (running ? "Сборка идёт…" : "");
+              if (replaceTextIfChanged(prevPre, logText) && state.patcherLogOpen) {
+                prevPre.scrollTop = wasAtBottom ? prevPre.scrollHeight : prevScrollTop;
+              }
+            }
+          } else {
+            const changed = replaceHtmlIfChanged(prog, buildPatcherProgressHtml());
+            if (changed) {
+              const nextPre = document.getElementById("p-log-pre");
+              if (nextPre && state.patcherLogOpen) {
+                nextPre.scrollTop = wasAtBottom ? nextPre.scrollHeight : prevScrollTop;
+              }
+            }
           }
         }
         const histWrap = document.getElementById("patcher-history-card");
         const hist = document.getElementById("patcher-live-history");
-        const jobs = (state.patcher && state.patcher.jobs) || [];
+        const jobs = data.jobs || [];
         if (histWrap) histWrap.hidden = jobs.length === 0;
-        if (hist) hist.innerHTML = buildPatcherHistoryHtml();
+        if (hist) replaceHtmlIfChanged(hist, buildPatcherHistoryHtml());
       }
 
       function buildCatalogResultsHtml() {
@@ -5375,7 +5484,7 @@
                 <input id="dname2" name="patcher_device_name" autocomplete="off" maxlength="80" value="${esc(state.patcherName)}" placeholder="${isStore ? "Подставится из выбранного приложения" : "Подставится из файла"}" />
                 <button class="btn primary" type="button" id="pbuild" ${data.busy || data.available === false ? "disabled" : ""}>${isStore ? "Скачать и собрать" : "Собрать APK"}</button>
               </div>
-              ${data.busy ? `<span class="pill warn" style="margin-top:8px"><span class="dot" aria-hidden="true"></span>Идёт сборка</span>` : ""}
+              <span class="pill warn" id="p-busy-pill" style="margin-top:8px" ${data.busy ? "" : "hidden"}><span class="dot" aria-hidden="true"></span>Идёт сборка</span>
             </div>
             <div class="field" style="margin-bottom:10px">
               <div class="muted xs" id="p-mode-summary">${esc(buildPatcherModeSummary())}</div>
@@ -5483,6 +5592,8 @@
             <h2>История сборок</h2>
             <div id="patcher-live-history">${buildPatcherHistoryHtml()}</div>
           </section>`;
+        seedLastHtml("patcher-live-progress", buildPatcherProgressHtml());
+        seedLastHtml("patcher-live-history", buildPatcherHistoryHtml());
         const drop = document.getElementById("drop");
         const input = document.getElementById("apkfile");
         const adv = document.getElementById("p-adv-details");
@@ -5604,13 +5715,13 @@
       function updateLabLive() {
         const html = buildLabLiveHtml();
         const st = document.getElementById("lab-status");
-        if (st) st.innerHTML = html.status;
+        if (st) replaceHtmlIfChanged(st, html.status);
         const prev = document.getElementById("lab-preview");
-        if (prev) prev.innerHTML = html.preview;
+        if (prev) replaceHtmlIfChanged(prev, html.preview);
         const listWrap = document.getElementById("lab-commands-card");
         if (listWrap) listWrap.hidden = !html.hasCommands;
         const list = document.getElementById("lab-commands");
-        if (list) list.innerHTML = html.list;
+        if (list) replaceHtmlIfChanged(list, html.list);
       }
 
       function renderLab() {
@@ -5630,6 +5741,9 @@
             <h2>Ответы</h2>
             <div id="lab-commands">${html.list}</div>
           </section>`;
+        seedLastHtml("lab-status", html.status);
+        seedLastHtml("lab-preview", html.preview);
+        seedLastHtml("lab-commands", html.list);
       }
 
       /* ---------- Router & render ---------- */
@@ -5938,6 +6052,15 @@
           state.aiSettingsOpen = event.target.open;
         } else if (event.target.id === "p-log-details") {
           state.patcherLogOpen = event.target.open;
+        } else if (
+          event.target.matches &&
+          event.target.matches("details.card-menu") &&
+          !event.target.open &&
+          state.devicesLiveDeferred &&
+          !document.querySelector("details.card-menu[open]")
+        ) {
+          state.devicesLiveDeferred = false;
+          updateDevicesLive();
         }
       }, true);
 
@@ -6971,6 +7094,14 @@
           event.preventDefault();
           openCommandPalette();
           return;
+        }
+        if (event.key === "Escape") {
+          const openCardMenus = document.querySelectorAll("details.card-menu[open]");
+          if (openCardMenus.length) {
+            event.preventDefault();
+            openCardMenus.forEach(function (menu) { menu.open = false; });
+            return;
+          }
         }
         if (currentPath() !== "/control" || !state.deviceId) return;
         if (document.querySelector("dialog[open]")) return;
