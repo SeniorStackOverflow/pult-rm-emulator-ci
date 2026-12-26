@@ -648,7 +648,18 @@ class PatcherSecurityTests(unittest.TestCase):
                 sign_calls.append((keystore, ks_alias, ks_pass, key_pass, bool(input_apk)))
                 _make_zip(out_apk, {"AndroidManifest.xml": b"signed", "META-INF/CERT.RSA": b"sig"})
 
-            # 1) .xapk -> .apk output
+            def fake_merge_bundle(_bundle, out_apk_path, _tmp_dir):
+                _make_zip(
+                    out_apk_path,
+                    {
+                        "AndroidManifest.xml": b"manifest",
+                        "classes.dex": b"dex\n035\x00",
+                        "lib/arm64-v8a/libnative.so": b"elf",
+                    },
+                )
+                return out_apk_path
+
+            # 1) .xapk -> .apk output (auto-merges splits via merge_bundle_to_apk)
             out_apk = os.path.join(tmp, "patched.apk")
             args_apk = argparse.Namespace(
                 apk=xapk,
@@ -671,26 +682,30 @@ class PatcherSecurityTests(unittest.TestCase):
                 skip_verify=True,
                 workdir=os.path.join(tmp, "work1"),
             )
-            with mock.patch.object(patcher, "apktool", side_effect=fake_apktool), \
+            with mock.patch.object(patcher, "merge_bundle_to_apk", side_effect=fake_merge_bundle) as mock_merge, \
+                 mock.patch.object(patcher, "apktool", side_effect=fake_apktool), \
                  mock.patch.object(patcher, "build_sdk_smali", side_effect=fake_build_sdk), \
                  mock.patch.object(patcher, "build_apk", side_effect=fake_build_apk), \
                  mock.patch.object(patcher, "sign", side_effect=fake_sign):
                 patcher.cmd_inject(args_apk)
+            self.assertEqual(mock_merge.call_count, 1)
             self.assertTrue(os.path.isfile(out_apk))
             self.assertEqual(len(sign_calls), 1)
             self.assertEqual(sign_calls[0][:4], (ks_file, "myalias", "pass1", "pass2"))
 
-            # 2) .xapk -> .xapk repackaged bundle with re-signed splits
+            # 2) .xapk -> .xapk repackaged bundle with re-signed splits (no merge)
             sign_calls.clear()
             out_xapk = os.path.join(tmp, "patched.xapk")
             args_bundle = argparse.Namespace(**vars(args_apk))
             args_bundle.output = out_xapk
             args_bundle.workdir = os.path.join(tmp, "work2")
-            with mock.patch.object(patcher, "apktool", side_effect=fake_apktool), \
+            with mock.patch.object(patcher, "merge_bundle_to_apk", side_effect=fake_merge_bundle) as mock_merge, \
+                 mock.patch.object(patcher, "apktool", side_effect=fake_apktool), \
                  mock.patch.object(patcher, "build_sdk_smali", side_effect=fake_build_sdk), \
                  mock.patch.object(patcher, "build_apk", side_effect=fake_build_apk), \
                  mock.patch.object(patcher, "sign", side_effect=fake_sign):
                 patcher.cmd_inject(args_bundle)
+            self.assertEqual(mock_merge.call_count, 0)
             self.assertTrue(os.path.isfile(out_xapk))
             self.assertEqual(len(sign_calls), 2)
             for call in sign_calls:
@@ -1182,6 +1197,114 @@ class PatcherSecurityTests(unittest.TestCase):
             self.assertEqual(proc.stderr.strip(), "", msg=f"unexpected stderr:\n{proc.stderr}")
             self.assertIn("  $ ", proc.stdout)
             self.assertIn("* dex (d8, min-api 23)", proc.stdout)
+
+    def test_axml_inspect_reads_split_metadata(self):
+        sys.path.insert(0, str(PATCHER_DIR))
+        import axml_patch
+
+        events = [
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_START_NAMESPACE_TYPE, prefix="android", uri=axml_patch.ANDROID_NS),
+            axml_patch.AxmlEvent(
+                kind=axml_patch.RES_XML_START_ELEMENT_TYPE,
+                name="manifest",
+                attrs=[
+                    axml_patch.AxmlAttr(ns=None, name="package", res_id=0, raw_value="com.demo.split", value_type=axml_patch.TYPE_STRING, value_data=0, string_value="com.demo.split"),
+                    axml_patch.AxmlAttr(ns=axml_patch.ANDROID_NS, name="requiredSplitTypes", res_id=axml_patch.ATTR_RES_IDS["requiredSplitTypes"], raw_value="base__abi,base__density", value_type=axml_patch.TYPE_STRING, value_data=0, string_value="base__abi,base__density"),
+                ],
+            ),
+            axml_patch.AxmlEvent(
+                kind=axml_patch.RES_XML_START_ELEMENT_TYPE,
+                name="application",
+                attrs=[
+                    axml_patch.AxmlAttr(ns=axml_patch.ANDROID_NS, name="isSplitRequired", res_id=axml_patch.ATTR_RES_IDS["isSplitRequired"], raw_value=None, value_type=axml_patch.TYPE_INT_BOOLEAN, value_data=0xFFFFFFFF),
+                ],
+            ),
+            axml_patch.AxmlEvent(
+                kind=axml_patch.RES_XML_START_ELEMENT_TYPE,
+                name="meta-data",
+                attrs=[
+                    axml_patch.AxmlAttr(ns=axml_patch.ANDROID_NS, name="name", res_id=axml_patch.ATTR_RES_IDS["name"], raw_value="com.android.vending.splits.required", value_type=axml_patch.TYPE_STRING, value_data=0, string_value="com.android.vending.splits.required"),
+                    axml_patch.AxmlAttr(ns=axml_patch.ANDROID_NS, name="value", res_id=0x01010024, raw_value=None, value_type=axml_patch.TYPE_INT_BOOLEAN, value_data=0xFFFFFFFF),
+                ],
+            ),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="meta-data"),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="application"),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="manifest"),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_NAMESPACE_TYPE, prefix="android", uri=axml_patch.ANDROID_NS),
+        ]
+        raw = axml_patch.AxmlDocument(events).serialize()
+        info = axml_patch.inspect_binary_manifest(raw)
+        self.assertEqual(info["required_split_types"], ["base__abi", "base__density"])
+        self.assertTrue(info["is_split_required"])
+
+    def test_inspect_and_inject_rejects_broken_split_base_apk(self):
+        sys.path.insert(0, str(PATCHER_DIR))
+        import axml_patch
+
+        events = [
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_START_NAMESPACE_TYPE, prefix="android", uri=axml_patch.ANDROID_NS),
+            axml_patch.AxmlEvent(
+                kind=axml_patch.RES_XML_START_ELEMENT_TYPE,
+                name="manifest",
+                attrs=[
+                    axml_patch.AxmlAttr(ns=None, name="package", res_id=0, raw_value="com.whatsapp.demo", value_type=axml_patch.TYPE_STRING, value_data=0, string_value="com.whatsapp.demo"),
+                    axml_patch.AxmlAttr(ns=axml_patch.ANDROID_NS, name="requiredSplitTypes", res_id=axml_patch.ATTR_RES_IDS["requiredSplitTypes"], raw_value="base__abi,base__density", value_type=axml_patch.TYPE_STRING, value_data=0, string_value="base__abi,base__density"),
+                ],
+            ),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_START_ELEMENT_TYPE, name="application", attrs=[]),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="application"),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="manifest"),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_NAMESPACE_TYPE, prefix="android", uri=axml_patch.ANDROID_NS),
+        ]
+        raw_manifest = axml_patch.AxmlDocument(events).serialize()
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = os.path.join(tmp, "split-base.apk")
+            _make_zip(
+                apk,
+                {
+                    "AndroidManifest.xml": raw_manifest,
+                    "resources.arsc": b"res",
+                    "classes.dex": b"dex\n035\x00",
+                },
+            )
+            insp = patcher.inspect_apk(apk)
+            self.assertTrue(insp["valid"])
+            self.assertEqual(insp["requiredSplitTypes"], ["base__abi", "base__density"])
+            self.assertTrue(any("Split-бандла" in w for w in insp["warnings"]))
+
+            args = argparse.Namespace(
+                apk=apk,
+                base_url="https://pult.example",
+                token="tok-1",
+                output=os.path.join(tmp, "out.apk"),
+                rules=None,
+                allow_shell=False,
+                foreground=False,
+                autostart=False,
+                no_cache=False,
+                keystore=None,
+                ks_alias=None,
+                ks_pass=None,
+                key_pass=None,
+                cleartext=None,
+                app_label=None,
+                package="dev.pult.sdk",
+                shizuku=True,
+                skip_verify=True,
+                workdir=os.path.join(tmp, "work"),
+            )
+            with self.assertRaises(SystemExit) as ctx:
+                patcher.cmd_inject(args)
+            self.assertIn("base.apk", str(ctx.exception))
+            self.assertIn("base__abi", str(ctx.exception))
+
+    def test_merge_bundle_to_apk_rejects_zip_slip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evil = os.path.join(tmp, "evil.xapk")
+            _make_zip(evil, {"base.apk": b"PK\x03\x04", "../../escape.apk": b"PK\x03\x04"})
+            with self.assertRaises(ValueError):
+                patcher.merge_bundle_to_apk(evil, os.path.join(tmp, "out.apk"), os.path.join(tmp, "w"))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "escape.apk")))
 
 
 if __name__ == "__main__":

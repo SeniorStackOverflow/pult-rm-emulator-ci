@@ -103,6 +103,25 @@ async function fetchWithTimeout(
   }
 }
 
+export function selectBestApkPureProbe(
+  apk: ApkPureProbe | null,
+  xapk: ApkPureProbe | null,
+): ApkPureProbe | null {
+  if (apk && xapk) {
+    if (
+      xapk.ext === ".xapk" &&
+      apk.ext === ".apk" &&
+      xapk.sizeBytes !== null &&
+      apk.sizeBytes !== null &&
+      xapk.sizeBytes - apk.sizeBytes >= 512 * 1024
+    ) {
+      return xapk;
+    }
+    return apk;
+  }
+  return apk ?? xapk;
+}
+
 export async function probeApkPurePackage(
   packageName: string,
   timeoutMs = 7_000,
@@ -111,7 +130,7 @@ export async function probeApkPurePackage(
   const pkg = packageName.trim();
   if (!isValidPackageName(pkg)) return null;
 
-  for (const kind of ["APK", "XAPK"] as const) {
+  const probeKind = async (kind: "APK" | "XAPK"): Promise<ApkPureProbe | null> => {
     const url = `https://d.apkpure.net/b/${kind}/${encodeURIComponent(pkg)}?version=latest`;
     try {
       const res = await fetchWithTimeout(
@@ -120,9 +139,9 @@ export async function probeApkPurePackage(
         timeoutMs,
         outerSignal,
       );
-      if (res.status < 300 || res.status >= 400) continue;
+      if (res.status < 300 || res.status >= 400) return null;
       const loc = res.headers.get("location") || "";
-      if (!isAllowedApkDownloadUrl(loc)) continue;
+      if (!isAllowedApkDownloadUrl(loc)) return null;
       const locUrl = new URL(loc);
       const rawFile = locUrl.searchParams.get("filename") || "";
       const ext: ".apk" | ".xapk" =
@@ -133,9 +152,12 @@ export async function probeApkPurePackage(
       return { downloadUrl: loc, fileName, sizeBytes, ext };
     } catch {
       if (outerSignal?.aborted) throw new Error("cancelled");
+      return null;
     }
-  }
-  return null;
+  };
+
+  const [apk, xapk] = await Promise.all([probeKind("APK"), probeKind("XAPK")]);
+  return selectBestApkPureProbe(apk, xapk);
 }
 
 export async function searchApkCatalog(rawQuery: string): Promise<CatalogAppItem[]> {

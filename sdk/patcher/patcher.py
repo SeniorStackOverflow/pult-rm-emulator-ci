@@ -80,6 +80,7 @@ APKTOOL = os.path.join(TOOLS, "apktool.jar")
 FRAMEWORK_DIR = os.path.join(TOOLS, "framework-2.12.1")
 R8 = os.path.join(TOOLS, "r8.jar")
 SIGNER = os.path.join(TOOLS, "uber-apk-signer.jar")
+APKEDITOR = os.path.join(TOOLS, "APKEditor.jar")
 KEYSTORE = os.environ.get("APK_KEYSTORE", os.path.join(TOOLS, "debug.keystore"))
 SDK_JAVA_DIR = os.environ.get("PULT_SDK_JAVA") or os.path.join(HERE, "..", "android")
 SDK_EXTRA_SRC = os.environ.get("PULT_PATCHER_SRC") or os.path.join(HERE, "src")
@@ -115,12 +116,14 @@ TOOL_URLS = {
     "apktool.jar": "https://github.com/iBotPeaches/Apktool/releases/download/v2.12.1/apktool_2.12.1.jar",
     "r8.jar": "https://dl.google.com/android/maven2/com/android/tools/r8/8.5.35/r8-8.5.35.jar",
     "uber-apk-signer.jar": "https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar",
+    "APKEditor.jar": "https://github.com/REAndroid/APKEditor/releases/download/V1.4.9/APKEditor-1.4.9.jar",
 }
 
 TOOL_SHA256 = {
     "apktool.jar": "66cf4524a4a45a7f56567d08b2c9b6ec237bcdd78cee69fd4a59c8a0243aeafa",
     "r8.jar": "4733945987ee0a840fafc34080b135259e01678412e07212b23f706334290294",
     "uber-apk-signer.jar": "e1299fd6fcf4da527dd53735b56127e8ea922a321128123b9c32d619bba1d835",
+    "APKEditor.jar": "a9cd40df818845456be6d696de6110c89edf4b0a0580cb83438ed6b25a366e67",
 }
 
 
@@ -208,7 +211,12 @@ def doctor_info():
 
     tools = {}
     tools_ready = True
-    for name, path in (("apktool.jar", APKTOOL), ("r8.jar", R8), ("uber-apk-signer.jar", SIGNER)):
+    for name, path in (
+        ("apktool.jar", APKTOOL),
+        ("r8.jar", R8),
+        ("uber-apk-signer.jar", SIGNER),
+        ("APKEditor.jar", APKEDITOR),
+    ):
         exists = os.path.isfile(path)
         sha_ok = _verify_tool(name, path) if exists else False
         tools[name] = {"exists": exists, "sha256Ok": sha_ok, "path": path}
@@ -418,6 +426,51 @@ def extract_bundle_base(bundle_path, dest_apk_path):
         return base_entry
 
 
+def merge_bundle_to_apk(bundle_path, out_apk_path, tmp_dir):
+    """Безопасно распаковывает сплиты из .xapk/.apks и объединяет их в один универсальный APK через APKEditor."""
+    splits_dir = os.path.join(tmp_dir, "bundle-splits-in")
+    shutil.rmtree(splits_dir, ignore_errors=True)
+    os.makedirs(splits_dir, exist_ok=True)
+    extracted = []
+    with zipfile.ZipFile(bundle_path, "r") as zf:
+        names = zf.namelist()
+        for name in names:
+            _validate_zip_entry(name, allow_dir=name.endswith("/"))
+        for idx, name in enumerate(names):
+            if name.endswith("/") or not name.lower().endswith(".apk"):
+                continue
+            base_name = os.path.basename(name.replace("\\", "/")) or f"split_{idx}.apk"
+            safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", base_name)
+            if not safe_name.lower().endswith(".apk"):
+                safe_name += ".apk"
+            dest = os.path.join(splits_dir, f"{idx:02d}_{safe_name}")
+            _safe_zip_extract_file(zf, name, dest)
+            extracted.append(dest)
+    if not extracted:
+        raise RuntimeError("в XAPK/APKS-архиве не найдено ни одного .apk сплита")
+    if not os.path.isfile(APKEDITOR):
+        raise RuntimeError(f"не найден {APKEDITOR} — запустите `patcher.py tools`")
+    java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
+    cmd = [
+        java, JAVA_OPTS, "-jar", APKEDITOR, "m",
+        "-i", splits_dir,
+        "-o", out_apk_path,
+        "-f", "-clean-meta",
+        "-extractNativeLibs", "true",
+    ]
+    print(f"* объединяю {len(extracted)} сплитов в универсальный APK (APKEditor)", flush=True)
+    print("  $", " ".join(cmd[:6]), "...", flush=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    if proc.returncode != 0 or not os.path.isfile(out_apk_path):
+        raise RuntimeError(f"APKEditor merge завершился с ошибкой (код {proc.returncode}): {combined[-2000:]}")
+    for line in combined.splitlines():
+        s = line.strip()
+        if any(tag in s for tag in ("Merging:", "Removed-attribute", "Removed-element", "Saved to:", "Found modules:")):
+            print(f"  [merge] {s}", flush=True)
+    return out_apk_path
+
+
 def inspect_apk(apk_path):
     """Быстрая проверка APK на чистом Python (без JDK и apktool)."""
     info = {
@@ -434,6 +487,8 @@ def inspect_apk(apk_path):
         "baseApkEntry": "",
         "splitCount": 0,
         "bundleExtractable": False,
+        "requiredSplitTypes": [],
+        "isSplitRequired": False,
         "signatureSchemes": [],
         "alreadyPatched": False,
         "warnings": [],
@@ -483,6 +538,14 @@ def inspect_apk(apk_path):
             info["dexCount"] = len(dex_names)
             info["abis"] = sorted(abis)
 
+            if info["hasManifest"]:
+                try:
+                    m_info = axml_patch.inspect_binary_manifest(zf.read("AndroidManifest.xml"))
+                    info["requiredSplitTypes"] = list(m_info.get("required_split_types") or [])
+                    info["isSplitRequired"] = bool(m_info.get("is_split_required"))
+                except Exception:
+                    pass
+
             if not info["hasManifest"] and info["isSplitOrBundle"]:
                 base_entry, split_count, extractable = _find_bundle_base_entry(zf, names)
                 info["baseApkEntry"] = base_entry
@@ -513,10 +576,16 @@ def inspect_apk(apk_path):
     if not info["hasManifest"]:
         if info["isSplitOrBundle"]:
             if info["bundleExtractable"]:
-                info["error"] = (
-                    f"Обнаружен XAPK/APKS-архив (base: {info['baseApkEntry']}, сплитов: {info['splitCount']}) — "
-                    "будет автоматически извлечён base.apk"
-                )
+                if info["splitCount"] > 1:
+                    info["error"] = (
+                        f"Обнаружен XAPK/APKS-архив (base: {info['baseApkEntry']}, сплитов: {info['splitCount']}) — "
+                        "сплиты будут автоматически объединены в один универсальный APK"
+                    )
+                else:
+                    info["error"] = (
+                        f"Обнаружен XAPK/APKS-архив (base: {info['baseApkEntry']}, сплитов: {info['splitCount']}) — "
+                        "будет автоматически извлечён base.apk"
+                    )
             else:
                 info["error"] = "Обнаружен AAB/XAPK/сплит-архив без корневого AndroidManifest.xml — сначала извлеките base.apk"
         else:
@@ -533,6 +602,19 @@ def inspect_apk(apk_path):
         warnings.append("В APK не найдены файлы classes*.dex.")
     if not info["hasResources"]:
         warnings.append("В APK отсутствует resources.arsc (редкий формат или неполный архив).")
+    needs_abi_split = any("abi" in s.lower() for s in info["requiredSplitTypes"]) and len(info["abis"]) == 0
+    if needs_abi_split:
+        warnings.append(
+            "Это неполный base.apk из Split-бандла (требуются сплиты: "
+            + ", ".join(info["requiredSplitTypes"])
+            + "; отсутствуют нативные библиотеки lib/). Android не установит такой APK — "
+            "загрузите полный .xapk/.apks или скачайте приложение через поиск APKPure."
+        )
+    elif info["requiredSplitTypes"] or info["isSplitRequired"]:
+        warnings.append(
+            "APK помечен как часть Split-бандла (требуются дополнительные сплиты) — "
+            "для надёжной установки используйте полный .xapk/.apks."
+        )
     info["warnings"] = warnings
     return info
 
@@ -542,7 +624,12 @@ def check_tools(auto_download=True):
     _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
     _require_jdk_tool(KEYTOOL, "KEYTOOL_BIN", "keytool")
     bad = []
-    for name, path in (("apktool.jar", APKTOOL), ("r8.jar", R8), ("uber-apk-signer.jar", SIGNER)):
+    for name, path in (
+        ("apktool.jar", APKTOOL),
+        ("r8.jar", R8),
+        ("uber-apk-signer.jar", SIGNER),
+        ("APKEditor.jar", APKEDITOR),
+    ):
         if not os.path.isfile(path):
             bad.append((name, "missing"))
         elif not _verify_tool(name, path):
@@ -1916,24 +2003,52 @@ def cmd_inject(args):
 
     bundle_base_entry = ""
     target_apk = args.apk
+    out_wants_bundle = args.output.lower().endswith((".xapk", ".apks"))
     if not insp["valid"]:
         if insp.get("bundleExtractable") and insp.get("baseApkEntry"):
-            extracted_base = os.path.join(tmp, "bundle-base.apk")
-            try:
-                bundle_base_entry = extract_bundle_base(args.apk, extracted_base)
-            except ValueError as exc:
-                raise SystemExit(f"небезопасный архив: {exc}")
-            print(f"  [bundle] извлечён {bundle_base_entry} -> {extracted_base}", flush=True)
-            target_apk = extracted_base
-            insp = inspect_apk(target_apk)
-            if not insp["valid"]:
-                raise SystemExit(f"некорректный base.apk в архиве: {insp['error']}")
+            if not out_wants_bundle and int(insp.get("splitCount") or 0) > 1:
+                emit_stage("decode", 10, f"объединяю {insp['splitCount']} сплитов XAPK/APKS в один универсальный APK")
+                merged_apk = os.path.join(tmp, "bundle-merged.apk")
+                try:
+                    merge_bundle_to_apk(args.apk, merged_apk, tmp)
+                except ValueError as exc:
+                    raise SystemExit(f"небезопасный архив: {exc}")
+                target_apk = merged_apk
+                insp = inspect_apk(target_apk)
+                if not insp["valid"]:
+                    raise SystemExit(f"ошибка объединённого APK: {insp['error']}")
+                print(
+                    f"  [bundle] объединено в универсальный APK (ABI: {', '.join(insp['abis']) or 'universal'}, DEX: {insp['dexCount']})",
+                    flush=True,
+                )
+            else:
+                extracted_base = os.path.join(tmp, "bundle-base.apk")
+                try:
+                    bundle_base_entry = extract_bundle_base(args.apk, extracted_base)
+                except ValueError as exc:
+                    raise SystemExit(f"небезопасный архив: {exc}")
+                print(f"  [bundle] извлечён {bundle_base_entry} -> {extracted_base}", flush=True)
+                target_apk = extracted_base
+                insp = inspect_apk(target_apk)
+                if not insp["valid"]:
+                    raise SystemExit(f"некорректный base.apk в архиве: {insp['error']}")
         else:
             raise SystemExit(f"некорректный APK: {insp['error']}")
 
     if insp["alreadyPatched"]:
         raise SystemExit(
             f"APK уже содержит Пульт SDK ({DEFAULT_PULT_PKG}.PultApp) — возьмите исходный непатченный APK"
+        )
+    if (
+        not (bundle_base_entry and out_wants_bundle)
+        and any("abi" in s.lower() for s in insp.get("requiredSplitTypes", []))
+        and not insp.get("abis")
+    ):
+        req_str = ", ".join(insp["requiredSplitTypes"])
+        raise SystemExit(
+            f"Это неполный base.apk из Split-бандла (требуются сплиты: {req_str}; нет библиотек lib/). "
+            "Android отклонит его как несовместимый. Скачайте приложение через встроенный поиск APKPure "
+            "(загрузит полный XAPK и объединит в один APK) или загрузите полный .xapk/.apks."
         )
     for warn in insp["warnings"]:
         print(f"  [warn] {warn}", flush=True)

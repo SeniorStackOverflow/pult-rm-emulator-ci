@@ -46,7 +46,10 @@ ATTR_RES_IDS: dict[str, int] = {
     "targetSdkVersion": 0x01010270,
     "usesCleartextTraffic": 0x010104EC,
     "networkSecurityConfig": 0x01010527,
+    "isSplitRequired": 0x01010591,
     "foregroundServiceType": 0x01010599,
+    "requiredSplitTypes": 0x0101064E,
+    "splitTypes": 0x0101064F,
 }
 
 # foregroundServiceType bitmask flag for dataSync
@@ -578,6 +581,8 @@ def inspect_binary_manifest(axml_bytes: bytes) -> dict[str, Any]:
     providers: list[dict[str, str]] = []
     services: list[str] = []
     receivers: list[str] = []
+    required_split_types: list[str] = []
+    is_split_required = False
 
     depth = 0
     for ev in doc.events:
@@ -587,6 +592,9 @@ def inspect_binary_manifest(axml_bytes: bytes) -> dict[str, Any]:
                 p = _attr_str_value(_get_attr(ev, "package", ns=None))
                 if p:
                     pkg = p
+                rst = _attr_str_value(_get_attr(ev, "requiredSplitTypes"))
+                if rst:
+                    required_split_types = [t.strip() for t in rst.split(",") if t.strip()]
             elif depth == 2 and ev.name == "uses-sdk":
                 ms = _get_attr(ev, "minSdkVersion")
                 if ms and ms.value_type in (TYPE_INT_DEC, TYPE_INT_HEX):
@@ -606,6 +614,19 @@ def inspect_binary_manifest(axml_bytes: bytes) -> dict[str, Any]:
                 ct = _get_attr(ev, "usesCleartextTraffic")
                 if ct is not None:
                     cleartext_attr = bool(ct.value_data)
+                sr = _get_attr(ev, "isSplitRequired")
+                if sr is not None and bool(sr.value_data):
+                    is_split_required = True
+            elif depth == 3 and ev.name == "meta-data":
+                mname = _attr_str_value(_get_attr(ev, "name"))
+                if mname == "com.android.vending.splits.required":
+                    mval = _get_attr(ev, "value")
+                    if mval is not None:
+                        if mval.value_type == TYPE_STRING:
+                            if (mval.string_value or "").strip().lower() == "true":
+                                is_split_required = True
+                        elif bool(mval.value_data):
+                            is_split_required = True
             elif depth == 3 and ev.name == "provider":
                 providers.append(
                     {
@@ -635,6 +656,8 @@ def inspect_binary_manifest(axml_bytes: bytes) -> dict[str, Any]:
         "providers": providers,
         "services": services,
         "receivers": receivers,
+        "required_split_types": required_split_types,
+        "is_split_required": is_split_required,
     }
 
 

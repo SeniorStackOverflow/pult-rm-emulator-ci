@@ -72,6 +72,8 @@ export type ApkInspectResult = {
   baseApkEntry?: string;
   splitCount?: number;
   bundleExtractable?: boolean;
+  requiredSplitTypes?: string[];
+  isSplitRequired?: boolean;
 };
 
 export type PatcherJob = {
