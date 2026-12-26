@@ -5202,6 +5202,13 @@
         } catch (error) { state.error = error.message; }
       }
 
+      function patcherPhoneDownloadUrl(job) {
+        if (job && job.downloadToken) {
+          return bestServerOrigin() + "/dl/" + encodeURIComponent(job.id) + "?t=" + encodeURIComponent(job.downloadToken);
+        }
+        return bestServerOrigin() + "/api/panel/patcher/" + encodeURIComponent(job ? job.id : "") + "/download";
+      }
+
       function buildPatcherProgressHtml() {
         const job = state.patcherJob;
         if (!job) return "";
@@ -5209,6 +5216,7 @@
         const stageText = patcherStageLabels[job.stage] || job.stage || (job.status === "running" ? "Сборка…" : "");
         const barCls = job.status === "done" ? " ok" : job.status === "failed" ? " err" : "";
         const running = job.status === "running" || job.status === "queued";
+        const phoneDlUrl = job.status === "done" ? patcherPhoneDownloadUrl(job) : "";
         return `
           <section class="card" id="p-progress-card" data-job-id="${esc(job.id)}" data-job-status="${esc(job.status)}" style="margin-top:14px">
             <div class="row-between" style="margin-bottom:6px">
@@ -5228,11 +5236,12 @@
             ${job.status === "done" ? `
               <div class="row" style="margin:12px 0">
                 <a class="btn primary" href="/api/panel/patcher/${esc(job.id)}/download">Скачать APK</a>
+                <button class="btn" type="button" data-copy="${esc(phoneDlUrl)}">Ссылка для телефона</button>
                 <a class="btn" href="/control?device=${esc(job.deviceId)}" data-link="/control">Открыть пульт</a>
               </div>
               <div class="qr-box" style="margin-top:0;margin-bottom:10px">
-                ${qrSvg(bestServerOrigin() + "/api/panel/patcher/" + encodeURIComponent(job.id) + "/download", "QR-код для скачивания готового APK")}
-                <span class="xs muted">Наведите камеру телефона</span>
+                ${qrSvg(phoneDlUrl, "QR-код для скачивания готового APK")}
+                <span class="xs muted">Наведите камеру телефона — скачается без входа</span>
               </div>` : ""}
             ${job.status === "failed" ? `<div class="banner err" style="margin-top:10px;margin-bottom:10px" role="alert">${esc(job.error || "Сборка не удалась")}</div>` : ""}
             <details class="adv-box" id="p-log-details" style="margin-bottom:0" ${(state.patcherLogOpen || job.status === "failed") ? "open" : ""}>
@@ -5262,6 +5271,7 @@
                   <button class="btn sm" type="button" data-pjobview="${esc(item.id)}">Лог</button>
                   ${running ? `<button class="btn sm danger" type="button" data-pjobcancel="${esc(item.id)}">Отменить</button>` : ""}
                   ${item.status === "done" ? `<a class="btn sm" href="/api/panel/patcher/${esc(item.id)}/download">Скачать</a>` : ""}
+                  ${item.status === "done" && item.downloadToken ? `<button class="btn sm" type="button" data-copy="${esc(patcherPhoneDownloadUrl(item))}">Ссылка</button>` : ""}
                   ${item.status === "done" || item.status === "failed" ? `<button class="btn sm danger" type="button" data-pjobdel="${esc(item.id)}" data-name="${esc(item.apkName)}">Удалить</button>` : ""}
                 </div>
               </div>

@@ -8,6 +8,7 @@ function isPublic(pathname: string): boolean {
   if (pathname.startsWith("/api/device/")) return true;
   if (pathname.startsWith("/api/agent/")) return true;
   if (pathname.startsWith("/api/p2p/")) return true;
+  if (pathname.startsWith("/dl/")) return true;
   if (pathname === "/api/panel/login") return true;
   if (pathname.startsWith("/_next/")) return true;
   return false;

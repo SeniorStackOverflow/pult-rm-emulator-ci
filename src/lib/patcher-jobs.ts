@@ -1,11 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { access, constants, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sql } from "./db";
 import { downloadCatalogApkToDir, isAllowedApkDownloadUrl, isValidPackageName } from "./apk-catalog";
 import { emitUserUpdate } from "./events-bus";
+import { hashesEqual } from "./ids";
+import { panelPassword } from "./panel-http";
 import { iso } from "./validate";
 
 /**
@@ -100,6 +102,7 @@ export type PatcherJob = {
   exitCode: number | null;
   patchedBytes: number | null;
   seconds: number | null;
+  downloadToken?: string;
 };
 
 type PatcherJobRow = {
@@ -165,7 +168,23 @@ const globalState = globalThis as unknown as {
   pultPatcherChildren?: Map<string, ChildEntry>;
   pultPatcherRecovered?: Promise<void>;
   pultPatcherEnvCache?: EnvCache;
+  pultPatcherDlFallbackSecret?: string;
 };
+
+const DL_TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
+
+function dlSecret(): Buffer {
+  const configured = (process.env.PULT_SESSION_SECRET || panelPassword()).trim();
+  const material = configured || (globalState.pultPatcherDlFallbackSecret ??= randomBytes(32).toString("base64url"));
+  return createHash("sha256").update(`pult-apk-dl:${material}`, "utf8").digest();
+}
+
+export function signPatcherDownloadToken(jobId: string, userId: string, patchedSha256: string): string {
+  return createHmac("sha256", dlSecret())
+    .update(`${jobId}:${userId}:${patchedSha256}`, "utf8")
+    .digest("base64url")
+    .slice(0, 32);
+}
 
 function activeChildren(): Map<string, ChildEntry> {
   globalState.pultPatcherChildren ??= new Map<string, ChildEntry>();
@@ -240,6 +259,9 @@ function toPublicJob(row: PatcherJobRow): PatcherJob {
     exitCode: row.exit_code == null ? null : Number(row.exit_code),
     patchedBytes: row.patched_bytes == null ? null : Number(row.patched_bytes),
     seconds: row.seconds == null ? null : Number(row.seconds),
+    ...(status === "done"
+      ? { downloadToken: signPatcherDownloadToken(row.id, row.user_id, row.patched_sha256 ?? "") }
+      : {}),
   };
 }
 
@@ -558,6 +580,20 @@ export async function getPatcherJob(userId: string, id: string): Promise<Patcher
     [id, userId],
   );
   return rows[0] ? toPublicJob(rows[0]) : null;
+}
+
+export async function getPatcherJobByDownloadToken(id: string, token: string): Promise<PatcherJob | null> {
+  if (!JOB_ID_RE.test(id) || !DL_TOKEN_RE.test(token)) return null;
+  await ensureRecovered();
+  const rows = await sql<PatcherJobRow>(
+    `select * from patcher_jobs where id = $1 and status = 'done' limit 1`,
+    [id],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const expected = signPatcherDownloadToken(row.id, row.user_id, row.patched_sha256 ?? "");
+  if (!hashesEqual(expected, token)) return null;
+  return toPublicJob(row);
 }
 
 export async function removePatcherJob(userId: string, id: string): Promise<boolean> {

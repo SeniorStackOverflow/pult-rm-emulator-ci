@@ -256,6 +256,7 @@ assert(rawAppSource.includes('accept=".apk,.xapk,.apks') && rawAppSource.include
 assert(rawAppSource.includes('id="p-foreground"') && rawAppSource.includes('id="p-autostart"') && rawAppSource.includes('id="p-keystore"') && rawAppSource.includes('id="p-ks-alias"') && rawAppSource.includes('id="p-ks-pass"') && rawAppSource.includes('id="p-key-pass"'), "panel missing foreground/autostart/keystore UI options");
 assert(rawAppSource.includes('data-ctab="ai"') && rawAppSource.includes('id="ai-goal"') && rawAppSource.includes('id="ai-provider"') && rawAppSource.includes('id="ai-trace"') && rawAppSource.includes("/api/panel/ai/config"), "panel missing experimental AI Agent tab UI");
 assert(rawAppSource.includes("function replaceHtmlIfChanged") && rawAppSource.includes("data-card-menu=") && rawAppSource.includes("devicesLiveDeferred") && rawAppSource.includes('id="p-progress-card"'), "panel missing live DOM preservation guards for popup menus and patcher progress");
+assert(rawAppSource.includes("function patcherPhoneDownloadUrl") && rawAppSource.includes('"/dl/"') && rawAppSource.includes("job.downloadToken"), "panel missing public signed /dl/ QR download link helper");
 
 // 4. Live SSE wakeup check (/api/panel/live)
 {
@@ -526,6 +527,12 @@ try {
 // Built-in app catalog API auth, validation, SSRF protection & UI markers
 const catUnauthGet = await raw("/api/panel/patcher/catalog?q=youtube", { headers: { "x-pult-panel": "1" } });
 assert(catUnauthGet.status === 401, `catalog GET unauth expected 401, got ${catUnauthGet.status}`);
+const dlNoToken = await raw("/dl/pjfake123456");
+assert(dlNoToken.status === 403, `/dl/ without token expected 403, got ${dlNoToken.status}`);
+const dlBadToken = await raw("/dl/pjfake123456?t=invalidtoken1234567890");
+assert(dlBadToken.status === 403, `/dl/ with bad token expected 403, got ${dlBadToken.status}`);
+const panelDlUnauth = await raw("/api/panel/patcher/pjfake123456/download");
+assert(panelDlUnauth.status === 401, `/api/panel/patcher/.../download unauth expected 401, got ${panelDlUnauth.status}`);
 const catUnauthPost = await raw("/api/panel/patcher/catalog", {
   method: "POST",
   headers: { "x-pult-panel": "1", "content-type": "application/json" },
