@@ -317,7 +317,7 @@ class PatcherSecurityTests(unittest.TestCase):
             hook_text = pathlib.Path(hook_path).read_text(encoding="utf-8")
             self.assertIn(".class public Lcom/acme/agent/PultApp;", hook_text)
             super_call = "invoke-super {p0, p1}, Landroid/app/Application;->attachBaseContext(Landroid/content/Context;)V"
-            start_call = "invoke-static {p1}, Lcom/acme/agent/Injected;->start(Landroid/content/Context;)V"
+            start_call = "invoke-static {p0}, Lcom/acme/agent/Injected;->start(Landroid/content/Context;)V"
             self.assertIn(super_call, hook_text)
             self.assertIn(start_call, hook_text)
             self.assertLess(hook_text.index(super_call), hook_text.index(start_call))
@@ -449,7 +449,7 @@ class PatcherSecurityTests(unittest.TestCase):
             super_s="Lcom/host/OrigApp;",
         )
         super_call = "invoke-super {p0, p1}, Lcom/host/OrigApp;->attachBaseContext(Landroid/content/Context;)V"
-        start_call = "invoke-static {p1}, Ldev/pult/sdk/Injected;->start(Landroid/content/Context;)V"
+        start_call = "invoke-static {p0}, Ldev/pult/sdk/Injected;->start(Landroid/content/Context;)V"
         self.assertIn(super_call, rendered)
         self.assertIn(start_call, rendered)
         self.assertLess(rendered.index(super_call), rendered.index(start_call))

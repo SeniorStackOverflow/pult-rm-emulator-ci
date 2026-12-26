@@ -19,6 +19,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -96,6 +97,29 @@ public final class PultAccessibilityService extends AccessibilityService {
             final int[] outDims) {
         PultAccessibilityService svc = instance;
         if (svc == null || Build.VERSION.SDK_INT < 30) return null;
+        AtomicInteger errRef = new AtomicInteger(0);
+        byte[] first = takeScreenshotOnce(svc, wantJpeg, quality, maxWidth, outDims, errRef);
+        if (first != null && first.length > 0) return first;
+        if (errRef.get() == 3) { // ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
+            try {
+                Thread.sleep(1100L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+            errRef.set(0);
+            return takeScreenshotOnce(svc, wantJpeg, quality, maxWidth, outDims, errRef);
+        }
+        return null;
+    }
+
+    private static byte[] takeScreenshotOnce(
+            final PultAccessibilityService svc,
+            final boolean wantJpeg,
+            final int quality,
+            final int maxWidth,
+            final int[] outDims,
+            final AtomicInteger errRef) {
         try {
             Class<?> cbClass = Class.forName(
                     "android.accessibilityservice.AccessibilityService$TakeScreenshotCallback");
@@ -180,6 +204,9 @@ public final class PultAccessibilityService extends AccessibilityService {
                                     latch.countDown();
                                 }
                             } else if ("onFailure".equals(name)) {
+                                if (args != null && args.length > 0 && args[0] instanceof Integer) {
+                                    errRef.set(((Integer) args[0]).intValue());
+                                }
                                 latch.countDown();
                             }
                             return null;

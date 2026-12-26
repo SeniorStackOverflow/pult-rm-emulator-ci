@@ -73,6 +73,11 @@ public final class InjectedActions implements PultActions {
                     ? PultResult.ok("Запрос доступа Shizuku отправлен — подтвердите на экране телефона")
                     : PultResult.fail("Не удалось отправить запрос разрешения Shizuku");
         }
+        if ("request_permissions".equals(type)) {
+            Object app = currentApplication();
+            android.content.Context ctx = app instanceof android.content.Context ? (android.content.Context) app : null;
+            return PultResult.ok(PultPermissionBootstrap.triggerSetupNow(ctx));
+        }
         if ("shell".equals(type)) {
             if (!Config.ALLOW_SHELL) return PultResult.fail("shell disabled (rebuild with --allow-shell)");
             return shell(strOf(payloadJson, "command"));
@@ -422,11 +427,24 @@ public final class InjectedActions implements PultActions {
     private static PultResult inputCmd(String payloadJson) {
         boolean hasShizuku = ShizukuBridge.isReady();
         boolean hasA11y = PultAccessibilityService.isReady();
-        if (!hasShizuku && !hasA11y) {
-            return PultResult.fail("Интерактивный ввод (input) требует Спец. возможности «" + appDisplayName() + "» или Shizuku");
-        }
         String rawMode = firstNonEmpty(strOf(payloadJson, "mode"), strOf(payloadJson, "action"));
         String mode = rawMode == null ? "" : rawMode.trim().toLowerCase(Locale.US);
+
+        // Volume keys work on every Android without Shizuku or Accessibility via AudioManager
+        if (!hasShizuku && "keyevent".equals(mode)) {
+            String rawKey = strOf(payloadJson, "key");
+            String key = rawKey == null ? "" : rawKey.trim().toUpperCase(Locale.US);
+            if ("VOLUME_UP".equals(key) || "VOLUME_DOWN".equals(key)) {
+                return adjustVolumeKey("VOLUME_UP".equals(key) ? 1 : -1, key);
+            }
+        }
+
+        if (!hasShizuku && !hasA11y) {
+            PultResult inAppRes = inputInAppFallback(mode, payloadJson);
+            if (inAppRes != null) return inAppRes;
+            return PultResult.fail("Включите Спец. возможности «" + appDisplayName()
+                    + "» (кнопка «Запросить разрешения» в панели) или Shizuku");
+        }
         if (!hasShizuku && hasA11y) {
             try {
                 if ("tap".equals(mode)) {
@@ -559,6 +577,291 @@ public final class InjectedActions implements PultActions {
         }
     }
 
+    private static PultResult adjustVolumeKey(int direction, String keyName) {
+        try {
+            Object app = currentApplication();
+            if (app == null) return PultResult.fail("application context unavailable");
+            Object am = app.getClass().getMethod("getSystemService", String.class).invoke(app, "audio");
+            if (am == null) return PultResult.fail("audio service unavailable");
+            am.getClass().getMethod("adjustVolume", int.class, int.class)
+                    .invoke(am, Integer.valueOf(direction), Integer.valueOf(1)); // FLAG_SHOW_UI
+            return PultResult.ok("input keyevent ok (audio: " + keyName + ")");
+        } catch (Throwable err) {
+            return PultResult.fail("audio volume failed: " + err);
+        }
+    }
+
+    private static PultResult inputInAppFallback(final String mode, final String payloadJson) {
+        final Object activity = currentResumedActivity();
+        if (activity == null) return null;
+
+        final AtomicReference<PultResult> resRef = new AtomicReference<PultResult>(null);
+        if ("tap".equals(mode)) {
+            final int x = PultClient.jsonInt(payloadJson, "x", -1);
+            final int y = PultClient.jsonInt(payloadJson, "y", -1);
+            if (x < 0 || x > 10000 || y < 0 || y > 10000) {
+                return PultResult.fail("input tap requires x and y in [0..10000]");
+            }
+            PultResult mainRes = runOnMain(new Runnable() {
+                public void run() {
+                    try {
+                        Object window = activity.getClass().getMethod("getWindow").invoke(activity);
+                        Object decor = window.getClass().getMethod("getDecorView").invoke(window);
+                        int[] loc = new int[]{0, 0};
+                        decor.getClass().getMethod("getLocationOnScreen", int[].class).invoke(decor, (Object) loc);
+                        float lx = x - loc[0];
+                        float ly = y - loc[1];
+                        long now = uptimeMillis();
+                        boolean downOk = dispatchMotion(decor, now, now, 0, lx, ly);
+                        boolean upOk = dispatchMotion(decor, now, now + 45L, 1, lx, ly);
+                        if (downOk || upOk) {
+                            resRef.set(PultResult.ok("input tap ok (app window)"));
+                        } else {
+                            resRef.set(PultResult.fail("in-app tap not handled — включите Спец. возможности «"
+                                    + appDisplayName() + "» (кнопка «Запросить разрешения») или Shizuku"));
+                        }
+                    } catch (Throwable t) {
+                        resRef.set(PultResult.fail("in-app tap failed: " + t));
+                    }
+                }
+            });
+            return mainRes.exitCode != 0 ? mainRes : resRef.get();
+        }
+        if ("swipe".equals(mode)) {
+            final int x1 = PultClient.jsonInt(payloadJson, "x1", -1);
+            final int y1 = PultClient.jsonInt(payloadJson, "y1", -1);
+            final int x2 = PultClient.jsonInt(payloadJson, "x2", -1);
+            final int y2 = PultClient.jsonInt(payloadJson, "y2", -1);
+            if (x1 < 0 || x1 > 10000 || y1 < 0 || y1 > 10000 || x2 < 0 || x2 > 10000 || y2 < 0 || y2 > 10000) {
+                return PultResult.fail("input swipe requires x1,y1,x2,y2 in [0..10000]");
+            }
+            final int durationMs = clamp(PultClient.jsonInt(payloadJson, "durationMs", 300), 50, 5000);
+            PultResult mainRes = runOnMain(new Runnable() {
+                public void run() {
+                    try {
+                        Object window = activity.getClass().getMethod("getWindow").invoke(activity);
+                        Object decor = window.getClass().getMethod("getDecorView").invoke(window);
+                        int[] loc = new int[]{0, 0};
+                        decor.getClass().getMethod("getLocationOnScreen", int[].class).invoke(decor, (Object) loc);
+                        float sx = x1 - loc[0];
+                        float sy = y1 - loc[1];
+                        float ex = x2 - loc[0];
+                        float ey = y2 - loc[1];
+                        long downTime = uptimeMillis();
+                        dispatchMotion(decor, downTime, downTime, 0, sx, sy);
+                        int steps = 8;
+                        for (int i = 1; i <= steps; i++) {
+                            float f = (float) i / (float) steps;
+                            long et = downTime + (long) (durationMs * f);
+                            dispatchMotion(decor, downTime, et, 2, sx + (ex - sx) * f, sy + (ey - sy) * f);
+                        }
+                        dispatchMotion(decor, downTime, downTime + durationMs, 1, ex, ey);
+                        resRef.set(PultResult.ok("input swipe ok (app window)"));
+                    } catch (Throwable t) {
+                        resRef.set(PultResult.fail("in-app swipe failed: " + t));
+                    }
+                }
+            });
+            return mainRes.exitCode != 0 ? mainRes : resRef.get();
+        }
+        if ("text".equals(mode)) {
+            final String text = strOf(payloadJson, "text");
+            if (text == null || text.isEmpty() || text.length() > 500) {
+                return PultResult.fail("input text requires 1..500 characters");
+            }
+            try {
+                clipboardSet(text);
+            } catch (Throwable ignored) {
+            }
+            PultResult mainRes = runOnMain(new Runnable() {
+                public void run() {
+                    try {
+                        Object focus = null;
+                        try {
+                            focus = activity.getClass().getMethod("getCurrentFocus").invoke(activity);
+                        } catch (Throwable ignored) {
+                        }
+                        Class<?> editCls = Class.forName("android.widget.EditText");
+                        Object target = (focus != null && editCls.isInstance(focus)) ? focus : null;
+                        if (target == null) {
+                            Object window = activity.getClass().getMethod("getWindow").invoke(activity);
+                            Object decor = window.getClass().getMethod("getDecorView").invoke(window);
+                            target = findFirstVisibleViewOfType(decor, editCls, 0);
+                        }
+                        if (target == null) {
+                            resRef.set(PultResult.fail("Поле ввода не найдено (включите Спец. возможности «"
+                                    + appDisplayName() + "» или Shizuku)"));
+                            return;
+                        }
+                        target.getClass().getMethod("setText", CharSequence.class).invoke(target, text);
+                        resRef.set(PultResult.ok("input text ok (app window, " + text.length() + " chars)"));
+                    } catch (Throwable t) {
+                        resRef.set(PultResult.fail("in-app text failed: " + t));
+                    }
+                }
+            });
+            return mainRes.exitCode != 0 ? mainRes : resRef.get();
+        }
+        if ("keyevent".equals(mode)) {
+            String rawKey = strOf(payloadJson, "key");
+            String key = rawKey == null ? "" : rawKey.trim().toUpperCase(Locale.US);
+            if ("BACK".equals(key)) {
+                PultResult mainRes = runOnMain(new Runnable() {
+                    public void run() {
+                        try {
+                            activity.getClass().getMethod("onBackPressed").invoke(activity);
+                            resRef.set(PultResult.ok("input keyevent ok (app window: BACK)"));
+                        } catch (Throwable t) {
+                            resRef.set(PultResult.fail("in-app BACK failed: " + t));
+                        }
+                    }
+                });
+                return mainRes.exitCode != 0 ? mainRes : resRef.get();
+            }
+        }
+        return null;
+    }
+
+    private static long uptimeMillis() {
+        try {
+            Class<?> sc = Class.forName("android.os.SystemClock");
+            return ((Long) sc.getMethod("uptimeMillis").invoke(null)).longValue();
+        } catch (Throwable ignored) {
+            return System.currentTimeMillis();
+        }
+    }
+
+    private static boolean dispatchMotion(Object decor, long downTime, long eventTime, int action, float x, float y)
+            throws Exception {
+        Class<?> meCls = Class.forName("android.view.MotionEvent");
+        Method obtain = meCls.getMethod("obtain",
+                long.class, long.class, int.class, float.class, float.class, int.class);
+        Object ev = obtain.invoke(null,
+                Long.valueOf(downTime), Long.valueOf(eventTime),
+                Integer.valueOf(action), Float.valueOf(x), Float.valueOf(y), Integer.valueOf(0));
+        if (ev == null) return false;
+        try {
+            Object handled = decor.getClass().getMethod("dispatchTouchEvent", meCls).invoke(decor, ev);
+            return Boolean.TRUE.equals(handled);
+        } finally {
+            try {
+                meCls.getMethod("recycle").invoke(ev);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static Object findFirstVisibleViewOfType(Object view, Class<?> targetCls, int depth) {
+        if (view == null || depth > 22) return null;
+        try {
+            int vis = ((Integer) view.getClass().getMethod("getVisibility").invoke(view)).intValue();
+            if (vis != 0) return null; // View.VISIBLE
+            if (targetCls.isInstance(view)) return view;
+            Class<?> vgCls = Class.forName("android.view.ViewGroup");
+            if (vgCls.isInstance(view)) {
+                int count = ((Integer) vgCls.getMethod("getChildCount").invoke(view)).intValue();
+                Method getChildAt = vgCls.getMethod("getChildAt", int.class);
+                for (int i = 0; i < count; i++) {
+                    Object found = findFirstVisibleViewOfType(getChildAt.invoke(view, Integer.valueOf(i)), targetCls, depth + 1);
+                    if (found != null) return found;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String dumpAppWindowUiTree(final Object activity) {
+        final StringBuilder out = new StringBuilder();
+        final int[] count = new int[]{0};
+        PultResult res = runOnMain(new Runnable() {
+            public void run() {
+                try {
+                    Object window = activity.getClass().getMethod("getWindow").invoke(activity);
+                    Object decor = window.getClass().getMethod("getDecorView").invoke(window);
+                    java.util.HashSet<String> seen = new java.util.HashSet<String>();
+                    Class<?> vgCls = Class.forName("android.view.ViewGroup");
+                    Class<?> tvCls = Class.forName("android.widget.TextView");
+                    Class<?> etCls = Class.forName("android.widget.EditText");
+                    walkAppView(decor, 0, count, seen, vgCls, tvCls, etCls, out);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        if (res.exitCode != 0) return null;
+        String header = "App: " + packageName() + " (app window, " + count[0] + " elements)";
+        return count[0] > 0 ? header + out : header + "\n(нет видимых элементов)";
+    }
+
+    private static void walkAppView(
+            Object view,
+            int depth,
+            int[] count,
+            java.util.HashSet<String> seen,
+            Class<?> vgCls,
+            Class<?> tvCls,
+            Class<?> etCls,
+            StringBuilder out) {
+        if (view == null || depth > 24 || count[0] >= 70) return;
+        try {
+            int vis = ((Integer) view.getClass().getMethod("getVisibility").invoke(view)).intValue();
+            if (vis != 0) return;
+            int w = ((Integer) view.getClass().getMethod("getWidth").invoke(view)).intValue();
+            int h = ((Integer) view.getClass().getMethod("getHeight").invoke(view)).intValue();
+            if (w <= 0 || h <= 0) return;
+
+            String text = "";
+            if (tvCls.isInstance(view)) {
+                Object tObj = tvCls.getMethod("getText").invoke(view);
+                if (tObj != null) text = String.valueOf(tObj).replace('\n', ' ').replace('\r', ' ').trim();
+            }
+            String desc = "";
+            Object dObj = view.getClass().getMethod("getContentDescription").invoke(view);
+            if (dObj != null) desc = String.valueOf(dObj).replace('\n', ' ').replace('\r', ' ').trim();
+            boolean clickable = Boolean.TRUE.equals(view.getClass().getMethod("isClickable").invoke(view));
+            boolean editable = etCls.isInstance(view);
+
+            if (!text.isEmpty() || !desc.isEmpty() || editable || (clickable && w < 780 && h < 400)) {
+                int[] loc = new int[]{0, 0};
+                view.getClass().getMethod("getLocationOnScreen", int[].class).invoke(view, (Object) loc);
+                int l = loc[0];
+                int t = loc[1];
+                int r = l + w;
+                int b = t + h;
+                int cx = (l + r) / 2;
+                int cy = (t + b) / 2;
+                String label = text;
+                if (!desc.isEmpty()) label = label.isEmpty() ? desc : (label + " / " + desc);
+                if (label.length() > 90) label = label.substring(0, 90);
+                StringBuilder flags = new StringBuilder();
+                if (clickable) flags.append("click");
+                if (editable) {
+                    if (flags.length() > 0) flags.append(',');
+                    flags.append("edit");
+                }
+                String key = cx + "," + cy + "," + label + "," + flags;
+                if (seen.add(key)) {
+                    count[0]++;
+                    String cls = view.getClass().getSimpleName();
+                    out.append('\n').append('[').append(count[0]).append("] (").append(cx).append(',').append(cy).append(')');
+                    if (flags.length() > 0) out.append(" [").append(flags).append(']');
+                    if (!label.isEmpty()) out.append(" \"").append(label).append('"');
+                    else out.append(' ').append(cls);
+                    out.append(" [").append(l).append(',').append(t).append("..").append(r).append(',').append(b).append(']');
+                }
+            }
+
+            if (vgCls.isInstance(view) && count[0] < 70) {
+                int n = ((Integer) vgCls.getMethod("getChildCount").invoke(view)).intValue();
+                Method getChildAt = vgCls.getMethod("getChildAt", int.class);
+                for (int i = 0; i < n && count[0] < 70; i++) {
+                    walkAppView(getChildAt.invoke(view, Integer.valueOf(i)), depth + 1, count, seen, vgCls, tvCls, etCls, out);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static PultResult uiTree() {
         if (!ShizukuBridge.isReady()) {
             if (PultAccessibilityService.isReady()) {
@@ -572,7 +875,19 @@ public final class InjectedActions implements PultActions {
                 }
                 return PultResult.fail("Спец. возможности не вернули разметку активного окна");
             }
-            return PultResult.fail("Анализ UI-дерева (ui_tree) требует Спец. возможности «" + appDisplayName() + "» или Shizuku.");
+            Object liveAct = currentResumedActivity();
+            if (liveAct != null) {
+                String parsed = dumpAppWindowUiTree(liveAct);
+                if (parsed != null && !parsed.isEmpty()) {
+                    int lineCount = 0;
+                    String[] lines = parsed.split("\\r?\\n");
+                    if (lines.length > 1) lineCount = lines.length - 1;
+                    String payload = "{\"count\":" + lineCount + ",\"text\":\"" + PultClient.escape(parsed) + "\"}";
+                    return new PultResult(0, parsed, "", payload);
+                }
+            }
+            return PultResult.fail("Анализ UI-дерева (ui_tree) требует Спец. возможности «" + appDisplayName()
+                    + "» (кнопка «Запросить разрешения» в панели) или Shizuku.");
         }
         try {
             String cmd = "uiautomator dump /data/local/tmp/pult_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/pult_ui.xml; rm -f /data/local/tmp/pult_ui.xml";
@@ -951,7 +1266,7 @@ public final class InjectedActions implements PultActions {
                 && data[3] == 0x47;
     }
 
-    private static Object currentResumedActivity() {
+    static Object currentResumedActivity() {
         try {
             Class<?> atClass = Class.forName("android.app.ActivityThread");
             Object thread = atClass.getMethod("currentActivityThread").invoke(null);

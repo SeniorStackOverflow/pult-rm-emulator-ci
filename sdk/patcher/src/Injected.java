@@ -94,6 +94,11 @@ public final class Injected {
     private static Context resolveUsableContext(Context context) {
         if (context != null) {
             try {
+                Class<?> appCls = Class.forName("android.app.Application");
+                if (appCls.isInstance(context)) return context;
+            } catch (Throwable ignored) {
+            }
+            try {
                 Context appCtx = context.getApplicationContext();
                 if (appCtx != null) return appCtx;
             } catch (Throwable ignored) {

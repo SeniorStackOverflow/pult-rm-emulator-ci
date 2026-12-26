@@ -2473,6 +2473,7 @@
         list_targets: "Список целей",
         shizuku_status: "Статус Shizuku",
         shizuku_request: "Доступ Shizuku (ADB)",
+        request_permissions: "Запросить разрешения",
         ui_tree: "Анализ экрана (UI)",
         self_check: "Самопроверка ИИ (1-й)",
         verify: "ИИ-проверяющий (2-й)"
@@ -4422,6 +4423,8 @@
           pills.push(`<span class="pill warn" title="Shizuku найден — выдайте разрешение кнопкой «Доступ Shizuku»"><span class="dot" aria-hidden="true"></span>Shizuku: нужен доступ</span>`);
         } else if (caps.includes("a11y_ready")) {
           pills.push(`<span class="pill on" title="Полное управление без Shizuku через Спец. возможности"><span class="dot" aria-hidden="true"></span>Спец. возм.</span>`);
+        } else if (device.platform === "sdk" && device.online) {
+          pills.push(`<span class="pill warn" title="Нажмите «Запросить разрешения» для полного экрана и ввода"><span class="dot" aria-hidden="true"></span>Нужны разрешения</span>`);
         }
         return pills.join(" ");
       }
@@ -4879,6 +4882,7 @@
                         <button class="btn sm" type="button" data-cmd="sms_list">SMS</button>
                         <button class="btn sm" type="button" data-cmd="shizuku_status" ${isSim ? "disabled" : ""}>Статус Shizuku</button>
                         <button class="btn sm" type="button" data-cmd="shizuku_request" ${isSim ? "disabled" : ""}>Доступ Shizuku</button>
+                        <button class="btn sm primary" type="button" data-cmd="request_permissions" ${isSim ? "disabled" : ""}>Запросить разрешения</button>
                       </div>
                     </div>
                   </details>

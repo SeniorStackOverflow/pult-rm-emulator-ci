@@ -23,6 +23,7 @@ export const COMMAND_TYPES = [
   "list_targets",
   "shizuku_status",
   "shizuku_request",
+  "request_permissions",
   "ui_tree",
 ] as const;
 

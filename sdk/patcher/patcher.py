@@ -844,7 +844,7 @@ def _zip_dir_to_jar(src_dir, jar_path):
 
 def _compute_sdk_cache_key(source_files, tpl_path, stub_files, min_api, pult_pkg, enable_shizuku, javac_bin):
     h = hashlib.sha256()
-    h.update(b"pult-sdk-cache-v7\0")
+    h.update(b"pult-sdk-cache-v8\0")
     h.update(f"{min_api}\0{pult_pkg}\0{bool(enable_shizuku)}\0".encode("utf-8"))
     javac_ver = _probe_cmd_version(javac_bin, ["-version"]).get("version", "")
     r8_sha = _sha256_file(R8) if os.path.isfile(R8) else "missing"
@@ -1458,7 +1458,7 @@ PULTAPP_SMALI = """.class public L{pkg_slash}/PultApp;
 .method public attachBaseContext(Landroid/content/Context;)V
     .locals 0
     invoke-super {{p0, p1}}, {super_s}->attachBaseContext(Landroid/content/Context;)V
-    invoke-static {{p1}}, L{pkg_slash}/Injected;->start(Landroid/content/Context;)V
+    invoke-static {{p0}}, L{pkg_slash}/Injected;->start(Landroid/content/Context;)V
     return-void
 .end method
 """

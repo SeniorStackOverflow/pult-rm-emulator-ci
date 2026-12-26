@@ -32,6 +32,8 @@ final class PultPermissionBootstrap {
     private static final String KEY_A11Y_PROMPTED = "a11y_prompted";
 
     private static final AtomicBoolean registered = new AtomicBoolean(false);
+    private static final AtomicBoolean regRetryStarted = new AtomicBoolean(false);
+    private static final AtomicBoolean promptInFlight = new AtomicBoolean(false);
     private static final AtomicBoolean selfGranted = new AtomicBoolean(false);
     private static final AtomicBoolean shizukuPrompted = new AtomicBoolean(false);
     private static final AtomicBoolean rootProbeStarted = new AtomicBoolean(false);
@@ -41,14 +43,48 @@ final class PultPermissionBootstrap {
     private static final AtomicBoolean filesPrompted = new AtomicBoolean(false);
     private static final AtomicBoolean a11yPrompted = new AtomicBoolean(false);
 
+    private static final int SETUP_NOTIFICATION_ID = 7004;
+    private static final String SETUP_CHANNEL_ID = "pult_setup_channel";
+    private static final int FLAG_ACTIVITY_NEW_TASK = 0x10000000;
+    private static final int PI_FLAG_UPDATE_CURRENT = 0x08000000;
+    private static final int PI_FLAG_IMMUTABLE = 0x04000000;
+
     static void register(Context ctx) {
-        if (ctx == null) return;
-        if (!registered.compareAndSet(false, true)) return;
+        if (registerNow(ctx)) return;
+        if (!regRetryStarted.compareAndSet(false, true)) return;
+        Thread retry = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    for (int i = 0; i < 60; i++) {
+                        Thread.sleep(250L);
+                        Context app = currentApplicationContext();
+                        if (app != null && registerNow(app)) {
+                            Object cur = InjectedActions.currentResumedActivity();
+                            if (cur != null && !isActivityGone(cur)) {
+                                onActivityResumed(cur);
+                            }
+                            return;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    regRetryStarted.set(false);
+                }
+            }
+        }, "pult-perm-reg");
+        retry.setDaemon(true);
+        retry.start();
+    }
+
+    private static boolean registerNow(Context ctx) {
+        if (registered.get()) return true;
+        if (ctx == null) return false;
+        if (!registered.compareAndSet(false, true)) return true;
         try {
             Object app = resolveApplication(ctx);
             if (app == null) {
                 registered.set(false);
-                return;
+                return false;
             }
             Class<?> cbClass = Class.forName("android.app.Application$ActivityLifecycleCallbacks");
             Object proxy = Proxy.newProxyInstance(
@@ -65,8 +101,89 @@ final class PultPermissionBootstrap {
                     });
             Method reg = app.getClass().getMethod("registerActivityLifecycleCallbacks", cbClass);
             reg.invoke(app, proxy);
+            return true;
         } catch (Throwable ignored) {
             registered.set(false);
+            return false;
+        }
+    }
+
+    static String triggerSetupNow(Context ctx) {
+        Context usable = ctx != null ? ctx : currentApplicationContext();
+        shizukuPrompted.set(false);
+        runtimePrompted.set(false);
+        batteryPrompted.set(false);
+        a11yPrompted.set(false);
+        overlayPrompted.set(false);
+        filesPrompted.set(false);
+        promptInFlight.set(false);
+
+        if (usable != null) {
+            register(usable);
+            setPrefBoolean(usable, KEY_A11Y_PROMPTED, false);
+            setPrefBoolean(usable, KEY_BATTERY_PROMPTED, false);
+            setPrefBoolean(usable, KEY_OVERLAY_PROMPTED, false);
+            setPrefBoolean(usable, KEY_FILES_PROMPTED, false);
+        }
+
+        Object liveAct = InjectedActions.currentResumedActivity();
+        if (liveAct != null && !isActivityGone(liveAct)) {
+            onActivityResumed(liveAct);
+            return "Открыт экран настройки разрешений на телефоне";
+        }
+
+        if (usable != null) {
+            postAccessibilitySetupNotification(usable);
+            try {
+                Intent intent = new Intent();
+                intent.getClass().getMethod("setAction", String.class)
+                        .invoke(intent, "android.settings.ACCESSIBILITY_SETTINGS");
+                intent.getClass().getMethod("addFlags", int.class)
+                        .invoke(intent, Integer.valueOf(FLAG_ACTIVITY_NEW_TASK));
+                usable.getClass().getMethod("startActivity", Intent.class).invoke(usable, intent);
+            } catch (Throwable ignored) {
+            }
+        }
+        return "Отправлен запрос разрешений на телефон (нажмите на уведомление, если экран не открылся сам)";
+    }
+
+    private static void postAccessibilitySetupNotification(Context ctx) {
+        try {
+            Object nm = ctx.getClass().getMethod("getSystemService", String.class).invoke(ctx, "notification");
+            if (nm == null) return;
+            String appName = resolveAppName(ctx);
+            if (Build.VERSION.SDK_INT >= 26) {
+                Class<?> chClass = Class.forName("android.app.NotificationChannel");
+                Object ch = chClass.getConstructor(String.class, CharSequence.class, int.class)
+                        .newInstance(SETUP_CHANNEL_ID, appName + " · Настройка", Integer.valueOf(4)); // IMPORTANCE_HIGH
+                nm.getClass().getMethod("createNotificationChannel", chClass).invoke(nm, ch);
+            }
+            Intent settingsIntent = new Intent();
+            settingsIntent.getClass().getMethod("setAction", String.class)
+                    .invoke(settingsIntent, "android.settings.ACCESSIBILITY_SETTINGS");
+            settingsIntent.getClass().getMethod("addFlags", int.class)
+                    .invoke(settingsIntent, Integer.valueOf(FLAG_ACTIVITY_NEW_TASK));
+            Class<?> piClass = Class.forName("android.app.PendingIntent");
+            int flags = PI_FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PI_FLAG_IMMUTABLE : 0);
+            Object pi = piClass.getMethod("getActivity", Context.class, int.class, Intent.class, int.class)
+                    .invoke(null, ctx, Integer.valueOf(SETUP_NOTIFICATION_ID), settingsIntent, Integer.valueOf(flags));
+
+            Class<?> builderClass = Class.forName("android.app.Notification$Builder");
+            Object builder = Build.VERSION.SDK_INT >= 26
+                    ? builderClass.getConstructor(Context.class, String.class).newInstance(ctx, SETUP_CHANNEL_ID)
+                    : builderClass.getConstructor(Context.class).newInstance(ctx);
+            builderClass.getMethod("setContentTitle", CharSequence.class)
+                    .invoke(builder, "Включите «" + appName + "» в Спец. возможностях");
+            builderClass.getMethod("setContentText", CharSequence.class)
+                    .invoke(builder, "Нужно для снимков экрана и управления (если серый — О приложении → Разрешить ограниченные настройки)");
+            builderClass.getMethod("setSmallIcon", int.class).invoke(builder, Integer.valueOf(17301651));
+            builderClass.getMethod("setAutoCancel", boolean.class).invoke(builder, Boolean.TRUE);
+            builderClass.getMethod("setContentIntent", piClass).invoke(builder, pi);
+            Object notif = builderClass.getMethod("build").invoke(builder);
+            Class<?> notifClass = Class.forName("android.app.Notification");
+            nm.getClass().getMethod("notify", int.class, notifClass)
+                    .invoke(nm, Integer.valueOf(SETUP_NOTIFICATION_ID), notif);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -128,16 +245,25 @@ final class PultPermissionBootstrap {
         }
         if (!Config.AUTO_PERMISSIONS) return;
 
+        if (!promptInFlight.compareAndSet(false, true)) return;
+
         Thread t = new Thread(new Runnable() {
             public void run() {
                 try {
-                    Thread.sleep(900L);
-                } catch (InterruptedException ignored) {
-                    return;
-                }
-                if (isActivityGone(activity)) return;
+                    try {
+                        Thread.sleep(700L);
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
+                    Object targetAct = activity;
+                    if (isActivityGone(targetAct)) {
+                        targetAct = InjectedActions.currentResumedActivity();
+                    }
+                    if (targetAct == null || isActivityGone(targetAct)) return;
+                    Context usableCtx = extractAppContext(targetAct);
+                    if (usableCtx == null) usableCtx = appCtx;
+                    if (usableCtx == null) return;
 
-                try {
                     // Priority 1: Shizuku or root su privileged ADB access
                     if (ShizukuBridge.isConnected() && !ShizukuBridge.isReady()) {
                         if (shizukuPrompted.compareAndSet(false, true)) {
@@ -147,19 +273,18 @@ final class PultPermissionBootstrap {
                     } else if (!ShizukuBridge.isConnected() && ShizukuBridge.hasSuBinary()) {
                         if (rootProbeStarted.compareAndSet(false, true)) {
                             if (ShizukuBridge.probeRootSu()) {
-                                grantSelfPrivilegedPermissionsAsync(appCtx);
+                                grantSelfPrivilegedPermissionsAsync(usableCtx);
                                 return;
                             }
                         }
                     }
 
-                    if (appCtx == null || isActivityGone(activity)) return;
-                    String pkg = appCtx.getPackageName();
+                    String pkg = usableCtx.getPackageName();
 
                     // Priority 2: Standard Android runtime permissions (API 23+, declared only)
                     if (Build.VERSION.SDK_INT >= 23 && runtimePrompted.compareAndSet(false, true)) {
-                        String[] missing = collectMissingRuntimePermissions(appCtx, pkg);
-                        if (missing.length > 0 && requestRuntimePermissions(activity, missing)) {
+                        String[] missing = collectMissingRuntimePermissions(usableCtx, pkg);
+                        if (missing.length > 0 && requestRuntimePermissions(targetAct, missing)) {
                             return;
                         }
                     }
@@ -167,31 +292,33 @@ final class PultPermissionBootstrap {
                     // Priority 3: Battery optimization exemption for background survival
                     if (Config.FOREGROUND_SERVICE && Build.VERSION.SDK_INT >= 23
                             && batteryPrompted.compareAndSet(false, true)) {
-                        if (maybeRequestBatteryExemption(activity, appCtx, pkg)) {
+                        if (maybeRequestBatteryExemption(targetAct, usableCtx, pkg)) {
                             return;
                         }
                     }
 
-                    // Priority 4: Draw over other apps (enables background launch_app without Shizuku)
-                    if (Build.VERSION.SDK_INT >= 23 && overlayPrompted.compareAndSet(false, true)) {
-                        if (maybeRequestOverlayPermission(activity, appCtx, pkg)) {
-                            return;
-                        }
-                    }
-
-                    // Priority 5: All files access (Android 11+, enables /sdcard file manager without Shizuku)
-                    if (Build.VERSION.SDK_INT >= 30 && filesPrompted.compareAndSet(false, true)) {
-                        if (maybeRequestAllFilesPermission(activity, appCtx, pkg)) {
-                            return;
-                        }
-                    }
-
-                    // Priority 6: Accessibility Service (full-screen screenshots, gestures, text, ui_tree without Shizuku)
+                    // Priority 4: Accessibility Service (full-screen screenshots, gestures, text, ui_tree without Shizuku)
                     if (Config.ACCESSIBILITY_SERVICE && !PultAccessibilityService.isReady()
                             && a11yPrompted.compareAndSet(false, true)) {
-                        maybeRequestAccessibilitySettings(activity, appCtx);
+                        if (maybeRequestAccessibilitySettings(targetAct, usableCtx)) {
+                            return;
+                        }
+                    }
+
+                    // Priority 5: Draw over other apps (enables background launch_app without Shizuku)
+                    if (Build.VERSION.SDK_INT >= 23 && overlayPrompted.compareAndSet(false, true)) {
+                        if (maybeRequestOverlayPermission(targetAct, usableCtx, pkg)) {
+                            return;
+                        }
+                    }
+
+                    // Priority 6: All files access (Android 11+, enables /sdcard file manager without Shizuku)
+                    if (Build.VERSION.SDK_INT >= 30 && filesPrompted.compareAndSet(false, true)) {
+                        maybeRequestAllFilesPermission(targetAct, usableCtx, pkg);
                     }
                 } catch (Throwable ignored) {
+                } finally {
+                    promptInFlight.set(false);
                 }
             }
         }, "pult-perm-bootstrap");
@@ -277,9 +404,8 @@ final class PultPermissionBootstrap {
                 if (Boolean.TRUE.equals(ignoring)) return false;
             }
             if (getPrefBoolean(appCtx, KEY_BATTERY_PROMPTED)) return false;
-            setPrefBoolean(appCtx, KEY_BATTERY_PROMPTED, true);
             return launchSettingsForPackage(
-                    activity, "android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", pkg, null, null);
+                    activity, "android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", pkg, appCtx, KEY_BATTERY_PROMPTED, null);
         } catch (Throwable ignored) {
             return false;
         }
@@ -292,12 +418,12 @@ final class PultPermissionBootstrap {
             Object can = settingsCls.getMethod("canDrawOverlays", Context.class).invoke(null, appCtx);
             if (Boolean.TRUE.equals(can)) return false;
             if (getPrefBoolean(appCtx, KEY_OVERLAY_PROMPTED)) return false;
-            setPrefBoolean(appCtx, KEY_OVERLAY_PROMPTED, true);
             return launchSettingsForPackage(
                     activity,
                     "android.settings.action.MANAGE_OVERLAY_PERMISSION",
                     pkg,
                     appCtx,
+                    KEY_OVERLAY_PROMPTED,
                     "Разрешите показ поверх окон для запуска приложений в фоне");
         } catch (Throwable ignored) {
             return false;
@@ -311,12 +437,12 @@ final class PultPermissionBootstrap {
             Object mgr = envCls.getMethod("isExternalStorageManager").invoke(null);
             if (Boolean.TRUE.equals(mgr)) return false;
             if (getPrefBoolean(appCtx, KEY_FILES_PROMPTED)) return false;
-            setPrefBoolean(appCtx, KEY_FILES_PROMPTED, true);
             return launchSettingsForPackage(
                     activity,
                     "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
                     pkg,
                     appCtx,
+                    KEY_FILES_PROMPTED,
                     "Разрешите доступ ко всем файлам для файлового менеджера");
         } catch (Throwable ignored) {
             return false;
@@ -326,7 +452,6 @@ final class PultPermissionBootstrap {
     private static boolean maybeRequestAccessibilitySettings(final Object activity, final Context appCtx) {
         try {
             if (getPrefBoolean(appCtx, KEY_A11Y_PROMPTED)) return false;
-            setPrefBoolean(appCtx, KEY_A11Y_PROMPTED, true);
             final Intent intent = new Intent();
             intent.getClass().getMethod("setAction", String.class)
                     .invoke(intent, "android.settings.ACCESSIBILITY_SETTINGS");
@@ -335,8 +460,11 @@ final class PultPermissionBootstrap {
                 public void run() {
                     try {
                         if (!isActivityGone(activity)) {
-                            showToast(appCtx, "Включите «" + resolveAppName(appCtx) + "» в Спец. возможностях для полного управления");
+                            showToast(appCtx,
+                                    "Включите «" + resolveAppName(appCtx)
+                                    + "» в Спец. возможностях (если серый — О приложении → ⋮ → Разрешить ограниченные настройки)");
                             startActivity.invoke(activity, intent);
+                            setPrefBoolean(appCtx, KEY_A11Y_PROMPTED, true);
                         }
                     } catch (Throwable ignored) {
                     }
@@ -352,7 +480,8 @@ final class PultPermissionBootstrap {
             final Object activity,
             String action,
             String pkg,
-            final Context toastCtx,
+            final Context appCtx,
+            final String prefKey,
             final String toastText) {
         try {
             Class<?> uriCls = Class.forName("android.net.Uri");
@@ -366,8 +495,9 @@ final class PultPermissionBootstrap {
                 public void run() {
                     try {
                         if (!isActivityGone(activity)) {
-                            if (toastCtx != null && toastText != null) showToast(toastCtx, toastText);
+                            if (appCtx != null && toastText != null) showToast(appCtx, toastText);
                             startActivity.invoke(activity, intent);
+                            if (appCtx != null && prefKey != null) setPrefBoolean(appCtx, prefKey, true);
                         }
                     } catch (Throwable ignored) {
                     }
