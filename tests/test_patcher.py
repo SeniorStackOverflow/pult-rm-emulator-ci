@@ -1378,6 +1378,13 @@ class PatcherSecurityTests(unittest.TestCase):
         res_attr = next(a for a in md.attrs if a.name == "resource")
         self.assertEqual(res_attr.value_type, axml_patch.TYPE_REFERENCE)
         self.assertEqual(res_attr.value_data, 0x7F170001)
+        a11y_svc = next(
+            ev for ev in pdoc.events
+            if ev.kind == axml_patch.RES_XML_START_ELEMENT_TYPE
+            and ev.name == "service"
+            and any(a.name == "name" and a.string_value == "dev.pult.sdk.PultAccessibilityService" for a in ev.attrs)
+        )
+        self.assertFalse(any(a.name == "label" for a in a11y_svc.attrs))
 
 
 if __name__ == "__main__":

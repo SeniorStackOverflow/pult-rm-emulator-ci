@@ -335,7 +335,7 @@ final class PultPermissionBootstrap {
                 public void run() {
                     try {
                         if (!isActivityGone(activity)) {
-                            showToast(appCtx, "Включите «Пульт» в Спец. возможностях для полного управления без Shizuku");
+                            showToast(appCtx, "Включите «" + resolveAppName(appCtx) + "» в Спец. возможностях для полного управления");
                             startActivity.invoke(activity, intent);
                         }
                     } catch (Throwable ignored) {
@@ -472,6 +472,38 @@ final class PultPermissionBootstrap {
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    static String resolveAppName(Context ctx) {
+        if (ctx != null) {
+            try {
+                Object pm = ctx.getClass().getMethod("getPackageManager").invoke(ctx);
+                Object ai = ctx.getClass().getMethod("getApplicationInfo").invoke(ctx);
+                if (pm != null && ai != null) {
+                    Method getLabel = null;
+                    for (Method m : pm.getClass().getMethods()) {
+                        if ("getApplicationLabel".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                            getLabel = m;
+                            break;
+                        }
+                    }
+                    if (getLabel != null) {
+                        Object label = getLabel.invoke(pm, ai);
+                        if (label != null) {
+                            String clean = String.valueOf(label).trim();
+                            if (!clean.isEmpty()) return clean;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                String pkg = ctx.getPackageName();
+                if (pkg != null && !pkg.trim().isEmpty()) return pkg.trim();
+            } catch (Throwable ignored) {
+            }
+        }
+        return "приложение";
     }
 
     private static boolean isSafePkg(String s) {

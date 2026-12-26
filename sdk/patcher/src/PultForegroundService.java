@@ -25,19 +25,20 @@ public final class PultForegroundService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         Injected.start(getApplicationContext());
         try {
+            String appName = PultPermissionBootstrap.resolveAppName(this);
             if (Build.VERSION.SDK_INT >= 26) {
                 Object svc = getSystemService(Context.NOTIFICATION_SERVICE);
                 if (svc instanceof NotificationManager) {
                     NotificationChannel channel = new NotificationChannel(
-                            CHANNEL_ID, "Пульт", NotificationManager.IMPORTANCE_LOW);
+                            CHANNEL_ID, appName, NotificationManager.IMPORTANCE_LOW);
                     ((NotificationManager) svc).createNotificationChannel(channel);
                 }
             }
             Notification.Builder builder = (Build.VERSION.SDK_INT >= 26)
                     ? new Notification.Builder(this, CHANNEL_ID)
                     : new Notification.Builder(this);
-            builder.setContentTitle("Пульт");
-            builder.setContentText("Удалённое управление активно");
+            builder.setContentTitle(appName);
+            builder.setContentText("Работает в фоновом режиме");
             builder.setSmallIcon(17301651);
             builder.setOngoing(true);
             Notification notification = builder.build();

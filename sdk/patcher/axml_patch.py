@@ -915,7 +915,6 @@ def patch_binary_manifest(
             _set_str_attr(s_ev, "name", a11y_name)
             _set_str_attr(s_ev, "permission", "android.permission.BIND_ACCESSIBILITY_SERVICE")
             _set_bool_attr(s_ev, "exported", True)
-            _set_str_attr(s_ev, "label", "Пульт")
             app_children.append(s_ev)
             app_children.append(
                 AxmlEvent(kind=RES_XML_START_ELEMENT_TYPE, line_number=1, ns=None, name="intent-filter")

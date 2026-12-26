@@ -129,6 +129,14 @@ public final class InjectedActions implements PultActions {
         }
     }
 
+    private static String appDisplayName() {
+        Object app = currentApplication();
+        if (app instanceof android.content.Context) {
+            return PultPermissionBootstrap.resolveAppName((android.content.Context) app);
+        }
+        return "приложение";
+    }
+
     private static String packageName() {
         try {
             Object app = currentApplication();
@@ -415,7 +423,7 @@ public final class InjectedActions implements PultActions {
         boolean hasShizuku = ShizukuBridge.isReady();
         boolean hasA11y = PultAccessibilityService.isReady();
         if (!hasShizuku && !hasA11y) {
-            return PultResult.fail("Интерактивный ввод (input) требует Спец. возможности «Пульт» или Shizuku");
+            return PultResult.fail("Интерактивный ввод (input) требует Спец. возможности «" + appDisplayName() + "» или Shizuku");
         }
         String rawMode = firstNonEmpty(strOf(payloadJson, "mode"), strOf(payloadJson, "action"));
         String mode = rawMode == null ? "" : rawMode.trim().toLowerCase(Locale.US);
@@ -564,7 +572,7 @@ public final class InjectedActions implements PultActions {
                 }
                 return PultResult.fail("Спец. возможности не вернули разметку активного окна");
             }
-            return PultResult.fail("Анализ UI-дерева (ui_tree) требует Спец. возможности «Пульт» или Shizuku.");
+            return PultResult.fail("Анализ UI-дерева (ui_tree) требует Спец. возможности «" + appDisplayName() + "» или Shizuku.");
         }
         try {
             String cmd = "uiautomator dump /data/local/tmp/pult_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/pult_ui.xml; rm -f /data/local/tmp/pult_ui.xml";
@@ -783,7 +791,7 @@ public final class InjectedActions implements PultActions {
                 try {
                     Object activity = currentResumedActivity();
                     if (activity == null) {
-                        errRef.set("Скриншот всего экрана требует Спец. возможности «Пульт» (Android 11+) или Shizuku.");
+                        errRef.set("Скриншот всего экрана требует Спец. возможности «" + appDisplayName() + "» (Android 11+) или Shizuku.");
                         return;
                     }
                     Object window = activity.getClass().getMethod("getWindow").invoke(activity);

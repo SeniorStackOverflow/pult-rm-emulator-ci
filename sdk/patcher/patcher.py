@@ -844,7 +844,7 @@ def _zip_dir_to_jar(src_dir, jar_path):
 
 def _compute_sdk_cache_key(source_files, tpl_path, stub_files, min_api, pult_pkg, enable_shizuku, javac_bin):
     h = hashlib.sha256()
-    h.update(b"pult-sdk-cache-v4\0")
+    h.update(b"pult-sdk-cache-v5\0")
     h.update(f"{min_api}\0{pult_pkg}\0{bool(enable_shizuku)}\0".encode("utf-8"))
     javac_ver = _probe_cmd_version(javac_bin, ["-version"]).get("version", "")
     r8_sha = _sha256_file(R8) if os.path.isfile(R8) else "missing"
@@ -1389,7 +1389,6 @@ def patch_manifest_and_hook(
             svc.set(NAME_ATTR, a11y_name)
             svc.set(perm_attr, "android.permission.BIND_ACCESSIBILITY_SERVICE")
             svc.set(exported_attr, "true")
-            svc.set(LABEL_ATTR, "Пульт")
             flt = ET.SubElement(svc, "intent-filter")
             act = ET.SubElement(flt, "action")
             act.set(NAME_ATTR, "android.accessibilityservice.AccessibilityService")
