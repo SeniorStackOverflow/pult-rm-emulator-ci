@@ -36,8 +36,12 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import axml_patch  # noqa: E402
 TOOLS = os.environ.get("APK_TOOLS") or os.path.join(HERE, "tools")
 
 
@@ -1346,6 +1350,220 @@ def sign(unsigned_dir, out_apk, keystore=None, ks_alias=None, ks_pass=None, key_
 
 # ------------------------------------------------------------------ самопроверка
 
+def ensure_smali_driver():
+    """Компилирует (или перекомпилирует при изменении исходника или apktool.jar) Java-драйвер smali."""
+    drv_src = os.path.join(HERE, "drv", "SmaliDriver.java")
+    drv_out = os.path.join(HERE, "drv-classes")
+    drv_cls = os.path.join(drv_out, "SmaliDriver.class")
+    up_to_date = (
+        os.path.isfile(drv_cls)
+        and os.path.getmtime(drv_src) <= os.path.getmtime(drv_cls)
+        and (not os.path.isfile(APKTOOL) or os.path.getmtime(APKTOOL) <= os.path.getmtime(drv_cls))
+    )
+    if up_to_date:
+        return drv_out
+    os.makedirs(drv_out, exist_ok=True)
+    javac = _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
+    sh([javac, "-cp", APKTOOL, "-d", drv_out, drv_src])
+    return drv_out
+
+
+def strip_final_in_dex_bytes(data, full_class_name):
+    """Снимает флаг ACC_FINAL (0x0010) у класса прямо в бинарном DEX и пересчитывает SHA-1/Adler-32.
+    Возвращает (bytes, changed_bool)."""
+    descriptor = ("L" + full_class_name.replace(".", "/") + ";").encode("utf-8")
+    if len(data) < 112 or data[:4] != b"dex\n" or descriptor not in data:
+        return data, False
+    string_ids_size, string_ids_off = struct.unpack_from("<II", data, 56)
+    type_ids_size, type_ids_off = struct.unpack_from("<II", data, 64)
+    class_defs_size, class_defs_off = struct.unpack_from("<II", data, 96)
+    for i in range(class_defs_size):
+        off = class_defs_off + i * 32
+        if off + 8 > len(data):
+            break
+        class_idx, access_flags = struct.unpack_from("<II", data, off)
+        if class_idx >= type_ids_size:
+            continue
+        desc_idx = struct.unpack_from("<I", data, type_ids_off + class_idx * 4)[0]
+        if desc_idx >= string_ids_size:
+            continue
+        str_data_off = struct.unpack_from("<I", data, string_ids_off + desc_idx * 4)[0]
+        str_len, pos = _read_uleb128(data, str_data_off)
+        if data[pos : pos + str_len] != descriptor:
+            continue
+        if (access_flags & 0x0010) == 0:
+            return data, False
+        buf = bytearray(data)
+        struct.pack_into("<I", buf, off + 4, access_flags & ~0x0010)
+        # Recompute DEX SHA-1 signature (bytes 12..32 over bytes 32..end)
+        buf[12:32] = hashlib.sha1(buf[32:]).digest()
+        # Recompute DEX Adler-32 checksum (bytes 8..12 over bytes 12..end)
+        struct.pack_into("<I", buf, 8, zlib.adler32(buf[12:]) & 0xFFFFFFFF)
+        return bytes(buf), True
+    return data, False
+
+
+def _is_sig_entry(name):
+    if not name.startswith("META-INF/"):
+        return False
+    upper = name.upper()
+    if upper == "META-INF/MANIFEST.MF":
+        return True
+    if "/" in name[len("META-INF/"):]:
+        return False
+    return upper.endswith((".SF", ".RSA", ".DSA", ".EC"))
+
+
+def inject_binary_apk(
+    target_apk,
+    out_unsigned_apk,
+    tmp,
+    base_url,
+    token,
+    pult_pkg=DEFAULT_PULT_PKG,
+    allow_shell=False,
+    cleartext=None,
+    app_label=None,
+    enable_shizuku=True,
+    foreground_service=False,
+    autostart=False,
+    use_cache=True,
+):
+    """Быстрый бинарный патчинг APK БЕЗ apktool/aapt2:
+    сохраняет resources.arsc и res/* байт-в-байт, правит бинарный AndroidManifest.xml напрямую,
+    снимает ACC_FINAL в сыром DEX (с пересчётом SHA-1/Adler-32) и добавляет SDK в новый classesN.dex.
+    Возвращает True при успехе или False, если нужен fallback на apktool."""
+    with zipfile.ZipFile(target_apk, "r") as zf:
+        try:
+            raw_manifest = zf.read("AndroidManifest.xml")
+        except KeyError:
+            return False
+        try:
+            info = axml_patch.inspect_binary_manifest(raw_manifest)
+        except Exception as exc:
+            print(f"  [binary] бинарный AXML недоступен ({exc}) — fallback на apktool", flush=True)
+            return False
+        min_sdk = int(info.get("min_sdk") or 24)
+        dex_entries = sorted(n for n in zf.namelist() if re.fullmatch(r"classes\d*\.dex", n))
+        max_dex_idx = 0
+        for name in dex_entries:
+            m = re.fullmatch(r"classes(\d*)\.dex", name)
+            idx = int(m.group(1)) if m.group(1) else 1
+            max_dex_idx = max(max_dex_idx, idx)
+        if min_sdk < 21 and max_dex_idx < 2:
+            print(f"  [binary] minSdk {min_sdk} < 21 (single-dex) — нужен полный разбор apktool", flush=True)
+            return False
+
+        has_binder_container = False
+        bc_marker = b"Lmoe/shizuku/api/BinderContainer;"
+        orig_app_raw = info.get("app_name")
+        pkg = info.get("package") or ""
+        resolved_orig = None
+        if orig_app_raw and pkg:
+            resolved_orig = axml_patch._resolve_class(pkg, orig_app_raw)
+        modified_dexes = {}
+
+        for name in dex_entries:
+            dbytes = zf.read(name)
+            if bc_marker in dbytes:
+                has_binder_container = True
+            if resolved_orig:
+                new_dbytes, changed = strip_final_in_dex_bytes(dbytes, resolved_orig)
+                if changed:
+                    modified_dexes[name] = new_dbytes
+                    print(f"  [hook] снят ACC_FINAL с {resolved_orig} прямо в {name}", flush=True)
+
+    new_dex_name = f"classes{max_dex_idx + 1}.dex"
+    print(f"  [binary] прямой AXML/DEX-патчинг (minSdk={min_sdk}, target={info.get('target_sdk')}, new={new_dex_name})", flush=True)
+
+    emit_stage("manifest", 40, "настраиваю бинарный AndroidManifest.xml")
+    patched_manifest, resolved_orig, _pkg, min_sdk = axml_patch.patch_binary_manifest(
+        raw_manifest,
+        pult_pkg=pult_pkg,
+        base_url=base_url,
+        cleartext=cleartext,
+        app_label=app_label,
+        enable_shizuku=enable_shizuku,
+        foreground_service=foreground_service,
+        autostart=autostart,
+    )
+
+    emit_stage("sdk", 55, "собираю Пульт SDK в отдельный DEX")
+    sdk_smali = build_sdk_smali(
+        tmp,
+        base_url,
+        token,
+        True,
+        min_sdk,
+        allow_shell=allow_shell,
+        pult_pkg=pult_pkg,
+        enable_shizuku=enable_shizuku,
+        foreground_service=foreground_service,
+        use_cache=use_cache,
+    )
+    stage_smali = os.path.join(tmp, "sdk-dex-smali")
+    shutil.rmtree(stage_smali, ignore_errors=True)
+    os.makedirs(stage_smali, exist_ok=True)
+    count = 0
+    for path in globmod.glob(os.path.join(sdk_smali, "**", "*.smali"), recursive=True):
+        rel = os.path.relpath(path, sdk_smali)
+        if has_binder_container and rel.replace(os.sep, "/").startswith("moe/shizuku/api/BinderContainer"):
+            print(f"  [skip] {rel} уже есть в APK", flush=True)
+            continue
+        dst = os.path.join(stage_smali, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(path, dst)
+        count += 1
+
+    # Write PultApp.smali extending original Application (or android.app.Application)
+    pkg_slash = pult_pkg.replace(".", "/")
+    pkg_dir = os.path.join(*pult_pkg.split("."))
+    super_cls = resolved_orig or "android.app.Application"
+    super_s = "L" + super_cls.replace(".", "/") + ";"
+    pult_app_dir = os.path.join(stage_smali, pkg_dir)
+    os.makedirs(pult_app_dir, exist_ok=True)
+    with open(os.path.join(pult_app_dir, "PultApp.smali"), "w", encoding="utf-8") as f:
+        f.write(PULTAPP_SMALI.format(pkg_slash=pkg_slash, super_s=super_s))
+    count += 1
+
+    # Assemble standalone SDK DEX via SmaliDriver (uses apktool.jar's bundled SmaliBuilder)
+    sdk_dex_path = os.path.join(tmp, new_dex_name)
+    driver_cls = ensure_smali_driver()
+    java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
+    sh([java, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
+        "SmaliDriver", stage_smali, sdk_dex_path, str(max(14, min(35, min_sdk)))])
+    print(f"* {count} smali-файлов SDK -> {new_dex_name} ({pult_pkg}, super: {super_s})", flush=True)
+
+    emit_stage("build", 75, "перепаковываю APK без пересборки ресурсов")
+    with zipfile.ZipFile(target_apk, "r") as in_zf, zipfile.ZipFile(out_unsigned_apk, "w") as out_zf:
+        for zi in in_zf.infolist():
+            name = zi.filename
+            if _is_sig_entry(name):
+                continue
+            if name == "AndroidManifest.xml":
+                out_zi = zipfile.ZipInfo(name, date_time=zi.date_time)
+                out_zi.compress_type = zi.compress_type
+                out_zi.external_attr = zi.external_attr
+                out_zf.writestr(out_zi, patched_manifest)
+                continue
+            if name in modified_dexes:
+                out_zi = zipfile.ZipInfo(name, date_time=zi.date_time)
+                out_zi.compress_type = zi.compress_type
+                out_zi.external_attr = zi.external_attr
+                out_zf.writestr(out_zi, modified_dexes[name])
+                continue
+            out_zi = zipfile.ZipInfo(name, date_time=zi.date_time)
+            out_zi.compress_type = zi.compress_type
+            out_zi.external_attr = zi.external_attr
+            with in_zf.open(zi, "r") as src_f, out_zf.open(out_zi, "w") as dst_f:
+                shutil.copyfileobj(src_f, dst_f, length=1024 * 1024)
+        new_zi = zipfile.ZipInfo(new_dex_name)
+        new_zi.compress_type = zipfile.ZIP_DEFLATED
+        with open(sdk_dex_path, "rb") as nf:
+            out_zf.writestr(new_zi, nf.read())
+    return True
+
+
 def verify_output(
     out_apk,
     workdir,
@@ -1362,25 +1580,46 @@ def verify_output(
     pkg_dir = os.path.join(*pult_pkg.split("."))
     print("* самопроверка результата", flush=True)
     check = os.path.join(workdir, "verify-decoded")
-    apktool("d", "-f", "-s", "-o", check, out_apk)
-    with open(os.path.join(check, "AndroidManifest.xml"), encoding="utf-8") as f:
-        text = f.read()
-    assert pult_class in text, f"{pult_class} отсутствует в манифесте результата"
-    assert "android.permission.INTERNET" in text, "INTERNET отсутствует в манифесте результата"
-    assert "android.permission.ACCESS_NETWORK_STATE" in text, "ACCESS_NETWORK_STATE отсутствует в манифесте результата"
-    if foreground_service:
-        assert f"{pult_pkg}.PultForegroundService" in text, "PultForegroundService отсутствует в манифесте результата"
-        assert "android.permission.FOREGROUND_SERVICE" in text, "FOREGROUND_SERVICE отсутствует в манифесте результата"
-    if autostart:
-        assert f"{pult_pkg}.PultBootReceiver" in text, "PultBootReceiver отсутствует в манифесте результата"
-        assert "android.permission.RECEIVE_BOOT_COMPLETED" in text, "RECEIVE_BOOT_COMPLETED отсутствует в манифесте результата"
+    os.makedirs(check, exist_ok=True)
+
+    # Fast binary AndroidManifest.xml inspection (zero apktool needed)
+    with zipfile.ZipFile(out_apk, "r") as zf:
+        raw_manifest = zf.read("AndroidManifest.xml")
+    try:
+        m_info = axml_patch.inspect_binary_manifest(raw_manifest)
+        min_sdk = int(m_info.get("min_sdk") or 24)
+        assert m_info["app_name"] == pult_class, f"{pult_class} отсутствует в android:name манифеста (получено {m_info['app_name']!r})"
+        assert "android.permission.INTERNET" in m_info["permissions"], "INTERNET отсутствует в манифесте результата"
+        assert "android.permission.ACCESS_NETWORK_STATE" in m_info["permissions"], "ACCESS_NETWORK_STATE отсутствует в манифесте результата"
+        if foreground_service:
+            assert f"{pult_pkg}.PultForegroundService" in m_info["services"], "PultForegroundService отсутствует в манифесте результата"
+            assert "android.permission.FOREGROUND_SERVICE" in m_info["permissions"], "FOREGROUND_SERVICE отсутствует в манифесте результата"
+        if autostart:
+            assert f"{pult_pkg}.PultBootReceiver" in m_info["receivers"], "PultBootReceiver отсутствует в манифесте результата"
+            assert "android.permission.RECEIVE_BOOT_COMPLETED" in m_info["permissions"], "RECEIVE_BOOT_COMPLETED отсутствует в манифесте результата"
+    except AssertionError:
+        raise
+    except Exception:
+        # Fallback to apktool -s if manifest isn't standard binary AXML
+        apktool("d", "-f", "-s", "-o", check, out_apk)
+        with open(os.path.join(check, "AndroidManifest.xml"), encoding="utf-8") as f:
+            text = f.read()
+        min_sdk = read_min_sdk(check)
+        assert pult_class in text, f"{pult_class} отсутствует в манифесте результата"
+        assert "android.permission.INTERNET" in text, "INTERNET отсутствует в манифесте результата"
+        assert "android.permission.ACCESS_NETWORK_STATE" in text, "ACCESS_NETWORK_STATE отсутствует в манифесте результата"
+        if foreground_service:
+            assert f"{pult_pkg}.PultForegroundService" in text, "PultForegroundService отсутствует в манифесте результата"
+            assert "android.permission.FOREGROUND_SERVICE" in text, "FOREGROUND_SERVICE отсутствует в манифесте результата"
+        if autostart:
+            assert f"{pult_pkg}.PultBootReceiver" in text, "PultBootReceiver отсутствует в манифесте результата"
+            assert "android.permission.RECEIVE_BOOT_COMPLETED" in text, "RECEIVE_BOOT_COMPLETED отсутствует в манифесте результата"
 
     marker = f"L{pkg_slash}/PultApp;".encode("utf-8")
     smali_verify = os.path.join(check, "sdk-verify-smali")
     os.makedirs(smali_verify, exist_ok=True)
     driver_cls = ensure_baksmali_driver()
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
-    min_sdk = read_min_sdk(check)
     matched_dexes = 0
     with zipfile.ZipFile(out_apk, "r") as zf:
         for entry in sorted(zf.namelist()):
@@ -1394,7 +1633,7 @@ def verify_output(
             with open(dex_tmp, "wb") as df:
                 df.write(dex_bytes)
             sh([java, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
-                "BaksmaliDriver", dex_tmp, smali_verify, str(max(14, min_sdk))])
+                "BaksmaliDriver", dex_tmp, smali_verify, str(max(14, min(35, min_sdk)))])
     assert matched_dexes > 0, f"{pult_class} не найден ни в одном classes*.dex результата"
 
     found = globmod.glob(os.path.join(smali_verify, pkg_dir, "*.smali"))
@@ -1416,7 +1655,10 @@ def verify_output(
             body += f.read()
     assert base_url.rstrip("/") in body, "URL панели не найден в smali результата"
     assert token in body, "токен не найден в smali результата"
-    print(f"  OK: манифест с PultApp + INTERNET, {len(names)} smali-классов SDK, url/токен на месте, подпись валидна", flush=True)
+    # Verify APK signature & zipalign integrity via uber-apk-signer
+    if os.path.isfile(SIGNER):
+        sh([java, "-Xmx512m", "-jar", SIGNER, "--onlyVerify", "-a", out_apk])
+    print(f"  OK: манифест с PultApp + INTERNET, {len(names)} smali-классов SDK, url/токен на месте, подпись и zipalign валидны", flush=True)
 
 
 # ------------------------------------------------------------------ сборка с авто-фиксом attrs
@@ -1640,87 +1882,95 @@ def cmd_inject(args):
     for warn in insp["warnings"]:
         print(f"  [warn] {warn}", flush=True)
 
-    decoded = os.path.join(tmp, "decoded")
-
-    emit_stage("decode", 15, f"декодирую {target_apk}")
-    fast_dex = not bool(args.rules)
-    if fast_dex:
-        apktool("d", "-f", "-s", "-o", decoded, target_apk)
-        min_sdk = read_min_sdk(decoded)
-        if min_sdk < 21:
-            print(f"  minSdk {min_sdk} < 21 — нужен полный разбор smali", flush=True)
-            fast_dex = False
-            apktool("d", "-f", "-o", decoded, target_apk)
-            min_sdk = read_min_sdk(decoded)
-        else:
-            print(f"  [fast] режим без разбора исходных dex (minSdk: {min_sdk})", flush=True)
-    else:
-        apktool("d", "-f", "-o", decoded, target_apk)
-        min_sdk = read_min_sdk(decoded)
-    print(f"  minSdk: {min_sdk}", flush=True)
-
-    if args.rules:
-        emit_stage("rules", 30, "применяю дополнительные правила")
-        apply_rules(decoded, load_rules(args.rules))
-
     enable_shizuku = getattr(args, "shizuku", True)
     foreground_service = getattr(args, "foreground", False)
     autostart = getattr(args, "autostart", False)
     use_cache = not getattr(args, "no_cache", False)
 
-    emit_stage("sdk", 45, "собираю Пульт SDK в smali")
-    smali = build_sdk_smali(
-        tmp,
-        args.base_url,
-        args.token,
-        True,
-        min_sdk,
-        allow_shell=args.allow_shell,
-        pult_pkg=pult_pkg,
-        enable_shizuku=enable_shizuku,
-        foreground_service=foreground_service,
-        use_cache=use_cache,
-    )
-    sdk_dir = choose_smali_dir(decoded, min_sdk)
-    has_binder_container = bool(
-        globmod.glob(os.path.join(decoded, "smali*", "moe", "shizuku", "api", "BinderContainer.smali"))
-    )
-    if not has_binder_container and os.path.isdir(decoded):
-        bc_marker = b"Lmoe/shizuku/api/BinderContainer;"
-        for entry in os.listdir(decoded):
-            if re.fullmatch(r"classes\d*\.dex", entry):
-                with open(os.path.join(decoded, entry), "rb") as df:
-                    if bc_marker in df.read():
-                        has_binder_container = True
-                        break
-    count = 0
-    for path in globmod.glob(os.path.join(smali, "**", "*.smali"), recursive=True):
-        rel = os.path.relpath(path, smali)
-        if has_binder_container and rel.replace(os.sep, "/").startswith("moe/shizuku/api/BinderContainer"):
-            print(f"  [skip] {rel} уже есть в APK", flush=True)
-            continue
-        dst = os.path.join(decoded, sdk_dir, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copyfile(path, dst)
-        count += 1
-    print(f"* {count} smali-файлов SDK -> {sdk_dir} ({pult_pkg}, shizuku={enable_shizuku})", flush=True)
+    unsigned_apk = os.path.join(tmp, "unsigned.apk")
+    used_binary = False
+    if not args.rules:
+        emit_stage("decode", 15, f"бинарный разбор {target_apk}")
+        used_binary = inject_binary_apk(
+            target_apk,
+            unsigned_apk,
+            tmp,
+            base_url=args.base_url,
+            token=args.token,
+            pult_pkg=pult_pkg,
+            allow_shell=args.allow_shell,
+            cleartext=args.cleartext,
+            app_label=args.app_label,
+            enable_shizuku=enable_shizuku,
+            foreground_service=foreground_service,
+            autostart=autostart,
+            use_cache=use_cache,
+        )
 
-    emit_stage("manifest", 60, "настраиваю AndroidManifest и хук запуска")
-    patch_manifest_and_hook(
-        decoded,
-        min_sdk,
-        base_url=args.base_url,
-        cleartext=args.cleartext,
-        app_label=args.app_label,
-        smali_dir=sdk_dir,
-        pult_pkg=pult_pkg,
-        enable_shizuku=enable_shizuku,
-        foreground_service=foreground_service,
-        autostart=autostart,
-    )
+    if not used_binary:
+        decoded = os.path.join(tmp, "decoded")
+        emit_stage("decode", 15, f"декодирую {target_apk}")
+        apktool("d", "-f", "-o", decoded, target_apk)
+        min_sdk = read_min_sdk(decoded)
+        print(f"  minSdk: {min_sdk}", flush=True)
 
-    emit_stage("build", 75, "собираю APK")
-    build_apk(decoded, os.path.join(tmp, "unsigned.apk"))
+        if args.rules:
+            emit_stage("rules", 30, "применяю дополнительные правила")
+            apply_rules(decoded, load_rules(args.rules))
+
+        emit_stage("sdk", 45, "собираю Пульт SDK в smali")
+        smali = build_sdk_smali(
+            tmp,
+            args.base_url,
+            args.token,
+            True,
+            min_sdk,
+            allow_shell=args.allow_shell,
+            pult_pkg=pult_pkg,
+            enable_shizuku=enable_shizuku,
+            foreground_service=foreground_service,
+            use_cache=use_cache,
+        )
+        sdk_dir = choose_smali_dir(decoded, min_sdk)
+        has_binder_container = bool(
+            globmod.glob(os.path.join(decoded, "smali*", "moe", "shizuku", "api", "BinderContainer.smali"))
+        )
+        if not has_binder_container and os.path.isdir(decoded):
+            bc_marker = b"Lmoe/shizuku/api/BinderContainer;"
+            for entry in os.listdir(decoded):
+                if re.fullmatch(r"classes\d*\.dex", entry):
+                    with open(os.path.join(decoded, entry), "rb") as df:
+                        if bc_marker in df.read():
+                            has_binder_container = True
+                            break
+        count = 0
+        for path in globmod.glob(os.path.join(smali, "**", "*.smali"), recursive=True):
+            rel = os.path.relpath(path, smali)
+            if has_binder_container and rel.replace(os.sep, "/").startswith("moe/shizuku/api/BinderContainer"):
+                print(f"  [skip] {rel} уже есть в APK", flush=True)
+                continue
+            dst = os.path.join(decoded, sdk_dir, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(path, dst)
+            count += 1
+        print(f"* {count} smali-файлов SDK -> {sdk_dir} ({pult_pkg}, shizuku={enable_shizuku})", flush=True)
+
+        emit_stage("manifest", 60, "настраиваю AndroidManifest и хук запуска")
+        patch_manifest_and_hook(
+            decoded,
+            min_sdk,
+            base_url=args.base_url,
+            cleartext=args.cleartext,
+            app_label=args.app_label,
+            smali_dir=sdk_dir,
+            pult_pkg=pult_pkg,
+            enable_shizuku=enable_shizuku,
+            foreground_service=foreground_service,
+            autostart=autostart,
+        )
+
+        emit_stage("build", 75, "собираю APK")
+        build_apk(decoded, unsigned_apk)
 
     out_is_bundle = bool(bundle_base_entry) and args.output.lower().endswith((".xapk", ".apks"))
     patched_base_out = os.path.join(tmp, "patched-base.apk") if out_is_bundle else args.output

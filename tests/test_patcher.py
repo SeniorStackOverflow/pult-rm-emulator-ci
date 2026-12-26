@@ -1057,6 +1057,102 @@ class PatcherSecurityTests(unittest.TestCase):
                 self.assertIn("classes.dex", names)
                 self.assertIn("classes2.dex", names)
 
+    def test_axml_binary_patch_preserves_unknown_elements(self):
+        import struct
+        sys.path.insert(0, str(PATCHER_DIR))
+        import axml_patch
+
+        events = [
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_START_NAMESPACE_TYPE, prefix="android", uri=axml_patch.ANDROID_NS),
+            axml_patch.AxmlEvent(
+                kind=axml_patch.RES_XML_START_ELEMENT_TYPE,
+                name="manifest",
+                attrs=[axml_patch.AxmlAttr(ns=None, name="package", res_id=0, raw_value="com.example.yt", value_type=axml_patch.TYPE_STRING, value_data=0, string_value="com.example.yt")],
+            ),
+            axml_patch.AxmlEvent(
+                kind=axml_patch.RES_XML_START_ELEMENT_TYPE,
+                name="uses-sdk",
+                attrs=[
+                    axml_patch.AxmlAttr(ns=axml_patch.ANDROID_NS, name="minSdkVersion", res_id=axml_patch.ATTR_RES_IDS["minSdkVersion"], raw_value=None, value_type=axml_patch.TYPE_INT_DEC, value_data=29),
+                    axml_patch.AxmlAttr(ns=axml_patch.ANDROID_NS, name="targetSdkVersion", res_id=axml_patch.ATTR_RES_IDS["targetSdkVersion"], raw_value=None, value_type=axml_patch.TYPE_INT_DEC, value_data=37),
+                ],
+            ),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="uses-sdk"),
+            axml_patch.AxmlEvent(
+                kind=axml_patch.RES_XML_START_ELEMENT_TYPE,
+                name="application",
+                attrs=[
+                    axml_patch.AxmlAttr(ns=axml_patch.ANDROID_NS, name="name", res_id=axml_patch.ATTR_RES_IDS["name"], raw_value="com.example.yt.OrigApp", value_type=axml_patch.TYPE_STRING, value_data=0, string_value="com.example.yt.OrigApp"),
+                ],
+            ),
+            axml_patch.AxmlEvent(
+                kind=axml_patch.RES_XML_START_ELEMENT_TYPE,
+                name="memory-budget",
+                attrs=[
+                    axml_patch.AxmlAttr(ns=axml_patch.ANDROID_NS, name="maxMb", res_id=0x01019999, raw_value=None, value_type=axml_patch.TYPE_INT_DEC, value_data=900),
+                ],
+            ),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="memory-budget"),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="application"),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_ELEMENT_TYPE, name="manifest"),
+            axml_patch.AxmlEvent(kind=axml_patch.RES_XML_END_NAMESPACE_TYPE, prefix="android", uri=axml_patch.ANDROID_NS),
+        ]
+        raw = axml_patch.AxmlDocument(events).serialize()
+        patched, orig, pkg, min_sdk = axml_patch.patch_binary_manifest(
+            raw,
+            pult_pkg="dev.pult.sdk",
+            base_url="http://127.0.0.1:3000",
+            enable_shizuku=True,
+            foreground_service=True,
+            autostart=True,
+        )
+        self.assertEqual(orig, "com.example.yt.OrigApp")
+        self.assertEqual(pkg, "com.example.yt")
+        self.assertEqual(min_sdk, 29)
+        info = axml_patch.inspect_binary_manifest(patched)
+        self.assertEqual(info["app_name"], "dev.pult.sdk.PultApp")
+        self.assertTrue(info["uses_cleartext_traffic"])
+        self.assertIn("android.permission.INTERNET", info["permissions"])
+        self.assertIn("moe.shizuku.manager.permission.API_V23", info["permissions"])
+        self.assertIn("dev.pult.sdk.PultForegroundService", info["services"])
+        self.assertIn("dev.pult.sdk.PultBootReceiver", info["receivers"])
+        # Confirm unknown <memory-budget> survived round-trip
+        doc_after = axml_patch.AxmlDocument.parse(patched)
+        self.assertTrue(any(ev.name == "memory-budget" for ev in doc_after.events))
+
+    def test_strip_final_in_dex_bytes_updates_checksums(self):
+        import hashlib, struct, zlib
+        # Build minimal valid DEX containing class Lcom/demo/FinalApp; with ACC_FINAL (0x0010)
+        desc = b"Lcom/demo/FinalApp;"
+        str_data = bytes([len(desc)]) + desc + b"\x00"
+        header_size = 112
+        str_ids_off = header_size
+        type_ids_off = str_ids_off + 4
+        class_defs_off = type_ids_off + 4
+        str_data_off = class_defs_off + 32
+        total_len = str_data_off + len(str_data)
+        buf = bytearray(total_len)
+        buf[0:8] = b"dex\n035\x00"
+        struct.pack_into("<I", buf, 32, total_len)
+        struct.pack_into("<II", buf, 56, 1, str_ids_off)
+        struct.pack_into("<II", buf, 64, 1, type_ids_off)
+        struct.pack_into("<II", buf, 96, 1, class_defs_off)
+        struct.pack_into("<I", buf, str_ids_off, str_data_off)
+        struct.pack_into("<I", buf, type_ids_off, 0)
+        struct.pack_into("<II", buf, class_defs_off, 0, 0x0011)  # PUBLIC | FINAL
+        buf[str_data_off:] = str_data
+        buf[12:32] = hashlib.sha1(buf[32:]).digest()
+        struct.pack_into("<I", buf, 8, zlib.adler32(buf[12:]) & 0xFFFFFFFF)
+
+        out, changed = patcher.strip_final_in_dex_bytes(bytes(buf), "com.demo.FinalApp")
+        self.assertTrue(changed)
+        _, new_flags = struct.unpack_from("<II", out, class_defs_off)
+        self.assertEqual(new_flags, 0x0001)  # FINAL cleared, PUBLIC preserved
+        self.assertEqual(out[12:32], hashlib.sha1(out[32:]).digest())
+        self.assertEqual(struct.unpack_from("<I", out, 8)[0], zlib.adler32(out[12:]) & 0xFFFFFFFF)
+        _, changed_again = patcher.strip_final_in_dex_bytes(out, "com.demo.FinalApp")
+        self.assertFalse(changed_again)
+
 
 if __name__ == "__main__":
     unittest.main()
