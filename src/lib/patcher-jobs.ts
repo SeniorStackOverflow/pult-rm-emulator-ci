@@ -765,6 +765,7 @@ export async function startPatcherJob(input: {
   let cancelled = false;
   let killTimer: NodeJS.Timeout | null = null;
   let stdoutRemainder = "";
+  let stderrRemainder = "";
 
   const finalize = async (
     status: "done" | "failed",
@@ -886,7 +887,14 @@ export async function startPatcherJob(input: {
     }
     if (child.stderr) {
       child.stderr.on("data", (chunk: Buffer) => {
-        appendLog(id, redact(`[err] ${chunk.toString("utf8")}`)).catch(() => {});
+        stderrRemainder += chunk.toString("utf8");
+        const lines = stderrRemainder.split(/\r?\n/);
+        stderrRemainder = lines.pop() ?? "";
+        const visible = lines.filter((line) => line.length > 0);
+        if (visible.length) {
+          const formatted = visible.map((line) => `[err] ${line}`).join("\n") + "\n";
+          appendLog(id, redact(formatted)).catch(() => {});
+        }
       });
     }
 
@@ -900,6 +908,9 @@ export async function startPatcherJob(input: {
       if (stdoutRemainder.trim()) {
         const m = STAGE_LINE_RE.exec(stdoutRemainder.trim());
         if (!m) await appendLog(id, redact(`[out] ${stdoutRemainder}\n`));
+      }
+      if (stderrRemainder.trim()) {
+        await appendLog(id, redact(`[err] ${stderrRemainder}\n`));
       }
       if (cancelled) {
         await finalize("failed", "cancelled", 0, code ?? 130, null, "", "Отменено пользователем");
@@ -1021,6 +1032,7 @@ export async function startRemotePatcherJob(input: {
   let timeoutTimer: NodeJS.Timeout | undefined;
   let killTimer: NodeJS.Timeout | null = null;
   let stdoutRemainder = "";
+  let stderrRemainder = "";
 
   const finalize = async (
     status: "done" | "failed",
@@ -1205,7 +1217,13 @@ export async function startRemotePatcherJob(input: {
       }
       if (child.stderr) {
         child.stderr.on("data", (chunk: Buffer) => {
-          appendLog(id, `[err] ${chunk.toString("utf8")}`).catch(() => {});
+          stderrRemainder += chunk.toString("utf8");
+          const lines = stderrRemainder.split(/\r?\n/);
+          stderrRemainder = lines.pop() ?? "";
+          const visible = lines.filter((line) => line.length > 0);
+          if (visible.length) {
+            appendLog(id, visible.map((line) => `[err] ${line}`).join("\n") + "\n").catch(() => {});
+          }
         });
       }
       child.on("error", async (error) => {
@@ -1217,6 +1235,9 @@ export async function startRemotePatcherJob(input: {
         if (stdoutRemainder.trim()) {
           const m = STAGE_LINE_RE.exec(stdoutRemainder.trim());
           if (!m) await appendLog(id, `[out] ${stdoutRemainder}\n`);
+        }
+        if (stderrRemainder.trim()) {
+          await appendLog(id, `[err] ${stderrRemainder}\n`);
         }
         if (cancelled) {
           await finalize("failed", "cancelled", 0, code ?? 130, null, "", "Отменено пользователем");

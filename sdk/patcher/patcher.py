@@ -585,7 +585,7 @@ def cmd_tools(_args=None):
 
 
 def sh(cmd, **kw):
-    print("  $", " ".join(cmd[:5]), "..." if len(cmd) > 5 else "", file=sys.stderr, flush=True)
+    print("  $", " ".join(cmd[:5]), "..." if len(cmd) > 5 else "", flush=True)
     return subprocess.run(cmd, check=True, **kw)
 
 
@@ -713,9 +713,51 @@ def _assert_no_android_smali(smali_dir):
         raise RuntimeError(f"обнаружена утечка классов android-stubs в sdk-smali: {leaked[:5]}")
 
 
+def _resolve_jdk_home(java_bin):
+    candidates = []
+    if java_bin:
+        candidates.append(os.path.dirname(os.path.dirname(os.path.realpath(java_bin))))
+    env_home = os.environ.get("JAVA_HOME")
+    if env_home:
+        candidates.append(env_home)
+    for cand in candidates:
+        if not cand or not os.path.isdir(cand):
+            continue
+        if (
+            os.path.isfile(os.path.join(cand, "lib", "modules"))
+            or os.path.isdir(os.path.join(cand, "jmods"))
+            or os.path.isfile(os.path.join(cand, "jre", "lib", "rt.jar"))
+            or os.path.isfile(os.path.join(cand, "lib", "rt.jar"))
+        ):
+            return cand
+    return None
+
+
+def _zip_dir_to_jar(src_dir, jar_path):
+    if not os.path.isdir(src_dir):
+        return None
+    count = 0
+    with zipfile.ZipFile(jar_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        for root, _dirs, files in os.walk(src_dir):
+            for name in files:
+                if not name.endswith(".class"):
+                    continue
+                full = os.path.join(root, name)
+                rel = os.path.relpath(full, src_dir).replace(os.sep, "/")
+                zf.write(full, arcname=rel)
+                count += 1
+    if count == 0:
+        try:
+            os.remove(jar_path)
+        except OSError:
+            pass
+        return None
+    return jar_path
+
+
 def _compute_sdk_cache_key(source_files, tpl_path, stub_files, min_api, pult_pkg, enable_shizuku, javac_bin):
     h = hashlib.sha256()
-    h.update(b"pult-sdk-cache-v1\0")
+    h.update(b"pult-sdk-cache-v2\0")
     h.update(f"{min_api}\0{pult_pkg}\0{bool(enable_shizuku)}\0".encode("utf-8"))
     javac_ver = _probe_cmd_version(javac_bin, ["-version"]).get("version", "")
     r8_sha = _sha256_file(R8) if os.path.isfile(R8) else "missing"
@@ -769,6 +811,7 @@ def build_sdk_smali(
     pkg_slash = pult_pkg.replace(".", "/")
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
     javac = _require_jdk_tool(JAVAC, "JAVAC_BIN", "javac")
+    jdk_home = _resolve_jdk_home(java)
     src = os.path.join(workdir, "sdk-src")
     stubs_classes = os.path.join(workdir, "android-stubs-classes")
     classes = os.path.join(workdir, "sdk-classes")
@@ -845,8 +888,12 @@ def build_sdk_smali(
             cfg_class_files = globmod.glob(os.path.join(cfg_classes, "**", "Config*.class"), recursive=True)
             if not cfg_class_files:
                 raise RuntimeError("javac не создал Config.class")
-            sh([java, JAVA_OPTS, "-cp", R8, "com.android.tools.r8.D8",
-                "--release", "--min-api", str(min_api), "--output", cfg_dexdir, *cfg_class_files])
+            d8_cfg_cmd = [java, JAVA_OPTS, "-cp", R8, "com.android.tools.r8.D8",
+                          "--release", "--min-api", str(min_api), "--output", cfg_dexdir]
+            if jdk_home:
+                d8_cfg_cmd.extend(["--lib", jdk_home])
+            d8_cfg_cmd.extend(cfg_class_files)
+            sh(d8_cfg_cmd)
             cfg_dex = os.path.join(cfg_dexdir, "classes.dex")
             if not os.path.isfile(cfg_dex):
                 raise RuntimeError("d8 не создал classes.dex для Config")
@@ -898,8 +945,15 @@ def build_sdk_smali(
     print(f"* dex (d8, min-api {min_api})", flush=True)
     class_files = globmod.glob(os.path.join(classes, "**", "*.class"), recursive=True)
     os.makedirs(dexdir, exist_ok=True)
-    sh([java, JAVA_OPTS, "-cp", R8, "com.android.tools.r8.D8",
-        "--release", "--min-api", str(min_api), "--output", dexdir, *class_files])
+    stubs_jar = _zip_dir_to_jar(stubs_classes, os.path.join(workdir, "android-stubs.jar"))
+    d8_cmd = [java, JAVA_OPTS, "-cp", R8, "com.android.tools.r8.D8",
+              "--release", "--min-api", str(min_api), "--output", dexdir]
+    if jdk_home:
+        d8_cmd.extend(["--lib", jdk_home])
+    if stubs_jar:
+        d8_cmd.extend(["--lib", stubs_jar])
+    d8_cmd.extend(class_files)
+    sh(d8_cmd)
     dex = os.path.join(dexdir, "classes.dex")
     if not os.path.isfile(dex):
         raise RuntimeError("d8 не создал classes.dex")
@@ -1335,7 +1389,7 @@ def sign(unsigned_dir, out_apk, keystore=None, ks_alias=None, ks_pass=None, key_
     ]
     secrets = [s for s in (cfg["ks_pass"], cfg["key_pass"]) if s]
     safe_preview = " ".join(_redact_secrets(arg, secrets) for arg in cmd[:6])
-    print("  $", safe_preview, "...", file=sys.stderr, flush=True)
+    print("  $", safe_preview, "...", flush=True)
     try:
         subprocess.run(cmd, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     except subprocess.CalledProcessError as exc:

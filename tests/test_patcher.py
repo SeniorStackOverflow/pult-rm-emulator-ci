@@ -1157,6 +1157,32 @@ class PatcherSecurityTests(unittest.TestCase):
         _, changed_again = patcher.strip_final_in_dex_bytes(out, "com.demo.FinalApp")
         self.assertFalse(changed_again)
 
+    def test_build_sdk_smali_emits_zero_d8_warnings_and_no_stderr_traces(self):
+        if not os.path.isfile(patcher.R8):
+            self.skipTest("r8.jar not downloaded")
+        if not (patcher.JAVA and patcher.JAVAC):
+            self.skipTest("JDK tools not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            code = (
+                "import sys; "
+                f"sys.path.insert(0, {str(PATCHER_DIR)!r}); "
+                "import patcher; "
+                f"patcher.build_sdk_smali({tmp!r}, 'https://pult.example', 'tok-warn-check', True, 23, use_cache=False)"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}")
+            self.assertNotIn("Warning in", proc.stderr)
+            self.assertNotIn("was not found", proc.stderr)
+            self.assertNotIn("  $ ", proc.stderr)
+            self.assertEqual(proc.stderr.strip(), "", msg=f"unexpected stderr:\n{proc.stderr}")
+            self.assertIn("  $ ", proc.stdout)
+            self.assertIn("* dex (d8, min-api 23)", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
