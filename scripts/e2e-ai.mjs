@@ -366,7 +366,66 @@ try {
   assert(geminiHeaderSeen === "gm-test-header-key-1234", `expected x-goog-api-key header, got '${geminiHeaderSeen}'`);
   assert(!geminiQueryHadKey, "Gemini API key must NOT be sent in URL query string!");
 
-  console.log("ai e2e ok (auth, isolation, key masking, SSRF, builtin planner, safety gates, Ollama/LM Studio/Gemini mocks)");
+  // 10. Groq preset + multi-key automatic rotation & 429 failover
+  let groqBadHits = 0;
+  let groqGoodHits = 0;
+  const mockGroq = await startMockServer(({ res, url, headers }) => {
+    res.setHeader("content-type", "application/json");
+    if (url.pathname === "/v1/chat/completions") {
+      const auth = String(headers.authorization || "");
+      if (auth === "Bearer gsk_mock_bad_key_1") {
+        groqBadHits += 1;
+        res.statusCode = 429;
+        res.end(JSON.stringify({ error: { message: "rate_limit_exceeded" } }));
+        return;
+      }
+      if (auth === "Bearer gsk_mock_good_key_2") {
+        groqGoodHits += 1;
+        const reply =
+          groqGoodHits === 1
+            ? { thought: "Проверю связь через резервный ключ", done: false, action: { type: "ping", payload: {} } }
+            : { thought: "Готово", done: true, answer: "Связь проверена через Groq после авто-фоллбэка ключа." };
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { role: "assistant", content: `<think>hidden reasoning</think>${JSON.stringify(reply)}` } }],
+          }),
+        );
+        return;
+      }
+      res.statusCode = 401;
+      res.end("{}");
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  try {
+    const savedGroq = await jsonApi("/api/panel/ai/config", ownerCookie, {
+      method: "PUT",
+      body: JSON.stringify({
+        provider: "groq",
+        baseUrl: `${mockGroq.url}/v1`,
+        model: "llama-3.3-70b-versatile",
+        apiKey: "gsk_mock_bad_key_1\ngsk_mock_good_key_2",
+      }),
+    });
+    assert(savedGroq.response.status === 200 && savedGroq.data.keyCount === 2, `expected keyCount=2, got ${JSON.stringify(savedGroq.data)}`);
+    assert(!JSON.stringify(savedGroq.data).includes("gsk_mock_bad_key_1") && !JSON.stringify(savedGroq.data).includes("gsk_mock_good_key_2"), "Groq keys leaked in config response!");
+
+    const groqRun = await jsonApi(`/api/panel/devices/${simId}/ai`, ownerCookie, {
+      method: "POST",
+      body: JSON.stringify({ goal: "Проверь связь", maxSteps: 4 }),
+    });
+    assert(groqRun.response.status === 200 && groqRun.data.ok === true, `Groq failover run failed: ${JSON.stringify(groqRun.data)}`);
+    assert(groqBadHits >= 1 && groqGoodHits === 2, `expected failover hits (bad>=1, good=2), got bad=${groqBadHits}, good=${groqGoodHits}`);
+    assert(groqRun.data.steps?.[0]?.actionType === "ping" && groqRun.data.steps?.[0]?.status === "completed", "Groq failover must complete ping");
+    assert(groqRun.data.totalKeys === 2 && groqRun.data.keyIndexUsed === 2, `expected key meta totalKeys=2 used=2, got ${JSON.stringify(groqRun.data)}`);
+  } finally {
+    await mockGroq.close();
+  }
+
+  console.log("ai e2e ok (auth, isolation, key masking, SSRF, builtin planner, safety gates, Ollama/LM Studio/Gemini/Groq failover)");
 } finally {
   if (mockOllama) await mockOllama.close();
   if (mockOpenAi) await mockOpenAi.close();

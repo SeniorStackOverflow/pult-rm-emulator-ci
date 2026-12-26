@@ -16,6 +16,10 @@ export const AI_PROVIDER_IDS = [
   "ollama",
   "openai_compat",
   "gemini",
+  "groq",
+  "openrouter",
+  "cerebras",
+  "nvidia",
   "openai",
   "anthropic",
 ] as const;
@@ -73,6 +77,60 @@ export const AI_PROVIDERS: readonly AiProviderMeta[] = [
     defaultModel: "gemini-3.8-flash",
     requiresApiKey: true,
     presetModels: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
+  },
+  {
+    id: "groq",
+    locality: "cloud",
+    label: "Groq (облако · быстрый)",
+    description: "Сверхбыстрые модели Groq с поддержкой пула ключей",
+    defaultBaseUrl: "https://api.groq.com/openai/v1",
+    defaultModel: "llama-3.3-70b-versatile",
+    requiresApiKey: true,
+    presetModels: [
+      "llama-3.3-70b-versatile",
+      "llama-3.1-8b-instant",
+      "qwen/qwen3-32b",
+      "openai/gpt-oss-120b",
+    ],
+  },
+  {
+    id: "openrouter",
+    locality: "cloud",
+    label: "OpenRouter (облако)",
+    description: "Единый шлюз к десяткам бесплатных и платных моделей",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "meta-llama/llama-3.3-70b-instruct:free",
+    requiresApiKey: true,
+    presetModels: [
+      "meta-llama/llama-3.3-70b-instruct:free",
+      "qwen/qwen3-32b:free",
+      "google/gemma-3-27b-it:free",
+      "openai/gpt-4o-mini",
+    ],
+  },
+  {
+    id: "cerebras",
+    locality: "cloud",
+    label: "Cerebras (облако · быстрый)",
+    description: "Быстрый инференс открытых моделей через API-ключ",
+    defaultBaseUrl: "https://api.cerebras.ai/v1",
+    defaultModel: "llama-3.3-70b",
+    requiresApiKey: true,
+    presetModels: ["llama-3.3-70b", "qwen-3-32b", "llama3.1-8b"],
+  },
+  {
+    id: "nvidia",
+    locality: "cloud",
+    label: "NVIDIA NIM (облако)",
+    description: "Модели NVIDIA API Catalog (integrate.api.nvidia.com)",
+    defaultBaseUrl: "https://integrate.api.nvidia.com/v1",
+    defaultModel: "meta/llama-3.3-70b-instruct",
+    requiresApiKey: true,
+    presetModels: [
+      "meta/llama-3.3-70b-instruct",
+      "qwen/qwen2.5-72b-instruct",
+      "deepseek-ai/deepseek-r1",
+    ],
   },
   {
     id: "openai",
@@ -162,6 +220,7 @@ export type PublicAiConfig = {
   baseUrl: string;
   model: string;
   hasApiKey: boolean;
+  keyCount: number;
   apiKeyHint: string;
   providers: readonly AiProviderMeta[];
 };
@@ -192,6 +251,9 @@ export type AiAgentRunResult = {
   answer: string;
   steps: AiAgentStep[];
   device: PublicDevice;
+  keyIndexUsed?: number;
+  totalKeys?: number;
+  failedKeys?: number;
 };
 
 type AgentDecision = {
@@ -220,11 +282,41 @@ export function getProviderMeta(id: AiProviderId): AiProviderMeta {
   return PROVIDER_MAP.get(id) ?? AI_PROVIDERS[0];
 }
 
+function isOpenAiCompatProvider(id: AiProviderId): boolean {
+  return (
+    id === "openai" ||
+    id === "openai_compat" ||
+    id === "groq" ||
+    id === "openrouter" ||
+    id === "cerebras" ||
+    id === "nvidia"
+  );
+}
+
+export function parseApiKeys(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[\r\n,]+/)) {
+    const clean = clip(part.trim(), 512);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 16) break;
+  }
+  return out;
+}
+
+export function serializeApiKeys(raw: string): string {
+  return clip(parseApiKeys(raw).join("\n"), 8192);
+}
+
 export function maskApiKey(apiKey: string): string {
-  const clean = apiKey.trim();
-  if (!clean) return "";
-  if (clean.length <= 4) return "••••";
-  return `••••${clean.slice(-4)}`;
+  const keys = parseApiKeys(apiKey);
+  if (keys.length === 0) return "";
+  const first = keys[0];
+  const hint = first.length <= 4 ? "••••" : `••••${first.slice(-4)}`;
+  if (keys.length === 1) return hint;
+  return `${keys.length} ключей (${hint}, …)`;
 }
 
 export function validateAiBaseUrl(rawUrl: string): string {
@@ -255,6 +347,12 @@ function envApiKeyFor(provider: AiProviderId): string {
     return process.env.PULT_AI_API_KEY.trim();
   }
   if (provider === "gemini") return process.env.GEMINI_API_KEY?.trim() ?? "";
+  if (provider === "groq") return process.env.GROQ_API_KEY?.trim() ?? "";
+  if (provider === "openrouter") {
+    return process.env.OPENROUTER_API_KEY?.trim() ?? "";
+  }
+  if (provider === "cerebras") return process.env.CEREBRAS_API_KEY?.trim() ?? "";
+  if (provider === "nvidia") return process.env.NVIDIA_API_KEY?.trim() ?? "";
   if (provider === "openai") return process.env.OPENAI_API_KEY?.trim() ?? "";
   if (provider === "anthropic") {
     return process.env.ANTHROPIC_API_KEY?.trim() ?? "";
@@ -354,7 +452,7 @@ export async function saveAiConfig(
   if (patch.clearApiKey === true) {
     apiKey = "";
   } else if (typeof patch.apiKey === "string" && patch.apiKey.trim() !== "") {
-    apiKey = clip(patch.apiKey.trim(), 512);
+    apiKey = serializeApiKeys(patch.apiKey);
   }
 
   await sql(
@@ -373,11 +471,13 @@ export async function saveAiConfig(
 }
 
 export function toPublicAiConfig(cfg: StoredAiConfig): PublicAiConfig {
+  const keys = parseApiKeys(cfg.apiKey);
   return {
     provider: cfg.provider,
     baseUrl: cfg.baseUrl,
     model: cfg.model,
-    hasApiKey: cfg.apiKey.trim().length > 0,
+    hasApiKey: keys.length > 0,
+    keyCount: keys.length,
     apiKeyHint: maskApiKey(cfg.apiKey),
     providers: AI_PROVIDERS,
   };
@@ -459,77 +559,104 @@ export async function discoverAiModels(params: {
       };
     }
 
-    if (params.provider === "openai_compat" || params.provider === "openai") {
-      if (params.provider === "openai" && !apiKey) {
+    if (isOpenAiCompatProvider(params.provider)) {
+      const keys = parseApiKeys(apiKey);
+      if (meta.requiresApiKey && keys.length === 0) {
         return { ok: true, models: [...meta.presetModels] };
       }
-      const headers: Record<string, string> = {};
-      if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-      const res = await fetchJsonWithTimeout(
-        `${normalizeOpenAiBase(baseUrl)}/models`,
-        { method: "GET", headers },
-        5_000,
-      );
-      if (res.status < 200 || res.status >= 300) {
-        return {
-          ok: false,
-          models: [...meta.presetModels],
-          error: `Сервер моделей вернул HTTP ${res.status}`,
-        };
-      }
-      const obj = asObj(res.data);
-      const list = Array.isArray(obj.data) ? obj.data : [];
-      let names = list
-        .map((item) => {
-          const rec = asObj(item);
-          return typeof rec.id === "string" ? rec.id : "";
-        })
-        .filter(Boolean);
-      if (params.provider === "openai") {
-        const filtered = names.filter((n) => /^(?:gpt-|o[1-9])/.test(n));
-        if (filtered.length) names = filtered;
+      const keyCandidates = keys.length ? keys : [""];
+      let lastStatus = 0;
+      for (const candidateKey of keyCandidates) {
+        const headers: Record<string, string> = {};
+        if (candidateKey) headers.authorization = `Bearer ${candidateKey}`;
+        if (params.provider === "openrouter") {
+          headers["http-referer"] = "https://pult.local";
+          headers["x-title"] = "Pult";
+        }
+        const res = await fetchJsonWithTimeout(
+          `${normalizeOpenAiBase(baseUrl)}/models`,
+          { method: "GET", headers },
+          6_000,
+        );
+        lastStatus = res.status;
+        if (res.status >= 200 && res.status < 300) {
+          const obj = asObj(res.data);
+          const list = Array.isArray(obj.data) ? obj.data : [];
+          let names = list
+            .map((item) => {
+              const rec = asObj(item);
+              return typeof rec.id === "string" ? rec.id : "";
+            })
+            .filter(Boolean);
+          if (params.provider === "openai") {
+            const filtered = names.filter((n) => /^(?:gpt-|o[1-9])/.test(n));
+            if (filtered.length) names = filtered;
+          }
+          if (params.provider === "groq") {
+            const filtered = names.filter(
+              (n) => !/(?:whisper|guard|tts|orpheus|playai)/i.test(n),
+            );
+            if (filtered.length) names = filtered;
+          }
+          return {
+            ok: true,
+            models: names.length ? names.slice(0, 60) : [...meta.presetModels],
+          };
+        }
+        if (res.status !== 401 && res.status !== 403 && res.status !== 429 && res.status < 500) {
+          break;
+        }
       }
       return {
-        ok: true,
-        models: names.length ? names.slice(0, 40) : [...meta.presetModels],
+        ok: false,
+        models: [...meta.presetModels],
+        error: `Сервер моделей вернул HTTP ${lastStatus}`,
       };
     }
 
     if (params.provider === "gemini") {
-      if (!apiKey) {
+      const keys = parseApiKeys(apiKey);
+      if (keys.length === 0) {
         return { ok: true, models: [...meta.presetModels] };
       }
-      const res = await fetchJsonWithTimeout(
-        `${baseUrl}/v1beta/models`,
-        { method: "GET", headers: { "x-goog-api-key": apiKey } },
-        5_000,
-      );
-      if (res.status < 200 || res.status >= 300) {
-        return {
-          ok: false,
-          models: [...meta.presetModels],
-          error: `Gemini вернул HTTP ${res.status}`,
-        };
+      let lastStatus = 0;
+      for (const candidateKey of keys) {
+        const res = await fetchJsonWithTimeout(
+          `${baseUrl}/v1beta/models`,
+          { method: "GET", headers: { "x-goog-api-key": candidateKey } },
+          6_000,
+        );
+        lastStatus = res.status;
+        if (res.status >= 200 && res.status < 300) {
+          const obj = asObj(res.data);
+          const list = Array.isArray(obj.models) ? obj.models : [];
+          const names = list
+            .filter((item) => {
+              const rec = asObj(item);
+              const methods = Array.isArray(rec.supportedGenerationMethods)
+                ? rec.supportedGenerationMethods
+                : [];
+              return (
+                methods.includes("generateContent") &&
+                typeof rec.name === "string" &&
+                rec.name.includes("gemini-")
+              );
+            })
+            .map((item) => String(asObj(item).name).replace(/^models\//, ""))
+            .filter(Boolean);
+          return {
+            ok: true,
+            models: names.length ? names.slice(0, 30) : [...meta.presetModels],
+          };
+        }
+        if (res.status !== 401 && res.status !== 403 && res.status !== 429 && res.status < 500) {
+          break;
+        }
       }
-      const obj = asObj(res.data);
-      const list = Array.isArray(obj.models) ? obj.models : [];
-      const names = list
-        .filter((item) => {
-          const rec = asObj(item);
-          const methods = Array.isArray(rec.supportedGenerationMethods)
-            ? rec.supportedGenerationMethods
-            : [];
-          return (
-            methods.includes("generateContent") &&
-            typeof rec.name === "string" &&
-            rec.name.includes("gemini-")
-          );
-        })
-        .map((item) => String(asObj(item).name).replace(/^models\//, ""))
-        .filter(Boolean);
       return {
-        ok: true,
-        models: names.length ? names.slice(0, 30) : [...meta.presetModels],
+        ok: false,
+        models: [...meta.presetModels],
+        error: `Gemini вернул HTTP ${lastStatus}`,
       };
     }
   } catch (err) {
@@ -1064,7 +1191,10 @@ function buildSystemPrompt(
 }
 
 function parseAgentDecision(rawText: string): AgentDecision {
-  const cleaned = rawText
+  const withoutThink = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .trim();
+  const cleaned = (withoutThink || rawText)
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
@@ -1086,7 +1216,7 @@ function parseAgentDecision(rawText: string): AgentDecision {
     return {
       thought: "Модель вернула текстовый ответ",
       done: true,
-      answer: clip(rawText.trim(), 1200),
+      answer: clip(cleaned, 1200),
     };
   }
   const obj = asObj(parsed);
@@ -1110,6 +1240,36 @@ function parseAgentDecision(rawText: string): AgentDecision {
   };
 }
 
+class LlmRequestError extends Error {
+  readonly retryable: boolean;
+  readonly status: number;
+
+  constructor(message: string, status: number, retryable: boolean) {
+    super(message);
+    this.status = status;
+    this.retryable = retryable;
+  }
+}
+
+const aiCursorCache = globalThis as unknown as {
+  pultAiKeyCursor?: Map<string, number>;
+};
+
+function getKeyCursorMap(): Map<string, number> {
+  aiCursorCache.pultAiKeyCursor ??= new Map<string, number>();
+  return aiCursorCache.pultAiKeyCursor;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return (
+    status === 401 ||
+    status === 403 ||
+    status === 408 ||
+    status === 429 ||
+    status >= 500
+  );
+}
+
 async function callLlmProvider(params: {
   provider: AiProviderId;
   baseUrl: string;
@@ -1121,8 +1281,10 @@ async function callLlmProvider(params: {
   const meta = getProviderMeta(params.provider);
   const baseUrl = validateAiBaseUrl(params.baseUrl || meta.defaultBaseUrl);
   if (meta.requiresApiKey && !params.apiKey.trim()) {
-    throw new Error(
+    throw new LlmRequestError(
       `Для «${meta.label}» укажите API-ключ в настройках ИИ-агента`,
+      400,
+      false,
     );
   }
 
@@ -1147,23 +1309,29 @@ async function callLlmProvider(params: {
       30_000,
     );
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(
+      throw new LlmRequestError(
         `Ollama вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+        res.status,
+        isRetryableStatus(res.status),
       );
     }
     const content = asObj(asObj(res.data).message).content;
     if (typeof content !== "string" || !content.trim()) {
-      throw new Error("Ollama вернул пустой ответ");
+      throw new LlmRequestError("Ollama вернул пустой ответ", 502, false);
     }
     return content;
   }
 
-  if (params.provider === "openai" || params.provider === "openai_compat") {
+  if (isOpenAiCompatProvider(params.provider)) {
     const headers: Record<string, string> = {
       "content-type": "application/json",
     };
     if (params.apiKey.trim()) {
       headers.authorization = `Bearer ${params.apiKey.trim()}`;
+    }
+    if (params.provider === "openrouter") {
+      headers["http-referer"] = "https://pult.local";
+      headers["x-title"] = "Pult";
     }
     const body: Record<string, unknown> = {
       model: params.model,
@@ -1173,7 +1341,7 @@ async function callLlmProvider(params: {
       ],
       temperature: 0.2,
     };
-    if (params.provider === "openai") {
+    if (params.provider === "openai" || params.provider === "groq") {
       body.response_format = { type: "json_object" };
     }
     const res = await fetchJsonWithTimeout(
@@ -1186,15 +1354,17 @@ async function callLlmProvider(params: {
       30_000,
     );
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(
+      throw new LlmRequestError(
         `${meta.label} вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+        res.status,
+        isRetryableStatus(res.status),
       );
     }
     const choices = asObj(res.data).choices;
     const first = Array.isArray(choices) ? asObj(choices[0]) : {};
     const content = asObj(first.message).content;
     if (typeof content !== "string" || !content.trim()) {
-      throw new Error(`${meta.label} вернул пустой ответ`);
+      throw new LlmRequestError(`${meta.label} вернул пустой ответ`, 502, false);
     }
     return content;
   }
@@ -1224,8 +1394,10 @@ async function callLlmProvider(params: {
       30_000,
     );
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(
+      throw new LlmRequestError(
         `Gemini вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+        res.status,
+        isRetryableStatus(res.status),
       );
     }
     const candidates = asObj(res.data).candidates;
@@ -1233,7 +1405,7 @@ async function callLlmProvider(params: {
     const parts = asObj(first.content).parts;
     const text = Array.isArray(parts) ? asObj(parts[0]).text : "";
     if (typeof text !== "string" || !text.trim()) {
-      throw new Error("Gemini вернул пустой ответ");
+      throw new LlmRequestError("Gemini вернул пустой ответ", 502, false);
     }
     return text;
   }
@@ -1261,8 +1433,10 @@ async function callLlmProvider(params: {
       30_000,
     );
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(
+      throw new LlmRequestError(
         `Anthropic вернул HTTP ${res.status}: ${clip(res.text, 200)}`,
+        res.status,
+        isRetryableStatus(res.status),
       );
     }
     const contentBlocks = asObj(res.data).content;
@@ -1271,12 +1445,79 @@ async function callLlmProvider(params: {
       : undefined;
     const text = asObj(textBlock).text;
     if (typeof text !== "string" || !text.trim()) {
-      throw new Error("Anthropic вернул пустой ответ");
+      throw new LlmRequestError("Anthropic вернул пустой ответ", 502, false);
     }
     return text;
   }
 
-  throw new Error("Неподдерживаемый провайдер ИИ");
+  throw new LlmRequestError("Неподдерживаемый провайдер ИИ", 400, false);
+}
+
+async function callLlmWithFailover(params: {
+  userId: string;
+  provider: AiProviderId;
+  baseUrl: string;
+  model: string;
+  apiKeysRaw: string;
+  systemPrompt: string;
+  turns: ChatTurn[];
+}): Promise<{
+  content: string;
+  keyIndexUsed: number;
+  totalKeys: number;
+  failedKeys: number;
+}> {
+  const keys = parseApiKeys(params.apiKeysRaw);
+  if (keys.length === 0) {
+    const content = await callLlmProvider({
+      provider: params.provider,
+      baseUrl: params.baseUrl,
+      model: params.model,
+      apiKey: "",
+      systemPrompt: params.systemPrompt,
+      turns: params.turns,
+    });
+    return { content, keyIndexUsed: 0, totalKeys: 0, failedKeys: 0 };
+  }
+
+  const cursorKey = `${params.userId}:${params.provider}`;
+  const cursors = getKeyCursorMap();
+  const start = (cursors.get(cursorKey) ?? 0) % keys.length;
+  let failedKeys = 0;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < keys.length; attempt += 1) {
+    const idx = (start + attempt) % keys.length;
+    try {
+      const content = await callLlmProvider({
+        provider: params.provider,
+        baseUrl: params.baseUrl,
+        model: params.model,
+        apiKey: keys[idx],
+        systemPrompt: params.systemPrompt,
+        turns: params.turns,
+      });
+      cursors.set(cursorKey, (idx + 1) % keys.length);
+      return {
+        content,
+        keyIndexUsed: idx + 1,
+        totalKeys: keys.length,
+        failedKeys,
+      };
+    } catch (err) {
+      lastError = err;
+      const retryable =
+        err instanceof LlmRequestError ? err.retryable : true;
+      failedKeys += 1;
+      if (!retryable || attempt === keys.length - 1) {
+        break;
+      }
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Все API-ключи провайдера недоступны");
 }
 
 /* ---------- Main Autonomous Agent Runner ---------- */
@@ -1431,15 +1672,24 @@ export async function runAiAgent(params: {
     { role: "user", content: `Задача пользователя: ${goal}` },
   ];
 
+  let lastKeyIndexUsed = 0;
+  let totalKeys = parseApiKeys(apiKey).length;
+  let totalFailedKeys = 0;
+
   for (let stepNum = 1; stepNum <= maxSteps; stepNum += 1) {
-    const rawReply = await callLlmProvider({
+    const llmReply = await callLlmWithFailover({
+      userId: params.userId,
       provider,
       baseUrl,
       model,
-      apiKey,
+      apiKeysRaw: apiKey,
       systemPrompt,
       turns,
     });
+    const rawReply = llmReply.content;
+    lastKeyIndexUsed = llmReply.keyIndexUsed;
+    totalKeys = llmReply.totalKeys;
+    totalFailedKeys += llmReply.failedKeys;
     const decision = parseAgentDecision(rawReply);
     turns.push({ role: "assistant", content: rawReply });
 
@@ -1587,5 +1837,8 @@ export async function runAiAgent(params: {
     answer,
     steps,
     device: toPublicDevice(freshDevice),
+    keyIndexUsed: totalKeys > 0 ? lastKeyIndexUsed : undefined,
+    totalKeys: totalKeys > 0 ? totalKeys : undefined,
+    failedKeys: totalFailedKeys > 0 ? totalFailedKeys : undefined,
   };
 }

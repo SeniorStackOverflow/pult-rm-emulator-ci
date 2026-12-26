@@ -4313,6 +4313,10 @@
         { id: "ollama", locality: "local", label: "Ollama (локальный)", defaultBaseUrl: "http://127.0.0.1:11434", defaultModel: "qwen2.5:7b", requiresApiKey: false, presetModels: ["qwen2.5:7b", "llama3.2:3b", "mistral:7b", "deepseek-r1:8b"] },
         { id: "openai_compat", locality: "local", label: "LM Studio / OpenAI-совм.", defaultBaseUrl: "http://127.0.0.1:1234/v1", defaultModel: "local-model", requiresApiKey: false, presetModels: ["local-model"] },
         { id: "gemini", locality: "cloud", label: "Google Gemini (облако)", defaultBaseUrl: "https://generativelanguage.googleapis.com", defaultModel: "gemini-3.8-flash", requiresApiKey: true, presetModels: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"] },
+        { id: "groq", locality: "cloud", label: "Groq (облако · быстрый)", defaultBaseUrl: "https://api.groq.com/openai/v1", defaultModel: "llama-3.3-70b-versatile", requiresApiKey: true, presetModels: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b", "openai/gpt-oss-120b"] },
+        { id: "openrouter", locality: "cloud", label: "OpenRouter (облако)", defaultBaseUrl: "https://openrouter.ai/api/v1", defaultModel: "meta-llama/llama-3.3-70b-instruct:free", requiresApiKey: true, presetModels: ["meta-llama/llama-3.3-70b-instruct:free", "qwen/qwen3-32b:free", "google/gemma-3-27b-it:free", "openai/gpt-4o-mini"] },
+        { id: "cerebras", locality: "cloud", label: "Cerebras (облако · быстрый)", defaultBaseUrl: "https://api.cerebras.ai/v1", defaultModel: "llama-3.3-70b", requiresApiKey: true, presetModels: ["llama-3.3-70b", "qwen-3-32b", "llama3.1-8b"] },
+        { id: "nvidia", locality: "cloud", label: "NVIDIA NIM (облако)", defaultBaseUrl: "https://integrate.api.nvidia.com/v1", defaultModel: "meta/llama-3.3-70b-instruct", requiresApiKey: true, presetModels: ["meta/llama-3.3-70b-instruct", "qwen/qwen2.5-72b-instruct", "deepseek-ai/deepseek-r1"] },
         { id: "openai", locality: "cloud", label: "OpenAI (облако)", defaultBaseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini", requiresApiKey: true, presetModels: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4.1"] },
         { id: "anthropic", locality: "cloud", label: "Anthropic Claude (облако)", defaultBaseUrl: "https://api.anthropic.com", defaultModel: "claude-sonnet-4-5", requiresApiKey: true, presetModels: ["claude-sonnet-4-5", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"] }
       ];
@@ -4350,6 +4354,7 @@
         const activeId = (state.aiConfig && state.aiConfig.provider) || state.aiProviderDraft || "builtin";
         const meta = aiProviderMeta(activeId);
         const model = (state.aiConfig && state.aiConfig.model) || meta.defaultModel;
+        const keyCount = (state.aiConfig && state.aiConfig.keyCount) || 0;
         const locLabel = meta.locality === "cloud" ? "Облако" : "Локальный";
         const locCls = meta.locality === "cloud" ? "warn" : "on";
         return `
@@ -4357,6 +4362,7 @@
             <span class="pill ${locCls}"><span class="dot" aria-hidden="true"></span>${esc(locLabel)}</span>
             <strong>${esc(meta.label)}</strong>
             <span class="xs muted mono">${esc(model)}</span>
+            ${keyCount > 1 ? `<span class="pill on" title="Авто-ротация и фоллбэк ключей">${esc(keyCount)} ключей</span>` : ""}
           </div>
           <span class="pill">Экспериментально</span>`;
       }
@@ -4454,9 +4460,9 @@
             }).join("")}</div>` : ""}
           </div>
           <div class="field" style="margin-bottom:8px" ${curId === "builtin" ? "hidden" : ""}>
-            <label for="ai-api-key">API-ключ ${hasSavedKey ? `<span class="pill on" style="margin-left:6px">Сохранён ${esc(keyHint)}</span>` : ""}</label>
-            <div class="inline-form">
-              <input id="ai-api-key" type="password" autocomplete="off" placeholder="${hasSavedKey ? "Оставьте пустым, чтобы сохранить текущий" : (meta.requiresApiKey ? "Обязателен для облачного ИИ" : "Необязательно для локального ИИ")}" />
+            <label for="ai-api-key">API-ключ(и) ${hasSavedKey ? `<span class="pill on" style="margin-left:6px">Сохранён · ${esc(keyHint)}</span>` : ""}</label>
+            <div class="inline-form" style="align-items:flex-start">
+              <textarea id="ai-api-key" rows="2" autocomplete="off" style="min-height:54px;font-family:var(--mono);font-size:12px" placeholder="${hasSavedKey ? "Оставьте пустым, чтобы сохранить текущий пул ключей (или вставьте новые по одному на строку)" : (meta.requiresApiKey ? "1 ключ или несколько (по одному на строку / через запятую для авто-ротации)" : "Необязательно для локального ИИ")}"></textarea>
               ${hasSavedKey ? `<button class="btn sm danger" type="button" id="ai-clear-key">Удалить</button>` : ""}
             </div>
           </div>
