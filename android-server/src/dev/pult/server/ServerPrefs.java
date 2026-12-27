@@ -16,6 +16,7 @@ final class ServerPrefs {
     private static final String KEY_PORT = "port";
     private static final String KEY_PASSWORD = "password";
     private static final String KEY_AUTOSTART = "autostart_boot";
+    private static final String KEY_KEEP_AWAKE = "keep_cpu_awake";
     private static final String KEY_TUNNEL_ENABLED = "tunnel_enabled";
     private static final String KEY_TUNNEL_TOKEN = "tunnel_token";
     private static final String KEY_CUSTOM_PUBLIC_URL = "custom_public_url";
@@ -71,6 +72,14 @@ final class ServerPrefs {
 
     static void setAutoStartOnBoot(Context ctx, boolean enabled) {
         prefs(ctx).edit().putBoolean(KEY_AUTOSTART, enabled).apply();
+    }
+
+    static boolean isKeepAwakeEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_KEEP_AWAKE, false);
+    }
+
+    static void setKeepAwakeEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_KEEP_AWAKE, enabled).apply();
     }
 
     static boolean isTunnelEnabled(Context ctx) {

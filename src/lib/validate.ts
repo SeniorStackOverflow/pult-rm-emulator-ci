@@ -251,5 +251,5 @@ export function iso(value: string | Date | null | undefined): string | null {
 export function isOnline(lastHeartbeatAt: string | Date | null, now = Date.now()): boolean {
   if (!lastHeartbeatAt) return false;
   const ts = lastHeartbeatAt instanceof Date ? lastHeartbeatAt.getTime() : new Date(lastHeartbeatAt).getTime();
-  return Number.isFinite(ts) && now - ts < 45_000;
+  return Number.isFinite(ts) && now - ts < 90_000;
 }

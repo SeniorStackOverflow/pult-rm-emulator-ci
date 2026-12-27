@@ -612,14 +612,14 @@ def _set_ref_attr(ev: AxmlEvent, name: str, res_id_val: int, ns: str | None = AN
 def build_accessibility_config_axml() -> bytes:
     """Build compiled binary AXML for res/xml/pult_a11y_service.xml."""
     root = AxmlEvent(kind=RES_XML_START_ELEMENT_TYPE, line_number=1, ns=None, name="accessibility-service")
-    _set_hex_attr(root, "accessibilityEventTypes", 0xFFFFFFFF)
+    _set_hex_attr(root, "accessibilityEventTypes", 0x00000020)  # TYPE_WINDOW_STATE_CHANGED
     _set_hex_attr(root, "accessibilityFeedbackType", 0x00000010)  # feedbackGeneric
     # flagDefault (0x1) | flagIncludeNotImportantViews (0x2) | flagReportViewIds (0x10) | flagRetrieveInteractiveWindows (0x40)
     _set_hex_attr(root, "accessibilityFlags", 0x00000053)
     _set_bool_attr(root, "canRetrieveWindowContent", True)
     _set_bool_attr(root, "canPerformGestures", True)
     _set_bool_attr(root, "canTakeScreenshot", True)
-    _set_int_attr(root, "notificationTimeout", 100)
+    _set_int_attr(root, "notificationTimeout", 1000)
     events = [
         AxmlEvent(kind=RES_XML_START_NAMESPACE_TYPE, line_number=1, prefix="android", uri=ANDROID_NS),
         root,

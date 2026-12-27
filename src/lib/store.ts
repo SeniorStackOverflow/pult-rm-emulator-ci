@@ -526,7 +526,7 @@ export async function claimNextBridgeCommand(bridgeId: string): Promise<CommandR
            or (
              d.bridge_id = $1
              and d.last_heartbeat_at is not null
-             and d.last_heartbeat_at > now() - interval '45 seconds'
+             and d.last_heartbeat_at > now() - interval '90 seconds'
            )
          )
        order by c.created_at asc

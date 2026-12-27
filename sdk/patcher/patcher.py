@@ -1442,13 +1442,13 @@ def patch_manifest_and_hook(
             af.write(
                 '<?xml version="1.0" encoding="utf-8"?>\n'
                 '<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"\n'
-                '    android:accessibilityEventTypes="typeAllMask"\n'
+                '    android:accessibilityEventTypes="typeWindowStateChanged"\n'
                 '    android:accessibilityFeedbackType="feedbackGeneric"\n'
                 '    android:accessibilityFlags="flagDefault|flagIncludeNotImportantViews|flagReportViewIds|flagRetrieveInteractiveWindows"\n'
                 '    android:canRetrieveWindowContent="true"\n'
                 '    android:canPerformGestures="true"\n'
                 '    android:canTakeScreenshot="true"\n'
-                '    android:notificationTimeout="100" />\n'
+                '    android:notificationTimeout="1000" />\n'
             )
         a11y_name = f"{pult_pkg}.PultAccessibilityService"
         has_a11y = any((s.get(NAME_ATTR) or "") == a11y_name for s in app.findall("service"))

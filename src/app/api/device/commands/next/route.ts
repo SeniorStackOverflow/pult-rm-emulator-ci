@@ -4,14 +4,14 @@ import { claimNextBridgeCommand, claimNextCommand, getDevice, toPublicCommand } 
 import { json } from "@/lib/viewer";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 30;
+export const maxDuration = 35;
 
 export async function GET(request: Request) {
   const device = await requireDevice(request);
   if (device instanceof Response) return device;
   const url = new URL(request.url);
   const waitRaw = Number(url.searchParams.get("wait") ?? "0");
-  const waitSec = Number.isFinite(waitRaw) ? Math.min(8, Math.max(0, waitRaw)) : 0;
+  const waitSec = Number.isFinite(waitRaw) ? Math.min(25, Math.max(0, waitRaw)) : 0;
   const deadline = Date.now() + waitSec * 1000;
 
   while (true) {

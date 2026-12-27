@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
     private EditText customUrlInput;
     private Button toggleBtn;
     private CheckBox bootCheck;
+    private CheckBox keepAwakeCheck;
     private CheckBox tunnelCheck;
     private ScrollView logScroll;
     private boolean lastScrolledRunning = false;
@@ -64,7 +65,12 @@ public final class MainActivity extends Activity {
         @Override
         public void run() {
             updateUi();
-            handler.postDelayed(this, 1000L);
+            String st = PultServerService.currentState;
+            String ts = PultServerService.tunnelState;
+            boolean busy = PultServerService.STATE_EXTRACTING.equals(st)
+                    || PultServerService.STATE_STARTING.equals(st)
+                    || PultServerService.TUNNEL_CONNECTING.equals(ts);
+            handler.postDelayed(this, busy ? 1000L : 2500L);
         }
     };
 
@@ -291,7 +297,14 @@ public final class MainActivity extends Activity {
         bootCheck.setTextColor(TEXT);
         bootCheck.setTextSize(13.5f);
         bootCheck.setChecked(ServerPrefs.isAutoStartOnBoot(this));
-        cfgCard.addView(bootCheck, lpMatchWrap(0, 0, 0, dp(8)));
+        cfgCard.addView(bootCheck, lpMatchWrap(0, 0, 0, dp(6)));
+
+        keepAwakeCheck = new CheckBox(this);
+        keepAwakeCheck.setText("Не давать CPU засыпать (повышенный расход батареи)");
+        keepAwakeCheck.setTextColor(TEXT);
+        keepAwakeCheck.setTextSize(13.5f);
+        keepAwakeCheck.setChecked(ServerPrefs.isKeepAwakeEnabled(this));
+        cfgCard.addView(keepAwakeCheck, lpMatchWrap(0, 0, 0, dp(8)));
 
         Button saveBtn = makeButton("Сохранить и перезапустить", ACCENT, ACCENT_TEXT);
         saveBtn.setOnClickListener(new View.OnClickListener() {
@@ -317,6 +330,7 @@ public final class MainActivity extends Activity {
                 ServerPrefs.setTunnelToken(MainActivity.this, tunnelTokenInput.getText().toString());
                 ServerPrefs.setCustomPublicUrl(MainActivity.this, customUrlInput.getText().toString());
                 ServerPrefs.setAutoStartOnBoot(MainActivity.this, bootCheck.isChecked());
+                ServerPrefs.setKeepAwakeEnabled(MainActivity.this, keepAwakeCheck.isChecked());
                 PultServerService.restart(MainActivity.this);
                 toast("Сохранено, перезапуск…");
                 updateUi();

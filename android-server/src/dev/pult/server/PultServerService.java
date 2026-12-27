@@ -157,7 +157,7 @@ public final class PultServerService extends Service {
         activePort = ServerPrefs.getPort(this);
         activeUrls = buildUrls(activePort);
         ensureForeground("Запуск локального сервера…");
-        acquireWakeLock();
+        syncWakeLock();
 
         if (ACTION_RESTART.equals(action)) {
             appendLog("* Перезапуск сервера…");
@@ -257,7 +257,8 @@ public final class PultServerService extends Service {
                 env.put("PULT_TRUST_PROXY", "1");
                 env.put("PULT_LOCAL_PANEL_PASSWORD", password);
                 env.put("PULT_PANEL_PASSWORD", password);
-                env.put("NODE_OPTIONS", "--max-old-space-size=384");
+                env.put("PULT_PATCHER_LOW_RAM", "1");
+                env.put("NODE_OPTIONS", "--max-old-space-size=256");
                 File certFile = new File(serverDir, "certs/cert.pem");
                 if (certFile.exists()) {
                     env.put("SSL_CERT_FILE", certFile.getAbsolutePath());
@@ -649,6 +650,14 @@ public final class PultServerService extends Service {
                 p.destroyForcibly();
             } catch (Throwable ignored2) {
             }
+        }
+    }
+
+    private void syncWakeLock() {
+        if (ServerPrefs.isKeepAwakeEnabled(this)) {
+            acquireWakeLock();
+        } else {
+            releaseWakeLock();
         }
     }
 

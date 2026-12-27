@@ -38,14 +38,20 @@ public final class PultClient {
     public static final String VERSION = "2.1.0";
     private static final int MAX_DEDUP = 256;
     private static final long MIN_BACKOFF_MS = 1000L;
-    private static final long MAX_BACKOFF_MS = 30000L;
+    private static final long MAX_BACKOFF_MS = 300_000L;
+    private static final long HEARTBEAT_ACTIVE_MS = 20_000L;
+    private static final long HEARTBEAT_IDLE_MS = 60_000L;
+    private static final long ACTIVE_COMMAND_WINDOW_MS = 60_000L;
+    private static final int POLL_WAIT_ACTIVE_SEC = 20;
+    private static final int POLL_WAIT_IDLE_SEC = 25;
+    private static final long IDLE_POLL_PAUSE_MS = 10_000L;
     private static final int JITTER_MS = 500;
     private static final int MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
     private static final int MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024;
     private static final int MAX_JSON_DOWNLOAD_BYTES = 15 * 1024 * 1024;
     private static final long OFFLINE_SLEEP_MS = 300_000L;
     private static final int SERVER_DISCOVERY_UDP_PORT = 17656;
-    private static final long SERVER_DISCOVERY_THROTTLE_MS = 15_000L;
+    private static final long SERVER_DISCOVERY_THROTTLE_MS = 300_000L;
     private static final char[] B64_CHARS =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
 
@@ -116,6 +122,7 @@ public final class PultClient {
     }
 
     private void discoverLanServerPeers() {
+        if (!isAndroidInteractive()) return;
         long now = System.currentTimeMillis();
         if (now - lastServerDiscoveryMs < SERVER_DISCOVERY_THROTTLE_MS) return;
         lastServerDiscoveryMs = now;
@@ -288,6 +295,7 @@ public final class PultClient {
 
     private void loop() {
         long lastBeat = 0L;
+        long lastCommandMs = 0L;
         long backoffMs = 0L;
         while (running) {
             try {
@@ -305,14 +313,30 @@ public final class PultClient {
                     continue;
                 }
                 long now = System.currentTimeMillis();
-                if (now - lastBeat >= 8000L) {
+                boolean active = isAndroidInteractive() || (now - lastCommandMs < ACTIVE_COMMAND_WINDOW_MS);
+                long beatInterval = active ? HEARTBEAT_ACTIVE_MS : HEARTBEAT_IDLE_MS;
+                if (now - lastBeat >= beatInterval) {
                     heartbeat();
                     lastBeat = now;
                     backoffMs = 0L;
                 }
-                String commandJson = nextCommand();
+                String commandJson = nextCommand(active ? POLL_WAIT_ACTIVE_SEC : POLL_WAIT_IDLE_SEC);
                 backoffMs = 0L;
-                if (commandJson == null) continue;
+                if (commandJson == null) {
+                    if (!active && running) {
+                        synchronized (netLock) {
+                            networkWoken = false;
+                            if (running) {
+                                netLock.wait(IDLE_POLL_PAUSE_MS);
+                            }
+                            if (networkWoken) {
+                                networkWoken = false;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                lastCommandMs = System.currentTimeMillis();
                 String id = jsonString(commandJson, "id");
                 if (rememberCommandId(id)) continue;
                 String type = jsonString(commandJson, "type");
@@ -544,8 +568,10 @@ public final class PultClient {
         }
     }
 
-    private String nextCommand() throws Exception {
-        Response response = request("GET", "/api/device/commands/next?wait=10", null, 25000);
+    private String nextCommand(int waitSec) throws Exception {
+        int clampedWait = Math.max(0, Math.min(25, waitSec));
+        int readTimeoutMs = (clampedWait + 15) * 1000;
+        Response response = request("GET", "/api/device/commands/next?wait=" + clampedWait, null, readTimeoutMs);
         if (response.status == 401 || response.status == 403) {
             throw new AuthRevokedException("poll HTTP " + response.status);
         }
@@ -571,7 +597,7 @@ public final class PultClient {
 
     private Response request(String method, String path, String body, int timeoutMs) throws Exception {
         Exception last = null;
-        for (int attempt = 0; attempt < 4; attempt++) {
+        for (int attempt = 0; attempt < 2; attempt++) {
             HttpURLConnection connection = null;
             try {
                 URL url = new URL(currentBaseUrl() + path);
@@ -593,7 +619,7 @@ public final class PultClient {
                 int status = connection.getResponseCode();
                 InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
                 String text = readAll(stream);
-                if (status >= 500 && attempt < 3) {
+                if (status >= 500 && attempt < 1) {
                     Thread.sleep(400L * (1L << attempt));
                     continue;
                 }
@@ -603,10 +629,10 @@ public final class PultClient {
             } catch (Exception error) {
                 last = error;
                 rotatePeer();
-                if (attempt == 2) {
+                if (attempt == 1) {
                     discoverLanServerPeers();
                 }
-                if (attempt < 3) {
+                if (attempt < 1) {
                     Thread.sleep(400L * (1L << attempt));
                 }
             } finally {
@@ -685,6 +711,24 @@ public final class PultClient {
             activeListenerRegistered = true;
         } catch (Throwable ignored) {
         }
+    }
+
+    private static boolean isAndroidInteractive() {
+        try {
+            Object app = currentAndroidApp();
+            if (app == null) return true;
+            Object pm = app.getClass().getMethod("getSystemService", String.class).invoke(app, "power");
+            if (pm == null) return true;
+            try {
+                Object res = pm.getClass().getMethod("isInteractive").invoke(pm);
+                if (res instanceof Boolean) return ((Boolean) res).booleanValue();
+            } catch (NoSuchMethodException legacy) {
+                Object res = pm.getClass().getMethod("isScreenOn").invoke(pm);
+                if (res instanceof Boolean) return ((Boolean) res).booleanValue();
+            }
+        } catch (Throwable ignored) {
+        }
+        return true;
     }
 
     private static boolean isAndroidNetworkAvailable() {

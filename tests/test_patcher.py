@@ -1349,6 +1349,9 @@ class PatcherSecurityTests(unittest.TestCase):
             "notificationTimeout",
         ):
             self.assertIn(req, attr_names)
+        attrs_by_name = {a.name: a for a in root_ev.attrs}
+        self.assertEqual(attrs_by_name["accessibilityEventTypes"].value_data, 0x20)
+        self.assertEqual(attrs_by_name["notificationTimeout"].value_data, 1000)
 
         # Build minimal manifest and patch with enable_accessibility=True
         events = [
