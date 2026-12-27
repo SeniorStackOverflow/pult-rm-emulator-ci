@@ -257,7 +257,7 @@ assert(rawAppSource.includes('id="p-foreground"') && rawAppSource.includes('id="
 assert(rawAppSource.includes('data-ctab="ai"') && rawAppSource.includes('id="ai-goal"') && rawAppSource.includes('id="ai-provider"') && rawAppSource.includes('id="ai-trace"') && rawAppSource.includes("/api/panel/ai/config"), "panel missing experimental AI Agent tab UI");
 assert(rawAppSource.includes("function replaceHtmlIfChanged") && rawAppSource.includes("data-card-menu=") && rawAppSource.includes("devicesLiveDeferred") && rawAppSource.includes('id="p-progress-card"'), "panel missing live DOM preservation guards for popup menus and patcher progress");
 assert(rawAppSource.includes("function patcherPhoneDownloadUrl") && rawAppSource.includes('"/dl/"') && rawAppSource.includes("job.downloadToken"), "panel missing public signed /dl/ QR download link helper");
-assert(rawAppSource.includes('id="ctrl-stream-hud"') && rawAppSource.includes('id="toggle-live-stream"') && rawAppSource.includes("/frame?quality=") && rawAppSource.includes("contentvisibilityautostatechange"), "panel missing zero-flicker live screen stream UI");
+assert(rawAppSource.includes('id="ctrl-stream-hud"') && rawAppSource.includes('id="toggle-live-stream"') && rawAppSource.includes("/frame?quality=") && rawAppSource.includes("setupPhoneStageVisibilityObserver") && rawAppSource.includes("IntersectionObserver"), "panel missing zero-flicker live screen stream UI");
 
 // 4. Live SSE wakeup check (/api/panel/live)
 {
