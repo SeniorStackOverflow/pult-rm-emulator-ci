@@ -332,8 +332,16 @@ async function streamUrlToFile(params: {
         hasher.update(chunk);
         if (!ws.write(chunk)) {
           await new Promise<void>((resolve, reject) => {
-            ws.once("drain", resolve);
-            ws.once("error", reject);
+            const onDrain = () => {
+              ws.off("error", onError);
+              resolve();
+            };
+            const onError = (err: Error) => {
+              ws.off("drain", onDrain);
+              reject(err);
+            };
+            ws.once("drain", onDrain);
+            ws.once("error", onError);
           });
         }
         const now = Date.now();

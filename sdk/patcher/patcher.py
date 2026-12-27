@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -86,6 +87,59 @@ SDK_JAVA_DIR = os.environ.get("PULT_SDK_JAVA") or os.path.join(HERE, "..", "andr
 SDK_EXTRA_SRC = os.environ.get("PULT_PATCHER_SRC") or os.path.join(HERE, "src")
 ANDROID_STUBS_DIR = os.path.join(HERE, "android-stubs")
 JAVA_OPTS = os.environ.get("JAVA_OPTS", "-Xmx2200m")
+
+
+def _detect_total_ram_mb():
+    """Возвращает объём физической RAM в МБ (на Linux через /proc/meminfo), либо None."""
+    try:
+        if os.path.isfile("/proc/meminfo"):
+            with open("/proc/meminfo", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        kb = int(line.split()[1])
+                        return kb // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def is_low_ram_mode():
+    """True при PULT_PATCHER_LOW_RAM=1 или автоматически при RAM <= 4.5 ГБ."""
+    env = (os.environ.get("PULT_PATCHER_LOW_RAM") or "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    total_mb = _detect_total_ram_mb()
+    return total_mb is not None and total_mb <= 4608
+
+
+def java_jvm_args(default_heap_mb=None):
+    """Формирует список аргументов JVM с адаптацией под серверы с малым объёмом RAM."""
+    raw_opts = (os.environ.get("JAVA_OPTS") or "").strip()
+    if raw_opts:
+        return shlex.split(raw_opts)
+    max_override = None
+    raw_max = (os.environ.get("PULT_JAVA_MAX_HEAP_MB") or "").strip()
+    if raw_max:
+        try:
+            max_override = max(256, int(raw_max))
+        except ValueError:
+            max_override = None
+    if is_low_ram_mode():
+        target = default_heap_mb if default_heap_mb is not None else 640
+        cap = max_override if max_override is not None else 640
+        heap_mb = max(256, min(target, cap))
+        return [
+            f"-Xmx{heap_mb}m",
+            "-XX:+UseSerialGC",
+            "-XX:TieredStopAtLevel=1",
+            "-XX:+UseCompressedOops",
+        ]
+    heap_mb = default_heap_mb if default_heap_mb is not None else 2200
+    if max_override is not None:
+        heap_mb = max(256, min(heap_mb, max_override))
+    return [f"-Xmx{heap_mb}m"]
 DEFAULT_PULT_PKG = "dev.pult.sdk"
 PULT_PKG_DIR = os.path.join("dev", "pult", "sdk")
 PULT_CLASS = "dev.pult.sdk.PultApp"
@@ -452,7 +506,7 @@ def merge_bundle_to_apk(bundle_path, out_apk_path, tmp_dir):
         raise RuntimeError(f"не найден {APKEDITOR} — запустите `patcher.py tools`")
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
     cmd = [
-        java, JAVA_OPTS, "-jar", APKEDITOR, "m",
+        java, *java_jvm_args(768), "-jar", APKEDITOR, "m",
         "-i", splits_dir,
         "-o", out_apk_path,
         "-f", "-clean-meta",
@@ -678,11 +732,21 @@ def sh(cmd, **kw):
 
 def apktool(*args, cwd=None):
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
-    if args and args[0] in ("d", "b"):
+    jvm = java_jvm_args(640 if is_low_ram_mode() else 2200)
+    extra = list(args)
+    if (
+        is_low_ram_mode()
+        and extra
+        and extra[0] in ("d", "b")
+        and "-j" not in extra
+        and "--jobs" not in extra
+    ):
+        extra = [extra[0], "-j", "2", *extra[1:]]
+    if extra and extra[0] in ("d", "b"):
         os.makedirs(FRAMEWORK_DIR, exist_ok=True)
-        sh([java, JAVA_OPTS, "-jar", APKTOOL, args[0], "-p", FRAMEWORK_DIR, *args[1:]], cwd=cwd)
+        sh([java, *jvm, "-jar", APKTOOL, extra[0], "-p", FRAMEWORK_DIR, *extra[1:]], cwd=cwd)
     else:
-        sh([java, JAVA_OPTS, "-jar", APKTOOL, *args], cwd=cwd)
+        sh([java, *jvm, "-jar", APKTOOL, *extra], cwd=cwd)
 
 
 # ------------------------------------------------------------------ правила
@@ -988,7 +1052,7 @@ def build_sdk_smali(
             cfg_class_files = globmod.glob(os.path.join(cfg_classes, "**", "Config*.class"), recursive=True)
             if not cfg_class_files:
                 raise RuntimeError("javac не создал Config.class")
-            d8_cfg_cmd = [java, JAVA_OPTS, "-cp", R8, "com.android.tools.r8.D8",
+            d8_cfg_cmd = [java, *java_jvm_args(512), "-cp", R8, "com.android.tools.r8.D8",
                           "--release", "--min-api", str(min_api), "--output", cfg_dexdir]
             if jdk_home:
                 d8_cfg_cmd.extend(["--lib", jdk_home])
@@ -998,7 +1062,7 @@ def build_sdk_smali(
             if not os.path.isfile(cfg_dex):
                 raise RuntimeError("d8 не создал classes.dex для Config")
             driver_cls = ensure_baksmali_driver()
-            sh([java, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
+            sh([java, *java_jvm_args(384), "-cp", APKTOOL + os.pathsep + driver_cls,
                 "BaksmaliDriver", cfg_dex, cfg_smali, str(min_api)])
 
             cfg_prefix = f"{pkg_slash}/Config"
@@ -1046,7 +1110,7 @@ def build_sdk_smali(
     class_files = globmod.glob(os.path.join(classes, "**", "*.class"), recursive=True)
     os.makedirs(dexdir, exist_ok=True)
     stubs_jar = _zip_dir_to_jar(stubs_classes, os.path.join(workdir, "android-stubs.jar"))
-    d8_cmd = [java, JAVA_OPTS, "-cp", R8, "com.android.tools.r8.D8",
+    d8_cmd = [java, *java_jvm_args(512), "-cp", R8, "com.android.tools.r8.D8",
               "--release", "--min-api", str(min_api), "--output", dexdir]
     if jdk_home:
         d8_cmd.extend(["--lib", jdk_home])
@@ -1060,7 +1124,7 @@ def build_sdk_smali(
 
     print(f"* dex -> smali (baksmali, api {min_api})", flush=True)
     driver_cls = ensure_baksmali_driver()
-    sh([java, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
+    sh([java, *java_jvm_args(384), "-cp", APKTOOL + os.pathsep + driver_cls,
         "BaksmaliDriver", dex, smali, str(min_api)])
     _assert_no_android_smali(smali)
 
@@ -1235,7 +1299,7 @@ def _strip_final_from_class(decoded, full_class_name, min_sdk=28):
         driver_cls = ensure_baksmali_driver()
         java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
         os.makedirs(out_dir, exist_ok=True)
-        sh([java, "-Xmx1024m", "-cp", APKTOOL + os.pathsep + driver_cls,
+        sh([java, *java_jvm_args(640), "-cp", APKTOOL + os.pathsep + driver_cls,
             "BaksmaliDriver", dex_path, out_dir, str(max(14, min_sdk))])
         os.remove(dex_path)
         return _strip_final_from_class(decoded, full_class_name, min_sdk=min_sdk)
@@ -1527,7 +1591,7 @@ def sign(unsigned_dir, out_apk, keystore=None, ks_alias=None, ks_pass=None, key_
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
     os.makedirs(unsigned_dir, exist_ok=True)
     cmd = [
-        java, JAVA_OPTS, "-jar", SIGNER, "-a", unsigned,
+        java, *java_jvm_args(512), "-jar", SIGNER, "-a", unsigned,
         "--ks", cfg["keystore"], "--ksAlias", cfg["ks_alias"],
         "--ksPass", cfg["ks_pass"], "--ksKeyPass", cfg["key_pass"],
         "--allowResign", "-o", unsigned_dir,
@@ -1643,7 +1707,7 @@ def inject_a11y_xml_resource(arsc_bytes, tmp_dir):
     drv_out = ensure_arsc_xml_injector()
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
     cmd = [
-        java, "-Xmx1024m", "-cp", APKEDITOR + os.pathsep + drv_out,
+        java, *java_jvm_args(512), "-cp", APKEDITOR + os.pathsep + drv_out,
         "ArscXmlInjector", in_arsc, out_arsc, "pult_a11y_service", "res/xml/pult_a11y_service.xml",
     ]
     print("  $", " ".join(cmd[:5]), "...", flush=True)
@@ -1802,7 +1866,7 @@ def inject_binary_apk(
     sdk_dex_path = os.path.join(tmp, new_dex_name)
     driver_cls = ensure_smali_driver()
     java = _require_jdk_tool(JAVA, "JAVA_BIN", "java")
-    sh([java, "-Xmx512m", "-cp", APKTOOL + os.pathsep + driver_cls,
+    sh([java, *java_jvm_args(384), "-cp", APKTOOL + os.pathsep + driver_cls,
         "SmaliDriver", stage_smali, sdk_dex_path, str(max(14, min(35, min_sdk)))])
     print(f"* {count} smali-файлов SDK -> {new_dex_name} ({pult_pkg}, super: {super_s})", flush=True)
 
@@ -2408,6 +2472,11 @@ def main():
     t.set_defaults(func=cmd_tools)
 
     args = ap.parse_args()
+    if args.cmd in ("inject", "build") and is_low_ram_mode() and hasattr(os, "nice"):
+        try:
+            os.nice(10)
+        except OSError:
+            pass
     if args.cmd not in ("tools", "inspect", "doctor"):
         check_tools()
     args.func(args)

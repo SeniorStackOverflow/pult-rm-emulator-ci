@@ -815,6 +815,9 @@ export async function startPatcherJob(input: {
   if (rulesPath) args.push("-r", rulesPath);
 
   const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  if (childEnv.PULT_PATCHER_LOW_RAM === undefined && os.totalmem() <= 4.5 * 1024 * 1024 * 1024) {
+    childEnv.PULT_PATCHER_LOW_RAM = "1";
+  }
   if (customKeystorePath && ksPass) childEnv.PULT_KS_PASS = ksPass;
   if (customKeystorePath && keyPass) childEnv.PULT_KEY_PASS = keyPass;
 
@@ -962,7 +965,7 @@ export async function startPatcherJob(input: {
       await finalize("failed", "failed", 0, null, null, "", msg);
     });
 
-    child.on("close", async (code) => {
+    child.on("close", async (code, signal) => {
       if (stdoutRemainder.trim()) {
         const m = STAGE_LINE_RE.exec(stdoutRemainder.trim());
         if (!m) await appendLog(id, redact(`[out] ${stdoutRemainder}\n`));
@@ -983,7 +986,12 @@ export async function startPatcherJob(input: {
         const patchedSha256 = await sha256File(outPath);
         await finalize("done", "done", 100, code, info, patchedSha256, "");
       } else {
-        let msg = code === 0 ? "патчер не создал APK" : `патчер завершился с кодом ${code}`;
+        let msg =
+          code === null && signal === "SIGKILL"
+            ? "Процесс сборки остановлен системой (недостаточно памяти / SIGKILL)"
+            : code === 0
+              ? "патчер не создал APK"
+              : `патчер завершился с кодом ${code}`;
         const tail = await readLogTail(id, 1200).catch(() => "");
         if (tail) msg += `:\n${tail}`;
         await finalize("failed", "failed", 0, code, null, "", msg);
@@ -1218,9 +1226,13 @@ export async function startRemotePatcherJob(input: {
       if (autostart) args.push("--autostart");
       if (rulesPath) args.push("-r", rulesPath);
 
+      const remoteEnv: NodeJS.ProcessEnv = { ...process.env };
+      if (remoteEnv.PULT_PATCHER_LOW_RAM === undefined && os.totalmem() <= 4.5 * 1024 * 1024 * 1024) {
+        remoteEnv.PULT_PATCHER_LOW_RAM = "1";
+      }
       const child = spawn(python, args, {
         cwd: REPO_ROOT,
-        env: { ...process.env },
+        env: remoteEnv,
         stdio: ["ignore", "pipe", "pipe"],
       });
 
@@ -1305,7 +1317,7 @@ export async function startRemotePatcherJob(input: {
         await appendLog(id, `[fatal] ${msg}\n`);
         await finalize("failed", "failed", 0, null, null, "", msg);
       });
-      child.on("close", async (code) => {
+      child.on("close", async (code, signal) => {
         if (stdoutRemainder.trim()) {
           const m = STAGE_LINE_RE.exec(stdoutRemainder.trim());
           if (!m) await appendLog(id, `[out] ${stdoutRemainder}\n`);
@@ -1326,7 +1338,12 @@ export async function startRemotePatcherJob(input: {
           const patchedSha256 = await sha256File(outPath);
           await finalize("done", "done", 100, code, info, patchedSha256, "");
         } else {
-          let msg = code === 0 ? "патчер не создал APK" : `патчер завершился с кодом ${code}`;
+          let msg =
+            code === null && signal === "SIGKILL"
+              ? "Процесс сборки остановлен системой (недостаточно памяти / SIGKILL)"
+              : code === 0
+                ? "патчер не создал APK"
+                : `патчер завершился с кодом ${code}`;
           const tail = await readLogTail(id, 1200).catch(() => "");
           if (tail) msg += `:\n${tail}`;
           await finalize("failed", "failed", 0, code, null, "", msg);
