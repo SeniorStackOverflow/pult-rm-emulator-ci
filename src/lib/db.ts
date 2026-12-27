@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 
@@ -27,7 +27,9 @@ export async function sql<T = Record<string, unknown>>(
 }
 
 async function startLocal(): Promise<PGlite> {
-  const db = new PGlite(process.env.NODE_ENV === "production" ? undefined : ".pglite");
+  const dataDir = process.env.PULT_DATA_DIR?.trim() ?? "";
+  if (dataDir) await mkdir(dataDir, { recursive: true });
+  const db = new PGlite(dataDir || (process.env.NODE_ENV === "production" ? undefined : ".pglite"));
   try {
     await db.exec("create table if not exists schema_migrations (name text primary key)");
     const done = new Set(

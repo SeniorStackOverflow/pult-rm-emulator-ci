@@ -50,3 +50,8 @@ next-env.d.ts
 sdk/patcher/tools/
 sdk/patcher/tools/sdk-cache/
 sdk/patcher/drv-classes/
+
+# standalone Android server APK build artifacts
+android-server/build/
+android-server/dist/
+android-server/runtime-cache/

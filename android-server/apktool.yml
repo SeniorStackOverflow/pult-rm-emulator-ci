@@ -1,0 +1,18 @@
+version: 2.12.1
+apkFileName: PultServer-base.apk
+isFrameworkApk: false
+usesFramework:
+  ids:
+  - 1
+sdkInfo:
+  minSdkVersion: 26
+  targetSdkVersion: 34
+packageInfo:
+  forcedPackageId: 127
+versionInfo:
+  versionCode: 1
+  versionName: 1.0.0
+doNotCompress:
+- arsc
+- png
+- so
