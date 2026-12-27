@@ -945,6 +945,39 @@ def _copy_tree(src_dir, dst_dir, skip_rel=None):
             shutil.copyfile(os.path.join(root, name), dst_path)
 
 
+def compute_sdk_build_id():
+    """Return '<VERSION>+<8-hex>' matching src/lib/sdk-version.ts byte-for-byte."""
+    files = []
+    for name in ("PultActions.java", "PultClient.java"):
+        abs_path = os.path.join(SDK_JAVA_DIR, name)
+        if os.path.isfile(abs_path):
+            files.append((f"sdk/android/{name}", abs_path))
+    if os.path.isdir(SDK_EXTRA_SRC):
+        for root, _dirs, entries in os.walk(SDK_EXTRA_SRC):
+            for entry in entries:
+                if entry.endswith(".java") or entry == "Config.template":
+                    abs_path = os.path.join(root, entry)
+                    rel_sub = os.path.relpath(abs_path, SDK_EXTRA_SRC).replace(os.sep, "/")
+                    files.append((f"sdk/patcher/src/{rel_sub}", abs_path))
+    if not files:
+        return "unknown"
+    files.sort(key=lambda item: item[0])
+    h = hashlib.sha256()
+    version = "0.0.0"
+    for rel, abs_path in files:
+        with open(abs_path, "rb") as f:
+            normalized = f.read().replace(b"\r\n", b"\n").decode("utf-8")
+        if rel == "sdk/android/PultClient.java":
+            m = re.search(r'public\s+static\s+final\s+String\s+VERSION\s*=\s*"([^"]+)"', normalized)
+            if m and m.group(1):
+                version = m.group(1).strip()
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(normalized.encode("utf-8"))
+        h.update(b"\0")
+    return f"{version}+{h.hexdigest()[:8]}"
+
+
 def build_sdk_smali(
     workdir,
     base_url,
@@ -1024,6 +1057,7 @@ def build_sdk_smali(
            .replace("%%ACCESSIBILITY_SERVICE%%", "true" if enable_accessibility else "false")
            .replace("%%P2P_ENABLED%%", "true" if enable_p2p else "false")
            .replace("%%P2P_PEERS%%", str(p2p_peers or "").replace("\\", "\\\\").replace('"', '\\"'))
+           .replace("%%SDK_BUILD%%", compute_sdk_build_id())
     )
     cfg_java = os.path.join(src, pkg_dir, "Config.java")
     with open(cfg_java, "w", encoding="utf-8") as f:

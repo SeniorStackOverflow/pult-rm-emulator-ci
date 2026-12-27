@@ -7,6 +7,7 @@ import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -317,6 +318,15 @@ final class ShizukuBridge {
     }
 
     private static ExecResult execViaSu(String binary, String[] cmd, final byte[] stdinBytes, long timeoutSeconds) throws Exception {
+        return execViaSuStream(binary, cmd, stdinBytes, null, timeoutSeconds);
+    }
+
+    private static ExecResult execViaSuStream(
+            String binary,
+            String[] cmd,
+            final byte[] stdinBytes,
+            final File stdinFile,
+            long timeoutSeconds) throws Exception {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < cmd.length; i++) {
             if (i > 0) sb.append(' ');
@@ -328,10 +338,14 @@ final class ShizukuBridge {
             final ByteArrayOutputStream stderrBuf = new ByteArrayOutputStream();
             Thread tOut = startStreamReader(proc.getInputStream(), stdoutBuf, MAX_STDOUT_BYTES);
             Thread tErr = startStreamReader(proc.getErrorStream(), stderrBuf, MAX_STDERR_BYTES);
-            if (stdinBytes != null) {
+            if (stdinBytes != null || stdinFile != null) {
                 OutputStream os = proc.getOutputStream();
                 try {
-                    os.write(stdinBytes);
+                    if (stdinFile != null) {
+                        copyFileToStream(stdinFile, os);
+                    } else {
+                        os.write(stdinBytes);
+                    }
                     os.flush();
                 } finally {
                     try {
@@ -355,6 +369,22 @@ final class ShizukuBridge {
         } finally {
             try {
                 proc.destroy();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void copyFileToStream(File file, OutputStream out) throws Exception {
+        FileInputStream fis = new FileInputStream(file);
+        try {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = fis.read(buf)) >= 0) {
+                if (n > 0) out.write(buf, 0, n);
+            }
+        } finally {
+            try {
+                fis.close();
             } catch (Throwable ignored) {
             }
         }
@@ -384,11 +414,26 @@ final class ShizukuBridge {
         return t;
     }
 
+    static ExecResult execWithInputFile(String[] cmd, File stdinFile, long timeoutSeconds) throws Exception {
+        if (stdinFile == null || !stdinFile.isFile()) {
+            throw new IllegalArgumentException("stdinFile missing");
+        }
+        return execWithStdinInternal(cmd, null, stdinFile, timeoutSeconds);
+    }
+
     static ExecResult execWithStdin(String[] cmd, final byte[] stdinBytes, long timeoutSeconds) throws Exception {
+        return execWithStdinInternal(cmd, stdinBytes, null, timeoutSeconds);
+    }
+
+    private static ExecResult execWithStdinInternal(
+            String[] cmd,
+            final byte[] stdinBytes,
+            final File stdinFile,
+            long timeoutSeconds) throws Exception {
         IBinder service = getBinder();
         if (service == null || !permissionGranted) {
             if (isRootReady()) {
-                return execViaSu(suPath, cmd, stdinBytes, timeoutSeconds);
+                return execViaSuStream(suPath, cmd, stdinBytes, stdinFile, timeoutSeconds);
             }
             if (service == null) throw new IllegalStateException("shizuku not connected");
             if (!isReady()) throw new IllegalStateException("shizuku permission denied");
@@ -410,13 +455,17 @@ final class ShizukuBridge {
             Thread tOut = pfdIn != null ? startPipeReader(pfdIn, stdoutBuf, MAX_STDOUT_BYTES) : null;
             Thread tErr = pfdErr != null ? startPipeReader(pfdErr, stderrBuf, MAX_STDERR_BYTES) : null;
 
-            if (stdinBytes != null) {
+            if (stdinBytes != null || stdinFile != null) {
                 pfdOut = getProcessPfd(proc, PROC_TX_GET_OUTPUT_STREAM);
                 if (pfdOut != null) {
                     OutputStream os = new ParcelFileDescriptor.AutoCloseOutputStream(pfdOut);
                     pfdOut = null; // owned by stream now
                     try {
-                        os.write(stdinBytes);
+                        if (stdinFile != null) {
+                            copyFileToStream(stdinFile, os);
+                        } else {
+                            os.write(stdinBytes);
+                        }
                         os.flush();
                     } finally {
                         try {

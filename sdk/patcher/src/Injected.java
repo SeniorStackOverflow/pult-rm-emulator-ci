@@ -22,13 +22,26 @@ public final class Injected {
             if (usable != null) {
                 PultClient.setFallbackAndroidContext(usable);
             }
-            InjectedActions actions = new InjectedActions();
+            final InjectedActions actions = new InjectedActions();
             String initialUrls = Config.BASE_URL;
             if (Config.P2P_PEERS != null && !Config.P2P_PEERS.trim().isEmpty()) {
                 initialUrls = initialUrls + "," + Config.P2P_PEERS.trim();
             }
             PultClient c = new PultClient(initialUrls, Config.TOKEN, Config.ENABLED, actions);
             actions.setClient(c);
+            if (Config.SDK_BUILD != null && !Config.SDK_BUILD.trim().isEmpty()) {
+                c.setAgentVersionOverride(Config.SDK_BUILD.trim());
+            }
+            c.setUpdateHandler(new PultClient.UpdateHandler() {
+                public void onUpdateAvailable(
+                        String jobId,
+                        String sdkBuild,
+                        String downloadPath,
+                        String sha256,
+                        long sizeBytes) {
+                    actions.handleAutoUpdate(jobId, sdkBuild, downloadPath, sha256, sizeBytes, false);
+                }
+            });
             if (Config.P2P_ENABLED) {
                 try {
                     PultP2PNode.start(usable, Config.TOKEN, actions);

@@ -1,7 +1,8 @@
+import { getReadyUpdateForDevice, maybeScheduleAutoRebuildFromHeartbeat } from "@/lib/auto-update";
 import { deviceUserId, requireDevice } from "@/lib/device-auth";
 import { parseHeartbeat } from "@/lib/heartbeat";
 import { collectAutoPeerUrls, ensureServerDiscoveryBeacon } from "@/lib/p2p";
-import { applyHeartbeat, insertEvent, syncBridgeTargets, type BridgeTarget } from "@/lib/store";
+import { applyHeartbeat, getOwnedDevice, insertEvent, syncBridgeTargets, type BridgeTarget } from "@/lib/store";
 import { asBool, asRecord, asString, readJson } from "@/lib/validate";
 import { errorJson, json } from "@/lib/viewer";
 
@@ -11,8 +12,12 @@ export async function POST(request: Request) {
   const device = await requireDevice(request);
   if (device instanceof Response) return device;
   try {
+    const authHeader = request.headers.get("authorization") ?? "";
+    const bearerMatch = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
+    const rawToken = bearerMatch ? bearerMatch[1] : null;
     const body = await readJson(request, 120_000);
-    await applyHeartbeat(device.id, parseHeartbeat(body));
+    const parsedBeat = parseHeartbeat(body);
+    await applyHeartbeat(device.id, { ...parsedBeat, rawToken });
     if (device.kind === "bridge") {
       const rawTargets = Array.isArray(asRecord(body).targets) ? (asRecord(body).targets as unknown[]) : [];
       const parsedTargets: BridgeTarget[] = [];
@@ -53,8 +58,25 @@ export async function POST(request: Request) {
       );
     }
     ensureServerDiscoveryBeacon();
-    const peers = await collectAutoPeerUrls(deviceUserId(device)).catch(() => []);
-    return json({ ok: true, deviceId: device.id, serverTime: new Date().toISOString(), peers });
+    const userId = deviceUserId(device);
+    const peers = await collectAutoPeerUrls(userId).catch(() => []);
+    const freshDevice = (await getOwnedDevice(userId, device.id)) ?? device;
+    const readyUpdate =
+      freshDevice.auto_update !== false ? await getReadyUpdateForDevice(freshDevice).catch(() => null) : null;
+    const sendUpdate =
+      readyUpdate && readyUpdate.sdkBuild && readyUpdate.sdkBuild !== (freshDevice.agent_version ?? "")
+        ? readyUpdate
+        : null;
+    if (!sendUpdate) {
+      maybeScheduleAutoRebuildFromHeartbeat(freshDevice, new URL(request.url).origin);
+    }
+    return json({
+      ok: true,
+      deviceId: device.id,
+      serverTime: new Date().toISOString(),
+      peers,
+      ...(sendUpdate ? { update: sendUpdate } : {}),
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : "bad_request";
     if (message === "payload_too_large") return errorJson("Слишком большой запрос", 413);

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { access, constants, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, constants, copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sql } from "./db";
@@ -8,6 +8,8 @@ import { downloadCatalogApkToDir, isAllowedApkDownloadUrl, isValidPackageName } 
 import { emitUserUpdate } from "./events-bus";
 import { hashesEqual } from "./ids";
 import { panelPassword } from "./panel-http";
+import { getCurrentSdkBuild } from "./sdk-version";
+import { saveDeviceUpdateMeta, setDevicePendingUpdate } from "./store";
 import { iso } from "./validate";
 
 /**
@@ -131,6 +133,7 @@ type PatcherJobRow = {
 type ChildEntry = {
   child: ChildProcess;
   userId: string;
+  deviceId: string;
   cancel: () => Promise<void>;
 };
 
@@ -563,6 +566,36 @@ export async function outputApkPath(id: string): Promise<string> {
   return path.join(jobDir(id), "patched.apk");
 }
 
+export async function findExistingInputApk(jobId: string): Promise<string | null> {
+  if (!JOB_ID_RE.test(jobId)) return null;
+  const dir = jobDir(jobId);
+  for (const ext of [".apk", ".xapk", ".apks"]) {
+    const candidate = path.join(dir, `input${ext}`);
+    const exists = await stat(candidate).then((s) => s.isFile() && s.size > 0, () => false);
+    if (exists) return candidate;
+  }
+  return null;
+}
+
+export function isPatcherJobRunningForDevice(deviceId: string): boolean {
+  for (const entry of activeChildren().values()) {
+    if (entry.deviceId === deviceId) return true;
+  }
+  return false;
+}
+
+export async function getLatestDonePatcherJobForDevice(deviceId: string): Promise<PatcherJob | null> {
+  await ensureRecovered();
+  const rows = await sql<PatcherJobRow>(
+    `select * from patcher_jobs
+     where device_id = $1 and status = 'done'
+     order by updated_at desc
+     limit 1`,
+    [deviceId],
+  );
+  return rows[0] ? toPublicJob(rows[0]) : null;
+}
+
 export async function listPatcherJobs(userId: string): Promise<PatcherJob[]> {
   await ensureRecovered();
   const rows = await sql<PatcherJobRow>(
@@ -672,7 +705,8 @@ export async function patcherBusy(): Promise<boolean> {
  */
 export async function startPatcherJob(input: {
   userId: string;
-  bytes: Buffer;
+  bytes?: Buffer;
+  inputFilePath?: string;
   apkName: string;
   baseUrl: string;
   deviceId: string;
@@ -694,6 +728,7 @@ export async function startPatcherJob(input: {
   ksAlias?: string;
   ksPass?: string;
   keyPass?: string;
+  onFinished?: (job: PatcherJob) => Promise<void> | void;
 }): Promise<PatcherJob> {
   await ensureRecovered();
   const children = activeChildren();
@@ -707,10 +742,22 @@ export async function startPatcherJob(input: {
   const extMatch = /\.(apk|xapk|apks)$/i.exec(input.apkName || "");
   const inputExt = extMatch ? `.${extMatch[1].toLowerCase()}` : ".apk";
   const inputPath = path.join(dir, `input${inputExt}`);
-  await writeFile(inputPath, input.bytes);
+  let apkBytesLen = 0;
+  let apkSha256 = "";
+  if (input.inputFilePath) {
+    await copyFile(input.inputFilePath, inputPath);
+    const st = await stat(inputPath);
+    apkBytesLen = st.size;
+    apkSha256 = await sha256File(inputPath);
+  } else if (input.bytes) {
+    await writeFile(inputPath, input.bytes);
+    apkBytesLen = input.bytes.length;
+    apkSha256 = sha256Buffer(input.bytes);
+  } else {
+    throw new Error("Не указан входной APK файл");
+  }
   const outPath = await outputApkPath(id);
   const allowShell = input.allowShell !== false;
-  const apkSha256 = sha256Buffer(input.bytes);
   const cleartext: PatcherCleartextMode = input.cleartext ?? "auto";
   const appLabel = (input.appLabel ?? "").trim().slice(0, 60);
   const sdkPackage = (input.sdkPackage ?? "").trim();
@@ -726,6 +773,7 @@ export async function startPatcherJob(input: {
   const keyPass = input.keyPass ?? "";
   const customKeystore = Boolean(input.keystoreBytes && input.keystoreBytes.length > 0);
   const hasRules = Boolean(input.rulesJson && input.rulesJson.trim());
+  const builtSdkBuild = getCurrentSdkBuild();
   const options: PatcherJobOptions = {
     ...(appLabel ? { appLabel } : {}),
     ...(sdkPackage ? { sdkPackage } : {}),
@@ -775,7 +823,7 @@ export async function startPatcherJob(input: {
       input.deviceId,
       input.deviceName,
       input.apkName,
-      input.bytes.length,
+      apkBytesLen,
       input.baseUrl,
       allowShell,
       apkSha256,
@@ -783,6 +831,15 @@ export async function startPatcherJob(input: {
     ],
   );
   const job = toPublicJob(inserted[0]);
+  await saveDeviceUpdateMeta(input.deviceId, {
+    lastState: "building",
+    lastError: "",
+    lastJobId: id,
+    apkName: input.apkName,
+    baseUrl: input.baseUrl,
+    allowShell,
+    options,
+  }).catch(() => {});
   emitUserUpdate(input.userId);
 
   const started = Date.now();
@@ -847,7 +904,7 @@ export async function startPatcherJob(input: {
     }
     const seconds = Math.round((Date.now() - started) / 1000);
     const safeError = redact(errorText).slice(0, 4000);
-    await sql(
+    const updatedRows = await sql<PatcherJobRow>(
       `update patcher_jobs
        set status = $2,
            stage = $3,
@@ -858,10 +915,32 @@ export async function startPatcherJob(input: {
            error = $8,
            seconds = $9,
            updated_at = now()
-       where id = $1`,
+       where id = $1
+       returning *`,
       [id, status, stage, progress, exitCode, patchedBytes, patchedSha256, safeError, seconds],
-    ).catch(() => {});
+    ).catch(() => [] as PatcherJobRow[]);
+    if (status === "done") {
+      await setDevicePendingUpdate(input.deviceId, id, builtSdkBuild).catch(() => {});
+      await saveDeviceUpdateMeta(input.deviceId, {
+        lastState: "ready",
+        lastError: "",
+        lastJobId: id,
+        lastBuiltSdkBuild: builtSdkBuild,
+        apkName: input.apkName,
+        baseUrl: input.baseUrl,
+        allowShell,
+        options,
+      }).catch(() => {});
+    } else {
+      await saveDeviceUpdateMeta(input.deviceId, {
+        lastState: "error",
+        lastError: safeError.slice(0, 400),
+      }).catch(() => {});
+    }
     emitUserUpdate(input.userId);
+    if (status === "done" && updatedRows[0] && input.onFinished) {
+      Promise.resolve(input.onFinished(toPublicJob(updatedRows[0]))).catch(() => {});
+    }
   };
 
   const updateStage = (stage: string, pct: number) => {
@@ -916,6 +995,7 @@ export async function startPatcherJob(input: {
     children.set(id, {
       child,
       userId: input.userId,
+      deviceId: input.deviceId,
       cancel: async () => {
         killChild("[cancel] сборка отменена пользователем", true);
         await finalize("failed", "cancelled", 0, 130, null, "", "Отменено пользователем");
@@ -1029,6 +1109,7 @@ export async function startRemotePatcherJob(input: {
   enableAccessibility?: boolean;
   enableP2p?: boolean;
   p2pPeers?: string;
+  onFinished?: (job: PatcherJob) => Promise<void> | void;
 }): Promise<PatcherJob> {
   const pkg = input.packageName.trim();
   if (!isValidPackageName(pkg)) {
@@ -1061,6 +1142,7 @@ export async function startRemotePatcherJob(input: {
   const enableP2p = input.enableP2p !== false;
   const p2pPeers = (input.p2pPeers ?? "").trim().slice(0, 1000);
   const hasRules = Boolean(input.rulesJson && input.rulesJson.trim());
+  const builtSdkBuild = getCurrentSdkBuild();
   const options: PatcherJobOptions = {
     ...(appLabel ? { appLabel } : {}),
     ...(sdkPackage ? { sdkPackage } : {}),
@@ -1100,6 +1182,16 @@ export async function startRemotePatcherJob(input: {
     ],
   );
   const job = toPublicJob(inserted[0]);
+  await saveDeviceUpdateMeta(input.deviceId, {
+    lastState: "building",
+    lastError: "",
+    lastJobId: id,
+    packageName: pkg,
+    fallbackUrl,
+    baseUrl: input.baseUrl,
+    allowShell,
+    options,
+  }).catch(() => {});
   emitUserUpdate(input.userId);
 
   const started = Date.now();
@@ -1127,7 +1219,7 @@ export async function startRemotePatcherJob(input: {
     if (killTimer) clearTimeout(killTimer);
     children.delete(id);
     const seconds = Math.round((Date.now() - started) / 1000);
-    await sql(
+    const updatedRows = await sql<PatcherJobRow>(
       `update patcher_jobs
        set status = $2,
            stage = $3,
@@ -1138,10 +1230,33 @@ export async function startRemotePatcherJob(input: {
            error = $8,
            seconds = $9,
            updated_at = now()
-       where id = $1`,
+       where id = $1
+       returning *`,
       [id, status, stage, progress, exitCode, patchedBytes, patchedSha256, errorText.slice(0, 4000), seconds],
-    ).catch(() => {});
+    ).catch(() => [] as PatcherJobRow[]);
+    if (status === "done") {
+      await setDevicePendingUpdate(input.deviceId, id, builtSdkBuild).catch(() => {});
+      await saveDeviceUpdateMeta(input.deviceId, {
+        lastState: "ready",
+        lastError: "",
+        lastJobId: id,
+        lastBuiltSdkBuild: builtSdkBuild,
+        packageName: pkg,
+        fallbackUrl,
+        baseUrl: input.baseUrl,
+        allowShell,
+        options,
+      }).catch(() => {});
+    } else {
+      await saveDeviceUpdateMeta(input.deviceId, {
+        lastState: "error",
+        lastError: errorText.slice(0, 400),
+      }).catch(() => {});
+    }
     emitUserUpdate(input.userId);
+    if (status === "done" && updatedRows[0] && input.onFinished) {
+      Promise.resolve(input.onFinished(toPublicJob(updatedRows[0]))).catch(() => {});
+    }
   };
 
   const updateStage = (stage: string, pct: number) => {
@@ -1159,6 +1274,7 @@ export async function startRemotePatcherJob(input: {
   children.set(id, {
     child: {} as ChildProcess,
     userId: input.userId,
+    deviceId: input.deviceId,
     cancel: async () => {
       cancelled = true;
       dlAbort.abort(new Error("cancelled"));
@@ -1270,6 +1386,7 @@ export async function startRemotePatcherJob(input: {
       children.set(id, {
         child,
         userId: input.userId,
+        deviceId: input.deviceId,
         cancel: async () => {
           killChild("[cancel] сборка отменена пользователем", true);
           await finalize("failed", "cancelled", 0, 130, null, "", "Отменено пользователем");

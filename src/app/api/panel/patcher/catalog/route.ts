@@ -8,7 +8,8 @@ import {
   type PatcherCleartextMode,
 } from "@/lib/patcher-jobs";
 import { collectAutoPeerUrls } from "@/lib/p2p";
-import { createDevice, deleteDevice, toPublicDevice } from "@/lib/store";
+import { decryptDeviceSecret } from "@/lib/secret-box";
+import { createDevice, deleteDevice, getOwnedDevice, toPublicDevice } from "@/lib/store";
 import { asRecord, asString, readJson } from "@/lib/validate";
 import { errorJson, json } from "@/lib/viewer";
 
@@ -93,8 +94,22 @@ export async function POST(request: Request) {
       return errorJson("Окружение сборки на сервере ещё не готово (проверьте Java/JDK/инструменты)", 503);
     }
 
-    const created = await createDevice(key, name, "phone", "sdk");
-    createdDeviceId = created.device.id;
+    const updateDeviceId = asString(body.updateDeviceId, 80).trim();
+    let targetDevice: Awaited<ReturnType<typeof getOwnedDevice>> = null;
+    let targetToken = "";
+    if (updateDeviceId) {
+      targetDevice = await getOwnedDevice(key, updateDeviceId);
+      if (!targetDevice) return errorJson("Обновляемое устройство не найдено", 404);
+      targetToken = decryptDeviceSecret(targetDevice.token_enc);
+      if (!targetToken) {
+        return errorJson("Не удалось восстановить токен устройства — откройте приложение на телефоне один раз или создайте новую сборку", 422);
+      }
+    } else {
+      const created = await createDevice(key, name, "phone", "sdk");
+      createdDeviceId = created.device.id;
+      targetDevice = created.device;
+      targetToken = created.token;
+    }
 
     const job = await startRemotePatcherJob({
       userId: key,
@@ -102,9 +117,9 @@ export async function POST(request: Request) {
       appName,
       fallbackUrl,
       baseUrl,
-      deviceId: created.device.id,
-      deviceName: created.device.name,
-      token: created.token,
+      deviceId: targetDevice.id,
+      deviceName: targetDevice.name,
+      token: targetToken,
       allowShell,
       appLabel,
       cleartext,
@@ -119,7 +134,7 @@ export async function POST(request: Request) {
       p2pPeers,
     });
 
-    return json({ job, device: toPublicDevice(created.device) }, 201);
+    return json({ job, device: toPublicDevice(targetDevice) }, 201);
   } catch (err) {
     if (createdDeviceId) {
       await deleteDevice(key, createdDeviceId).catch(() => {});

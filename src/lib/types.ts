@@ -25,6 +25,7 @@ export const COMMAND_TYPES = [
   "shizuku_request",
   "request_permissions",
   "ui_tree",
+  "self_update",
 ] as const;
 
 export type CommandType = (typeof COMMAND_TYPES)[number];
@@ -70,6 +71,12 @@ export type DeviceRow = {
   ram_total_mb: number | null;
   battery_temp_c: number | null;
   p2p_endpoint: string | null;
+  host_package: string | null;
+  auto_update: boolean;
+  token_enc: string | null;
+  update_config_json: Record<string, unknown> | string | null;
+  pending_update_job_id: string | null;
+  pending_update_sdk_build: string | null;
 };
 
 export type CommandRow = {
@@ -151,6 +158,15 @@ export type PublicDevice = {
   ramTotalMb: number | null;
   batteryTempC: number | null;
   badge: string;
+  hostPackage: string | null;
+  autoUpdate: boolean;
+  sdkBuildCurrent: string;
+  updateAvailable: boolean;
+  pendingUpdateJobId: string | null;
+  pendingUpdateSdkBuild: string | null;
+  updateState: "up_to_date" | "outdated" | "building" | "ready" | "error";
+  updateError: string | null;
+  canAutoRebuild: boolean;
 };
 
 export type PublicCommand = {

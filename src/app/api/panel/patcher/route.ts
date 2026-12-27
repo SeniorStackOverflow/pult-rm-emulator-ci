@@ -1,5 +1,6 @@
 import { collectAutoPeerUrls } from "@/lib/p2p";
-import { createDevice, deleteDevice, toPublicDevice } from "@/lib/store";
+import { decryptDeviceSecret } from "@/lib/secret-box";
+import { createDevice, deleteDevice, getOwnedDevice, toPublicDevice } from "@/lib/store";
 import { asString } from "@/lib/validate";
 import { requirePanel } from "@/lib/panel-auth";
 import { errorJson, json } from "@/lib/viewer";
@@ -141,17 +142,33 @@ export async function POST(request: Request) {
       return errorJson("Уже идёт другая сборка — дождитесь завершения", 429);
     }
 
-    const created = await createDevice(key, name, "phone", platform);
-    createdDeviceId = created.device.id;
+    const rawUpdateDeviceId = form.get("updateDeviceId");
+    const updateDeviceId = typeof rawUpdateDeviceId === "string" ? asString(rawUpdateDeviceId, 80).trim() : "";
+
+    let targetDevice: Awaited<ReturnType<typeof getOwnedDevice>> = null;
+    let targetToken = "";
+    if (updateDeviceId) {
+      targetDevice = await getOwnedDevice(key, updateDeviceId);
+      if (!targetDevice) return errorJson("Обновляемое устройство не найдено", 404);
+      targetToken = decryptDeviceSecret(targetDevice.token_enc);
+      if (!targetToken) {
+        return errorJson("Не удалось восстановить токен устройства — откройте приложение на телефоне один раз или создайте новую сборку", 422);
+      }
+    } else {
+      const created = await createDevice(key, name, "phone", platform);
+      createdDeviceId = created.device.id;
+      targetDevice = created.device;
+      targetToken = created.token;
+    }
 
     const job = await startPatcherJob({
       userId: key,
       bytes,
       apkName: file.name || "app.apk",
       baseUrl: baseUrl.replace(/\/$/, ""),
-      deviceId: created.device.id,
-      deviceName: created.device.name,
-      token: created.token,
+      deviceId: targetDevice.id,
+      deviceName: targetDevice.name,
+      token: targetToken,
       allowShell,
       appLabel,
       cleartext,
@@ -171,8 +188,8 @@ export async function POST(request: Request) {
     });
     return json({
       job,
-      device: toPublicDevice(created.device),
-      token: created.token,
+      device: toPublicDevice(targetDevice),
+      ...(updateDeviceId ? {} : { token: targetToken }),
     }, 201);
   } catch (error) {
     if (createdDeviceId) {

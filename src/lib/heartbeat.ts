@@ -39,5 +39,6 @@ export function parseHeartbeat(body: unknown) {
           .join(",")
       : asString(root.capabilities, 400) || null,
     agentVersion: asString(root.agentVersion, 40) || null,
+    hostPackage: asString(root.hostPackage, 180) || null,
   };
 }

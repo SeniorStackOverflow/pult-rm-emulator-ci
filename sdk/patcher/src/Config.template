@@ -10,6 +10,7 @@ final class Config {
     static boolean ACCESSIBILITY_SERVICE = %%ACCESSIBILITY_SERVICE%%;
     static boolean P2P_ENABLED = %%P2P_ENABLED%%;
     static String P2P_PEERS = "%%P2P_PEERS%%";
+    static String SDK_BUILD = "%%SDK_BUILD%%";
     private Config() {
     }
 }

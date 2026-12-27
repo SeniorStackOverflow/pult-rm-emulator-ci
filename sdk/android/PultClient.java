@@ -35,7 +35,7 @@ import javax.crypto.spec.SecretKeySpec;
  * and on a plain JVM.
  */
 public final class PultClient {
-    public static final String VERSION = "2.1.0";
+    public static final String VERSION = "2.2.0";
     private static final int MAX_DEDUP = 256;
     private static final long MIN_BACKOFF_MS = 1000L;
     private static final long MAX_BACKOFF_MS = 300_000L;
@@ -70,6 +70,11 @@ public final class PultClient {
         String p2pEndpoint();
     }
 
+    /** Optional hook invoked when server reports a newer patched APK for this device. */
+    public interface UpdateHandler {
+        void onUpdateAvailable(String jobId, String sdkBuild, String downloadPath, String sha256, long sizeBytes);
+    }
+
     private volatile String baseUrl;
     private final java.util.List<String> peerUrls = new java.util.ArrayList<String>();
     private int peerIndex = 0;
@@ -79,6 +84,8 @@ public final class PultClient {
     private volatile CapabilityProvider capabilityProvider;
     private volatile ActiveAppProvider activeAppProvider;
     private volatile P2pEndpointProvider p2pEndpointProvider;
+    private volatile UpdateHandler updateHandler;
+    private volatile String agentVersionOverride;
     private final Set<String> seenCommandIds = new LinkedHashSet<String>();
     private final Random random = new Random();
     private final Object netLock = new Object();
@@ -99,6 +106,19 @@ public final class PultClient {
 
     public void setP2pEndpointProvider(P2pEndpointProvider provider) {
         this.p2pEndpointProvider = provider;
+    }
+
+    public void setUpdateHandler(UpdateHandler handler) {
+        this.updateHandler = handler;
+    }
+
+    public void setAgentVersionOverride(String version) {
+        this.agentVersionOverride = version;
+    }
+
+    private String effectiveAgentVersion() {
+        String ov = this.agentVersionOverride;
+        return (ov != null && !ov.trim().isEmpty()) ? ov.trim() : VERSION;
     }
 
     public synchronized void mergePeers(String[] urls) {
@@ -431,7 +451,8 @@ public final class PultClient {
             body.append('"').append(escape(cap)).append('"');
         }
         body.append("],");
-        body.append("\"agentVersion\":\"").append(VERSION).append("\",");
+        body.append("\"agentVersion\":\"").append(escape(effectiveAgentVersion())).append("\",");
+        body.append("\"hostPackage\":\"").append(escape(androidPackageName())).append("\",");
         P2pEndpointProvider ep = this.p2pEndpointProvider;
         if (ep != null) {
             try {
@@ -451,6 +472,163 @@ public final class PultClient {
         }
         if (response.status >= 400) throw new IllegalStateException("heartbeat HTTP " + response.status);
         parseAndMergePeers(response.body);
+        parseAndDispatchUpdate(response.body);
+    }
+
+    private void parseAndDispatchUpdate(String responseBody) {
+        final UpdateHandler handler = this.updateHandler;
+        if (handler == null || responseBody == null) return;
+        try {
+            String obj = jsonObject(responseBody, "update");
+            if (obj == null || !obj.startsWith("{")) return;
+            final String sdkBuild = jsonString(obj, "sdkBuild").trim();
+            final String downloadPath = jsonString(obj, "downloadPath").trim();
+            if (sdkBuild.isEmpty() || downloadPath.isEmpty()) return;
+            if (sdkBuild.equals(effectiveAgentVersion())) return;
+            final String jobId = jsonString(obj, "jobId").trim();
+            final String sha256 = jsonString(obj, "sha256").trim().toLowerCase(Locale.US);
+            final long sizeBytes = Math.max(0L, jsonLong(obj, "sizeBytes", 0L));
+            Thread t = new Thread(new Runnable() {
+                public void run() {
+                    try {
+                        handler.onUpdateAvailable(jobId, sdkBuild, downloadPath, sha256, sizeBytes);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "pult-auto-update");
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public java.io.File downloadToFile(
+            String pathOrUrl,
+            java.io.File dest,
+            long maxBytes,
+            String expectedSha256) throws Exception {
+        if (pathOrUrl == null || pathOrUrl.trim().isEmpty()) {
+            throw new IllegalArgumentException("empty download path");
+        }
+        String trimmed = pathOrUrl.trim();
+        boolean isRelative = trimmed.startsWith("/");
+        String fullUrl = isRelative ? (currentBaseUrl() + trimmed) : trimmed;
+        String lower = fullUrl.toLowerCase(Locale.US);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            throw new IllegalArgumentException("only http:// or https:// urls are allowed");
+        }
+        boolean sendAuth = isRelative;
+        if (!sendAuth) {
+            String curBase = currentBaseUrl();
+            if (curBase != null && fullUrl.startsWith(curBase + "/")) {
+                sendAuth = true;
+            }
+        }
+        HttpURLConnection conn = null;
+        java.io.FileOutputStream fos = null;
+        InputStream in = null;
+        try {
+            conn = (HttpURLConnection) new URL(fullUrl).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(90000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "pult-sdk/" + VERSION);
+            if (sendAuth) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
+            int status = conn.getResponseCode();
+            if (status == 401 || status == 403) {
+                throw new AuthRevokedException("download HTTP " + status);
+            }
+            if (status >= 400) {
+                throw new IllegalStateException("download HTTP " + status);
+            }
+            long contentLen = conn.getContentLengthLong();
+            if (contentLen > maxBytes) {
+                throw new IllegalStateException("file exceeds size limit (" + contentLen + ")");
+            }
+            java.io.File parent = dest.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            MessageDigest md = (expectedSha256 != null && !expectedSha256.trim().isEmpty())
+                    ? MessageDigest.getInstance("SHA-256")
+                    : null;
+            in = conn.getInputStream();
+            fos = new java.io.FileOutputStream(dest);
+            byte[] buf = new byte[65536];
+            long total = 0L;
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                if (n == 0) continue;
+                total += n;
+                if (total > maxBytes) {
+                    throw new IllegalStateException("file exceeds size limit");
+                }
+                fos.write(buf, 0, n);
+                if (md != null) md.update(buf, 0, n);
+            }
+            fos.flush();
+            fos.close();
+            fos = null;
+            if (total < 4L) {
+                throw new IllegalStateException("downloaded file is empty");
+            }
+            if (md != null) {
+                String actual = toHex(md.digest()).toLowerCase(Locale.US);
+                String expected = expectedSha256.trim().toLowerCase(Locale.US);
+                if (!constantTimeEquals(actual, expected)) {
+                    throw new IllegalStateException("SHA-256 mismatch: expected " + expected + ", got " + actual);
+                }
+            }
+            return dest;
+        } catch (Exception ex) {
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (Throwable ignored) {
+                }
+                fos = null;
+            }
+            try {
+                if (dest.exists()) dest.delete();
+            } catch (Throwable ignored) {
+            }
+            throw ex;
+        } finally {
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    static long jsonLong(String json, String key, long fallback) {
+        if (json == null || key == null) return fallback;
+        String needle = "\"" + key + "\"";
+        int at = json.indexOf(needle);
+        if (at < 0) return fallback;
+        int colon = json.indexOf(':', at + needle.length());
+        if (colon < 0) return fallback;
+        int i = colon + 1;
+        while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
+        int start = i;
+        if (i < json.length() && json.charAt(i) == '-') i++;
+        while (i < json.length() && Character.isDigit(json.charAt(i))) i++;
+        if (i == start || (i == start + 1 && json.charAt(start) == '-')) return fallback;
+        try {
+            return Long.parseLong(json.substring(start, i));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
     }
 
     private void parseAndMergePeers(String responseBody) {

@@ -461,7 +461,8 @@ class PatcherSecurityTests(unittest.TestCase):
         self.assertIn("%%ACCESSIBILITY_SERVICE%%", cfg)
         self.assertIn("%%P2P_ENABLED%%", cfg)
         self.assertIn("%%P2P_PEERS%%", cfg)
-        for field in ("BASE_URL", "TOKEN", "ENABLED", "ALLOW_SHELL", "FOREGROUND_SERVICE", "AUTO_PERMISSIONS", "ACCESSIBILITY_SERVICE", "P2P_ENABLED", "P2P_PEERS"):
+        self.assertIn("%%SDK_BUILD%%", cfg)
+        for field in ("BASE_URL", "TOKEN", "ENABLED", "ALLOW_SHELL", "FOREGROUND_SERVICE", "AUTO_PERMISSIONS", "ACCESSIBILITY_SERVICE", "P2P_ENABLED", "P2P_PEERS", "SDK_BUILD"):
             self.assertIn(field, cfg)
             for line in cfg.splitlines():
                 if field in line:

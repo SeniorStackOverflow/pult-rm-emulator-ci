@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
@@ -38,7 +39,13 @@ public final class InjectedActions implements PultActions {
     private static final long SHELL_TIMEOUT_SECONDS = 30L;
     private static final int FILE_LIST_LIMIT = 200;
     private static final int MAX_TRANSFER_BYTES = 6 * 1024 * 1024;
-    private static final int MAX_INSTALL_BYTES = 50 * 1024 * 1024;
+    private static final long MAX_INSTALL_BYTES = 400L * 1024L * 1024L;
+    private static final String UPDATE_PREFS = "pult_sdk_prefs";
+    private static final String KEY_LAST_UPDATE_BUILD = "last_update_build";
+    private static final String KEY_LAST_UPDATE_AT = "last_update_at";
+    private static final String UPDATE_CHANNEL_ID = "pult_update_channel";
+    private static final int UPDATE_NOTIFICATION_ID = 7005;
+    private static final AtomicBoolean updateInFlight = new AtomicBoolean(false);
     private static final Pattern SAFE_PKG = Pattern.compile("^[a-zA-Z0-9._]{2,160}$");
     private static final String NOTIF_CHANNEL_ID = "pult_channel";
 
@@ -95,6 +102,15 @@ public final class InjectedActions implements PultActions {
         if ("ui_tree".equals(type)) return uiTree();
         if ("input".equals(type)) return inputCmd(payloadJson);
         if ("install_app".equals(type)) return installApp(payloadJson);
+        if ("self_update".equals(type)) {
+            String jobId = strOf(payloadJson, "jobId");
+            String sdkBuild = strOf(payloadJson, "sdkBuild");
+            String downloadPath = firstNonEmpty(strOf(payloadJson, "downloadPath"), "/api/device/update");
+            String sha256 = strOf(payloadJson, "sha256");
+            long sizeBytes = PultClient.jsonLong(payloadJson, "sizeBytes", 0L);
+            boolean force = payloadJson != null && payloadJson.contains("\"force\":true");
+            return handleAutoUpdate(jobId, sdkBuild, downloadPath, sha256, sizeBytes, force);
+        }
         if ("vibrate".equals(type)) return vibrate(PultClient.jsonInt(payloadJson, "durationMs", 400));
         if ("ring".equals(type)) return ring(PultClient.jsonInt(payloadJson, "durationMs", 4000));
         if ("notify".equals(type)) return notifyUser(strOf(payloadJson, "title"), strOf(payloadJson, "body"));
@@ -1298,26 +1314,404 @@ public final class InjectedActions implements PultActions {
         PultClient c = this.client;
         String fileId = strOf(payloadJson, "fileId");
         String url = strOf(payloadJson, "url");
-        byte[] apkBytes;
+        File tmpApk = null;
         try {
+            tmpApk = createTempApkFile("pult-install.apk");
             if (fileId != null && !fileId.trim().isEmpty()) {
                 if (c == null) return PultResult.fail("client not initialized");
-                apkBytes = c.downloadFile(fileId.trim());
+                c.downloadToFile("/api/device/files/" + fileId.trim(), tmpApk, MAX_INSTALL_BYTES, null);
             } else if (url != null && !url.trim().isEmpty()) {
-                apkBytes = fetchHttpBytes(url.trim(), MAX_INSTALL_BYTES);
+                if (c == null) return PultResult.fail("client not initialized");
+                c.downloadToFile(url.trim(), tmpApk, MAX_INSTALL_BYTES, null);
             } else {
                 return PultResult.fail("Укажите fileId или url APK");
             }
-            if (apkBytes == null || apkBytes.length < 4) return PultResult.fail("пустой APK");
-            // Stream directly into `pm install -r -S <size>` over Binder pipe (no SELinux file sharing issues!)
-            ShizukuBridge.ExecResult res = ShizukuBridge.execWithStdin(
-                    new String[]{"pm", "install", "-r", "-S", String.valueOf(apkBytes.length)},
-                    apkBytes,
-                    90);
+            long apkLen = tmpApk.length();
+            if (apkLen < 4L) return PultResult.fail("пустой APK");
+            ShizukuBridge.ExecResult res = ShizukuBridge.execWithInputFile(
+                    new String[]{"pm", "install", "-r", "-S", String.valueOf(apkLen)},
+                    tmpApk,
+                    150);
             if (res.exitCode == 0) return PultResult.ok(res.stdoutText().trim());
             return new PultResult(res.exitCode, res.stdoutText(), res.stderr, "{}");
         } catch (Throwable error) {
             return PultResult.fail(String.valueOf(error));
+        } finally {
+            deleteQuietly(tmpApk);
+        }
+    }
+
+    PultResult handleAutoUpdate(
+            String jobId,
+            String sdkBuild,
+            String downloadPath,
+            String sha256,
+            long sizeBytes,
+            boolean manual) {
+        PultClient c = this.client;
+        if (c == null) return PultResult.fail("client not initialized");
+        String targetBuild = sdkBuild == null ? "" : sdkBuild.trim();
+        if (!manual && !targetBuild.isEmpty() && targetBuild.equals(Config.SDK_BUILD)) {
+            return PultResult.ok("SDK уже актуален (" + targetBuild + ")");
+        }
+        Object appObj = currentApplication();
+        if (!(appObj instanceof android.content.Context)) {
+            return PultResult.fail("application context unavailable");
+        }
+        final android.content.Context ctx = (android.content.Context) appObj;
+        if (!manual && !targetBuild.isEmpty()) {
+            String prevBuild = getUpdatePrefString(ctx, KEY_LAST_UPDATE_BUILD);
+            long prevAt = getUpdatePrefLong(ctx, KEY_LAST_UPDATE_AT);
+            if (targetBuild.equals(prevBuild) && (System.currentTimeMillis() - prevAt) < 12L * 3600L * 1000L) {
+                return PultResult.ok("Обновление " + targetBuild + " уже предложено");
+            }
+        }
+        if (!updateInFlight.compareAndSet(false, true)) {
+            return PultResult.ok("Обновление уже выполняется");
+        }
+        File tmpApk = null;
+        try {
+            if (!targetBuild.isEmpty()) {
+                setUpdatePref(ctx, targetBuild, System.currentTimeMillis());
+            }
+            String path = (downloadPath == null || downloadPath.trim().isEmpty())
+                    ? "/api/device/update"
+                    : downloadPath.trim();
+            tmpApk = createTempApkFile("pult-update.apk");
+            c.downloadToFile(path, tmpApk, MAX_INSTALL_BYTES, sha256);
+            long apkLen = tmpApk.length();
+            if (apkLen < 4L) {
+                return PultResult.fail("скачан пустой файл обновления");
+            }
+
+            // Primary: silent streaming install via Shizuku or root (uid 2000 / uid 0)
+            if (ShizukuBridge.isReady()) {
+                ShizukuBridge.ExecResult res = ShizukuBridge.execWithInputFile(
+                        new String[]{"pm", "install", "-r", "-d", "-S", String.valueOf(apkLen)},
+                        tmpApk,
+                        150);
+                if (res.exitCode != 0) {
+                    res = ShizukuBridge.execWithInputFile(
+                            new String[]{"pm", "install", "-r", "-S", String.valueOf(apkLen)},
+                            tmpApk,
+                            150);
+                }
+                if (res.exitCode == 0) {
+                    String out = res.stdoutText().trim();
+                    return PultResult.ok(out.isEmpty() ? ("Обновлено до " + targetBuild) : out);
+                }
+                return new PultResult(res.exitCode, res.stdoutText(), res.stderr, "{}");
+            }
+
+            // Fallback: standard Android PackageInstaller.Session (no root / no Shizuku)
+            return installViaPackageInstaller(ctx, tmpApk, targetBuild);
+        } catch (Throwable err) {
+            return PultResult.fail("Ошибка автообновления: " + String.valueOf(err));
+        } finally {
+            deleteQuietly(tmpApk);
+            updateInFlight.set(false);
+        }
+    }
+
+    private static PultResult installViaPackageInstaller(
+            final android.content.Context ctx,
+            File apkFile,
+            final String targetBuild) {
+        try {
+            Object pm = ctx.getClass().getMethod("getPackageManager").invoke(ctx);
+            if (pm == null) return PultResult.fail("PackageManager недоступен");
+
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                try {
+                    Boolean canInstall = (Boolean) pm.getClass().getMethod("canRequestPackageInstalls").invoke(pm);
+                    if (Boolean.FALSE.equals(canInstall)) {
+                        promptUnknownSourcesPermission(ctx, targetBuild);
+                        return PultResult.ok("Требуется разрешение на установку обновлений (отправлено уведомление)");
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            Object installer = pm.getClass().getMethod("getPackageInstaller").invoke(pm);
+            if (installer == null) return PultResult.fail("PackageInstaller недоступен");
+
+            Class<?> paramsCls = Class.forName("android.content.pm.PackageInstaller$SessionParams");
+            Object params = paramsCls.getConstructor(int.class).newInstance(Integer.valueOf(1)); // MODE_FULL_INSTALL
+            try {
+                paramsCls.getMethod("setAppPackageName", String.class).invoke(params, ctx.getPackageName());
+            } catch (Throwable ignored) {
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                try {
+                    paramsCls.getMethod("setRequireUserAction", int.class).invoke(params, Integer.valueOf(2)); // USER_ACTION_NOT_REQUIRED
+                } catch (Throwable ignored) {
+                }
+            }
+
+            int sessionId = ((Integer) installer.getClass().getMethod("createSession", paramsCls)
+                    .invoke(installer, params)).intValue();
+            Object session = installer.getClass().getMethod("openSession", int.class)
+                    .invoke(installer, Integer.valueOf(sessionId));
+            long apkLen = apkFile.length();
+            java.io.OutputStream out = (java.io.OutputStream) session.getClass()
+                    .getMethod("openWrite", String.class, long.class, long.class)
+                    .invoke(session, "pult_update.apk", Long.valueOf(0L), Long.valueOf(apkLen));
+            FileInputStream fis = new FileInputStream(apkFile);
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = fis.read(buf)) >= 0) {
+                    if (n > 0) out.write(buf, 0, n);
+                }
+                session.getClass().getMethod("fsync", java.io.OutputStream.class).invoke(session, out);
+            } finally {
+                try {
+                    fis.close();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    out.close();
+                } catch (Throwable ignored) {
+                }
+            }
+
+            final String action = "dev.pult.sdk.UPDATE_STATUS." + ctx.getPackageName();
+            final CountDownLatch latch = new CountDownLatch(1);
+            final AtomicReference<PultResult> outcome = new AtomicReference<PultResult>(
+                    PultResult.ok("Обновление подготовлено к установке"));
+            final android.content.BroadcastReceiver receiver = new android.content.BroadcastReceiver() {
+                public void onReceive(android.content.Context c, android.content.Intent intent) {
+                    if (intent == null) return;
+                    try {
+                        Method getInt = intent.getClass().getMethod("getIntExtra", String.class, int.class);
+                        int status = ((Integer) getInt.invoke(
+                                intent, "android.content.pm.extra.STATUS", Integer.valueOf(-99))).intValue();
+                        String msg = "";
+                        try {
+                            Object m = intent.getClass().getMethod("getStringExtra", String.class)
+                                    .invoke(intent, "android.content.pm.extra.STATUS_MESSAGE");
+                            if (m != null) msg = String.valueOf(m);
+                        } catch (Throwable ignored) {
+                        }
+                        if (status == -1) { // STATUS_PENDING_USER_ACTION
+                            Object confirmObj = null;
+                            try {
+                                confirmObj = intent.getClass().getMethod("getParcelableExtra", String.class)
+                                        .invoke(intent, "android.intent.extra.INTENT");
+                            } catch (Throwable ignored) {
+                            }
+                            if (confirmObj != null) {
+                                try {
+                                    confirmObj.getClass().getMethod("addFlags", int.class)
+                                            .invoke(confirmObj, Integer.valueOf(FLAG_ACTIVITY_NEW_TASK));
+                                } catch (Throwable ignored) {
+                                }
+                                boolean opened = false;
+                                Object liveAct = currentResumedActivity();
+                                if (liveAct != null) {
+                                    try {
+                                        liveAct.getClass().getMethod("startActivity", confirmObj.getClass())
+                                                .invoke(liveAct, confirmObj);
+                                        opened = true;
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                                postUpdateNotification(
+                                        ctx,
+                                        "Доступно обновление «" + appDisplayName() + "»",
+                                        "Нажмите, чтобы обновить приложение" + (targetBuild.isEmpty() ? "" : (" (" + targetBuild + ")")),
+                                        confirmObj);
+                                outcome.set(PultResult.ok(opened
+                                        ? "Открыт диалог подтверждения обновления на телефоне"
+                                        : "Отправлено уведомление для установки обновления в 1 тап"));
+                            }
+                        } else if (status == 0) { // STATUS_SUCCESS
+                            outcome.set(PultResult.ok("Приложение успешно обновлено"));
+                        } else {
+                            outcome.set(PultResult.fail("PackageInstaller status=" + status + (msg.isEmpty() ? "" : (": " + msg))));
+                        }
+                    } catch (Throwable err) {
+                        outcome.set(PultResult.fail("Ошибка ответа PackageInstaller: " + err));
+                    } finally {
+                        try {
+                            ctx.getClass().getMethod("unregisterReceiver", android.content.BroadcastReceiver.class)
+                                    .invoke(ctx, this);
+                        } catch (Throwable ignored) {
+                        }
+                        latch.countDown();
+                    }
+                }
+            };
+
+            try {
+                Class<?> filterCls = Class.forName("android.content.IntentFilter");
+                Object filter = filterCls.getConstructor(String.class).newInstance(action);
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    Method reg = ctx.getClass().getMethod(
+                            "registerReceiver", android.content.BroadcastReceiver.class, filterCls, int.class);
+                    reg.invoke(ctx, receiver, filter, Integer.valueOf(2)); // RECEIVER_EXPORTED for system PackageInstaller callback
+                } else {
+                    Method reg = ctx.getClass().getMethod(
+                            "registerReceiver", android.content.BroadcastReceiver.class, filterCls);
+                    reg.invoke(ctx, receiver, filter);
+                }
+            } catch (Throwable ignored) {
+            }
+
+            Class<?> intentCls = Class.forName("android.content.Intent");
+            Object cbIntent = intentCls.getConstructor(String.class).newInstance(action);
+            try {
+                intentCls.getMethod("setPackage", String.class).invoke(cbIntent, ctx.getPackageName());
+            } catch (Throwable ignored) {
+            }
+            Class<?> piCls = Class.forName("android.app.PendingIntent");
+            int piFlags = 0x08000000; // FLAG_UPDATE_CURRENT
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                piFlags |= 0x02000000; // FLAG_MUTABLE (required for PackageInstaller status extras)
+            }
+            Object pi = piCls.getMethod("getBroadcast", android.content.Context.class, int.class, intentCls, int.class)
+                    .invoke(null, ctx, Integer.valueOf(sessionId), cbIntent, Integer.valueOf(piFlags));
+            Object intentSender = piCls.getMethod("getIntentSender").invoke(pi);
+            Class<?> senderCls = Class.forName("android.content.IntentSender");
+            session.getClass().getMethod("commit", senderCls).invoke(session, intentSender);
+            try {
+                session.getClass().getMethod("close").invoke(session);
+            } catch (Throwable ignored) {
+            }
+            latch.await(15, TimeUnit.SECONDS);
+            return outcome.get();
+        } catch (Throwable err) {
+            return PultResult.fail("PackageInstaller failed: " + err);
+        }
+    }
+
+    private static void promptUnknownSourcesPermission(android.content.Context ctx, String targetBuild) {
+        try {
+            Class<?> uriCls = Class.forName("android.net.Uri");
+            Object uri = uriCls.getMethod("parse", String.class).invoke(null, "package:" + ctx.getPackageName());
+            Class<?> intentCls = Class.forName("android.content.Intent");
+            Object intent = intentCls.getConstructor(String.class, uriCls)
+                    .newInstance("android.settings.MANAGE_UNKNOWN_APP_SOURCES", uri);
+            intentCls.getMethod("addFlags", int.class).invoke(intent, Integer.valueOf(FLAG_ACTIVITY_NEW_TASK));
+            postUpdateNotification(
+                    ctx,
+                    "Разрешите обновления для «" + appDisplayName() + "»",
+                    "Включите установку из этого источника" + (targetBuild.isEmpty() ? "" : (" (" + targetBuild + ")")),
+                    intent);
+            Object liveAct = currentResumedActivity();
+            if (liveAct != null) {
+                try {
+                    liveAct.getClass().getMethod("startActivity", intentCls).invoke(liveAct, intent);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void postUpdateNotification(
+            android.content.Context ctx,
+            String title,
+            String body,
+            Object launchIntent) {
+        try {
+            Object nm = ctx.getClass().getMethod("getSystemService", String.class).invoke(ctx, "notification");
+            if (nm == null) return;
+            String appName = PultPermissionBootstrap.resolveAppName(ctx);
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                Class<?> chClass = Class.forName("android.app.NotificationChannel");
+                Object ch = chClass.getConstructor(String.class, CharSequence.class, int.class)
+                        .newInstance(UPDATE_CHANNEL_ID, appName + " · Обновления", Integer.valueOf(4));
+                nm.getClass().getMethod("createNotificationChannel", chClass).invoke(nm, ch);
+            }
+            Class<?> piCls = Class.forName("android.app.PendingIntent");
+            Class<?> intentCls = Class.forName("android.content.Intent");
+            int flags = 0x08000000 | (android.os.Build.VERSION.SDK_INT >= 23 ? 0x04000000 : 0);
+            Object pi = piCls.getMethod("getActivity", android.content.Context.class, int.class, intentCls, int.class)
+                    .invoke(null, ctx, Integer.valueOf(UPDATE_NOTIFICATION_ID), launchIntent, Integer.valueOf(flags));
+            Class<?> bCls = Class.forName("android.app.Notification$Builder");
+            Object builder = android.os.Build.VERSION.SDK_INT >= 26
+                    ? bCls.getConstructor(android.content.Context.class, String.class).newInstance(ctx, UPDATE_CHANNEL_ID)
+                    : bCls.getConstructor(android.content.Context.class).newInstance(ctx);
+            bCls.getMethod("setContentTitle", CharSequence.class).invoke(builder, title);
+            bCls.getMethod("setContentText", CharSequence.class).invoke(builder, body);
+            bCls.getMethod("setSmallIcon", int.class).invoke(builder, Integer.valueOf(17301651));
+            bCls.getMethod("setAutoCancel", boolean.class).invoke(builder, Boolean.TRUE);
+            bCls.getMethod("setContentIntent", piCls).invoke(builder, pi);
+            Object notif = bCls.getMethod("build").invoke(builder);
+            Class<?> notifCls = Class.forName("android.app.Notification");
+            nm.getClass().getMethod("notify", int.class, notifCls)
+                    .invoke(nm, Integer.valueOf(UPDATE_NOTIFICATION_ID), notif);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static File createTempApkFile(String name) throws Exception {
+        Object app = currentApplication();
+        File baseDir = null;
+        if (app instanceof android.content.Context) {
+            try {
+                Object cd = app.getClass().getMethod("getCacheDir").invoke(app);
+                if (cd instanceof File) baseDir = (File) cd;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (baseDir == null) {
+            baseDir = new File(System.getProperty("java.io.tmpdir", "/tmp"));
+        }
+        if (!baseDir.exists()) baseDir.mkdirs();
+        File out = new File(baseDir, name);
+        if (out.exists()) out.delete();
+        return out;
+    }
+
+    private static void deleteQuietly(File f) {
+        if (f == null) return;
+        try {
+            if (f.exists()) f.delete();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String getUpdatePrefString(android.content.Context ctx, String key) {
+        try {
+            Object prefs = ctx.getClass().getMethod("getSharedPreferences", String.class, int.class)
+                    .invoke(ctx, UPDATE_PREFS, Integer.valueOf(0));
+            if (prefs == null) return "";
+            Object val = prefs.getClass().getMethod("getString", String.class, String.class)
+                    .invoke(prefs, key, "");
+            return val == null ? "" : String.valueOf(val);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static long getUpdatePrefLong(android.content.Context ctx, String key) {
+        try {
+            Object prefs = ctx.getClass().getMethod("getSharedPreferences", String.class, int.class)
+                    .invoke(ctx, UPDATE_PREFS, Integer.valueOf(0));
+            if (prefs == null) return 0L;
+            Object val = prefs.getClass().getMethod("getLong", String.class, long.class)
+                    .invoke(prefs, key, Long.valueOf(0L));
+            return val instanceof Long ? ((Long) val).longValue() : 0L;
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private static void setUpdatePref(android.content.Context ctx, String build, long atMs) {
+        try {
+            Object prefs = ctx.getClass().getMethod("getSharedPreferences", String.class, int.class)
+                    .invoke(ctx, UPDATE_PREFS, Integer.valueOf(0));
+            if (prefs == null) return;
+            Object editor = prefs.getClass().getMethod("edit").invoke(prefs);
+            if (editor == null) return;
+            editor.getClass().getMethod("putString", String.class, String.class)
+                    .invoke(editor, KEY_LAST_UPDATE_BUILD, build);
+            editor.getClass().getMethod("putLong", String.class, long.class)
+                    .invoke(editor, KEY_LAST_UPDATE_AT, Long.valueOf(atMs));
+            editor.getClass().getMethod("apply").invoke(editor);
+        } catch (Throwable ignored) {
         }
     }
 

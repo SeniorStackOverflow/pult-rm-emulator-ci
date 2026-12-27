@@ -227,6 +227,26 @@ export function validateCommandPayload(type: CommandType, payload: Record<string
     if (!fileId) throw new Error("Нет файла для загрузки");
     return { fileId, path: safePath(payload.path) };
   }
+  if (type === "self_update") {
+    const out: Record<string, unknown> = {};
+    const jobId = asString(payload.jobId, 80).trim();
+    if (jobId) out.jobId = jobId;
+    const sdkBuild = asString(payload.sdkBuild, 64).trim();
+    if (sdkBuild) out.sdkBuild = sdkBuild;
+    const downloadPath = asString(payload.downloadPath, 300).trim();
+    if (downloadPath) {
+      if (!downloadPath.startsWith("/") && !/^https?:\/\//i.test(downloadPath)) {
+        throw new Error("Некорректный downloadPath");
+      }
+      out.downloadPath = downloadPath;
+    }
+    const sha256 = asString(payload.sha256, 64).trim();
+    if (sha256) out.sha256 = sha256;
+    const sizeBytes = asInt(payload.sizeBytes, 0, 512 * 1024 * 1024);
+    if (sizeBytes !== null) out.sizeBytes = sizeBytes;
+    if (payload.force === true) out.force = true;
+    return out;
+  }
   return {};
 }
 

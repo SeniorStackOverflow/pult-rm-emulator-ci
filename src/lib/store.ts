@@ -1,6 +1,8 @@
 import { sql } from "./db";
 import { emitCommandQueued, emitUserUpdate } from "./events-bus";
 import { clip, hashToken, newDeviceToken, newId } from "./ids";
+import { getCurrentSdkBuild } from "./sdk-version";
+import { encryptDeviceSecret } from "./secret-box";
 import {
   type CommandRow,
   type CommandStatus,
@@ -72,6 +74,41 @@ export function deviceBadge(row: Pick<DeviceRow, "kind" | "platform">): string {
 }
 
 export function toPublicDevice(row: DeviceRow): PublicDevice {
+  const capabilities = (row.capabilities ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const platform = row.platform || (row.kind === "bridge" ? "bridge" : "android");
+  const isSdkDevice =
+    row.kind !== "simulator" &&
+    row.kind !== "bridge" &&
+    (platform === "sdk" || capabilities.includes("sdk"));
+  const sdkBuildCurrent = getCurrentSdkBuild();
+  const updateMeta = parseJsonField(row.update_config_json);
+  const updateStateRaw = typeof updateMeta.lastState === "string" ? updateMeta.lastState : "";
+  const updateError = typeof updateMeta.lastError === "string" && updateMeta.lastError ? updateMeta.lastError : null;
+  const pendingMatchesCurrent =
+    Boolean(row.pending_update_job_id) && row.pending_update_sdk_build === sdkBuildCurrent;
+  const updateAvailable = isSdkDevice && (row.agent_version ?? "") !== sdkBuildCurrent;
+  let updateState: PublicDevice["updateState"] = "up_to_date";
+  if (isSdkDevice) {
+    if (updateStateRaw === "building") {
+      updateState = "building";
+    } else if (updateAvailable && pendingMatchesCurrent) {
+      updateState = "ready";
+    } else if (updateAvailable && updateStateRaw === "error") {
+      updateState = "error";
+    } else if (updateAvailable) {
+      updateState = "outdated";
+    }
+  }
+  const hasPkg = Boolean(
+    (row.host_package && row.host_package.trim()) ||
+    (typeof updateMeta.packageName === "string" && updateMeta.packageName.trim()) ||
+    (typeof updateMeta.lastJobId === "string" && updateMeta.lastJobId.trim()),
+  );
+  const canAutoRebuild = isSdkDevice && Boolean(row.token_enc) && hasPkg;
+
   return {
     id: row.id,
     name: row.name,
@@ -96,13 +133,10 @@ export function toPublicDevice(row: DeviceRow): PublicDevice {
     appsSummary: row.apps_summary,
     clipboardText: row.clipboard_text,
     p2pEndpoint: row.p2p_endpoint ?? null,
-    capabilities: (row.capabilities ?? "")
-      .split(",")
-      .map((item) => item.trim())
-      .filter(Boolean),
+    capabilities,
     agentVersion: row.agent_version ?? null,
     simulatorEnabled: Boolean(row.simulator_enabled),
-    platform: row.platform || (row.kind === "bridge" ? "bridge" : "android"),
+    platform,
     bridgeId: row.bridge_id ?? null,
     targetId: row.target_id ?? null,
     companion: row.companion ?? null,
@@ -113,6 +147,15 @@ export function toPublicDevice(row: DeviceRow): PublicDevice {
     ramTotalMb: row.ram_total_mb ?? null,
     batteryTempC: row.battery_temp_c == null ? null : Number(row.battery_temp_c),
     badge: deviceBadge(row),
+    hostPackage: row.host_package ?? null,
+    autoUpdate: row.auto_update !== false,
+    sdkBuildCurrent,
+    updateAvailable,
+    pendingUpdateJobId: pendingMatchesCurrent ? row.pending_update_job_id : null,
+    pendingUpdateSdkBuild: pendingMatchesCurrent ? row.pending_update_sdk_build : null,
+    updateState,
+    updateError,
+    canAutoRebuild,
   };
 }
 
@@ -202,12 +245,13 @@ export async function createDevice(
     throw new Error("Достигнут лимит устройств");
   }
   const { token, hash, prefix } = newDeviceToken();
+  const tokenEnc = encryptDeviceSecret(token);
   const id = newId("dev");
   const rows = await sql<DeviceRow>(
-    `insert into devices (id, owner_key, user_id, name, kind, token_hash, token_prefix, simulator_enabled, platform)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `insert into devices (id, owner_key, user_id, name, kind, token_hash, token_prefix, token_enc, simulator_enabled, platform)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      returning *`,
-    [id, `user:${ownerKey}`, ownerKey, name, kind, hash, prefix, kind === "simulator", platform],
+    [id, `user:${ownerKey}`, ownerKey, name, kind, hash, prefix, tokenEnc, kind === "simulator", platform],
   );
   emitUserUpdate(ownerKey);
   return { device: rows[0], token };
@@ -222,6 +266,51 @@ export async function renameDevice(ownerKey: string, id: string, name: string): 
   );
   if (rows[0]) emitUserUpdate(ownerKey);
   return rows[0] ?? null;
+}
+
+export async function setDeviceAutoUpdate(
+  ownerKey: string,
+  id: string,
+  enabled: boolean,
+): Promise<DeviceRow | null> {
+  const rows = await sql<DeviceRow>(
+    `update devices set auto_update = $3
+     where id = $1 and user_id = $2 and revoked_at is null
+     returning *`,
+    [id, ownerKey, enabled],
+  );
+  if (rows[0]) emitUserUpdate(ownerKey);
+  return rows[0] ?? null;
+}
+
+export async function saveDeviceUpdateMeta(
+  deviceId: string,
+  patch: Record<string, unknown>,
+): Promise<void> {
+  const rows = await sql<{ user_id: string | null }>(
+    `update devices
+     set update_config_json = coalesce(update_config_json, '{}'::jsonb) || $2::jsonb
+     where id = $1
+     returning user_id`,
+    [deviceId, JSON.stringify(patch)],
+  );
+  if (rows[0]?.user_id) emitUserUpdate(rows[0].user_id);
+}
+
+export async function setDevicePendingUpdate(
+  deviceId: string,
+  jobId: string | null,
+  sdkBuild: string | null,
+): Promise<void> {
+  const rows = await sql<{ user_id: string | null }>(
+    `update devices
+     set pending_update_job_id = $2,
+         pending_update_sdk_build = $3
+     where id = $1
+     returning user_id`,
+    [deviceId, jobId, sdkBuild],
+  );
+  if (rows[0]?.user_id) emitUserUpdate(rows[0].user_id);
 }
 
 export async function revokeDevice(ownerKey: string, id: string): Promise<boolean> {
@@ -262,11 +351,12 @@ export async function rotateDeviceToken(
   id: string,
 ): Promise<{ device: DeviceRow; token: string } | null> {
   const { token, hash, prefix } = newDeviceToken();
+  const tokenEnc = encryptDeviceSecret(token);
   const rows = await sql<DeviceRow>(
-    `update devices set token_hash = $3, token_prefix = $4
+    `update devices set token_hash = $3, token_prefix = $4, token_enc = $5
      where id = $1 and user_id = $2 and revoked_at is null
      returning *`,
-    [id, ownerKey, hash, prefix],
+    [id, ownerKey, hash, prefix, tokenEnc],
   );
   if (!rows[0]) return null;
   return { device: rows[0], token };
@@ -297,12 +387,19 @@ export async function applyHeartbeat(
     ramTotalMb?: number | null;
     batteryTempC?: number | null;
     p2pEndpoint?: string | null;
+    hostPackage?: string | null;
+    rawToken?: string | null;
   },
 ): Promise<void> {
   const safeP2p =
     data.p2pEndpoint && /^https?:\/\/[^\s/]+(?::\d+)?$/i.test(data.p2pEndpoint.trim())
       ? data.p2pEndpoint.trim().replace(/\/+$/, "")
       : null;
+  const safeHostPkg =
+    data.hostPackage && /^[a-zA-Z0-9._]{2,180}$/.test(data.hostPackage.trim())
+      ? data.hostPackage.trim()
+      : null;
+  const tokenEncFallback = data.rawToken ? encryptDeviceSecret(data.rawToken) : null;
   const rows = await sql<{ user_id: string | null }>(
     `update devices set
       last_heartbeat_at = now(),
@@ -327,7 +424,9 @@ export async function applyHeartbeat(
       ram_free_mb = coalesce($20, ram_free_mb),
       ram_total_mb = coalesce($21, ram_total_mb),
       battery_temp_c = coalesce($22, battery_temp_c),
-      p2p_endpoint = coalesce($23, p2p_endpoint)
+      p2p_endpoint = coalesce($23, p2p_endpoint),
+      host_package = coalesce($24, host_package),
+      token_enc = case when coalesce(token_enc, '') = '' and $25 is not null then $25 else token_enc end
      where id = $1
      returning user_id`,
     [
@@ -354,6 +453,8 @@ export async function applyHeartbeat(
       data.ramTotalMb ?? null,
       data.batteryTempC ?? null,
       safeP2p,
+      safeHostPkg,
+      tokenEncFallback,
     ],
   );
   emitUserUpdate(rows[0]?.user_id);
