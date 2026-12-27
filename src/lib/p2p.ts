@@ -5,6 +5,7 @@ import { findUserById } from "./accounts";
 import { sql } from "./db";
 import { discoverHostTargets, hostTools, syncLocalBridge } from "./host-tools";
 import { hashesEqual, hashToken, newId } from "./ids";
+import { readPublicUrl } from "./public-url";
 import { completeCommandDirect, setScreenshot, updateDeviceP2pEndpoint } from "./store";
 import type { CommandType, DeviceRow, PublicDevice } from "./types";
 import { asRecord, iso, parseJsonField } from "./validate";
@@ -214,15 +215,17 @@ async function ensureNodeRow(userId: string): Promise<P2pNodeRow> {
 
 function toPublicNodeConfig(row: P2pNodeRow, fallbackOrigin?: string): PublicP2pNodeConfig {
   const lanUrls = detectLocalLanUrls();
+  const envPublicUrl = readPublicUrl();
+  const effectivePublicUrl = row.public_url || envPublicUrl;
   const preferredUrl =
-    (row.public_url && isSafeP2pPeerUrl(row.public_url) ? normalizePeerUrl(row.public_url) : "") ||
+    (effectivePublicUrl && isSafeP2pPeerUrl(effectivePublicUrl) ? normalizePeerUrl(effectivePublicUrl) : "") ||
     lanUrls[0] ||
     (fallbackOrigin && isSafeP2pPeerUrl(fallbackOrigin) ? normalizePeerUrl(fallbackOrigin) : "http://127.0.0.1:3000");
   const secret = decryptSecret(row.secret_enc);
   return {
     nodeId: row.node_id,
     nodeName: row.node_name,
-    publicUrl: row.public_url,
+    publicUrl: effectivePublicUrl,
     lanUrls,
     inviteCode: secret
       ? buildInviteCode({ url: preferredUrl, secret, name: row.node_name, nodeId: row.node_id })
@@ -355,6 +358,8 @@ export async function collectAutoPeerUrls(
   if (explicit) {
     for (const part of explicit.split(/[\s,;]+/)) push(part);
   }
+  const publicUrl = readPublicUrl();
+  if (publicUrl) push(publicUrl);
   const [activePeers, lanUrls] = await Promise.all([
     getActivePeerUrlsForUser(userId).catch(() => [] as string[]),
     Promise.resolve(detectLocalLanUrls()),

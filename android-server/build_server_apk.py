@@ -45,6 +45,7 @@ TERMUX_PACKAGES = [
     "zlib",
     "libc++",
     "ca-certificates",
+    "cloudflared",
 ]
 
 # In-place SONAME / DT_NEEDED renames (replacement MUST be <= original byte length)
@@ -69,6 +70,7 @@ LIB_FILE_RULES = [
     ("libicu", r"/lib/libicuuc\.so\.79\.\d+$", "libicuuc79.so"),
     ("libicu", r"/lib/libicui18n\.so\.79\.\d+$", "libicui18n79.so"),
     ("libc++", r"/lib/libc\+\+_shared\.so$", "libc++_shared.so"),
+    ("cloudflared", r"/bin/cloudflared$", "libpulttunnel.so"),
 ]
 
 ANDROID_SYS_LIBS = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so"}

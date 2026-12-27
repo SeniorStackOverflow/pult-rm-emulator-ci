@@ -30,6 +30,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -38,8 +40,10 @@ public final class PultServerService extends Service {
     private static final String CHANNEL_ID = "pult_server_channel";
     private static final int NOTIFICATION_ID = 7101;
     private static final int FGS_TYPE_DATA_SYNC = 1;
-    private static final int MAX_LOG_LINES = 150;
+    private static final int MAX_LOG_LINES = 180;
     private static final int MAX_RAPID_CRASHES = 5;
+    private static final Pattern TRYCLOUDFLARE_URL =
+            Pattern.compile("https://[a-zA-Z0-9-]+\\.trycloudflare\\.com");
 
     static final String ACTION_START = "dev.pult.server.START";
     static final String ACTION_STOP = "dev.pult.server.STOP";
@@ -51,18 +55,30 @@ public final class PultServerService extends Service {
     static final String STATE_RUNNING = "running";
     static final String STATE_ERROR = "error";
 
+    static final String TUNNEL_OFF = "off";
+    static final String TUNNEL_CONNECTING = "connecting";
+    static final String TUNNEL_ONLINE = "online";
+    static final String TUNNEL_ERROR = "error";
+
     static volatile String currentState = STATE_STOPPED;
     static volatile String lastError = "";
     static volatile int activePort = ServerPrefs.DEFAULT_PORT;
     static volatile List<String> activeUrls = Collections.emptyList();
+
+    static volatile String tunnelState = TUNNEL_OFF;
+    static volatile String publicUrl = "";
+    static volatile String tunnelError = "";
 
     private static final List<String> logBuffer = new ArrayList<String>();
 
     private volatile boolean desiredRunning = false;
     private volatile Process nodeProcess = null;
     private volatile Thread workerThread = null;
+    private volatile Process tunnelProcess = null;
+    private volatile Thread tunnelThread = null;
     private volatile PowerManager.WakeLock wakeLock = null;
     private final Object lock = new Object();
+    private final Object tunnelLock = new Object();
 
     static void start(Context ctx) {
         Intent i = new Intent(ctx, PultServerService.class);
@@ -130,6 +146,7 @@ public final class PultServerService extends Service {
             appendLog("* Остановка сервера по запросу…");
             desiredRunning = false;
             currentState = STATE_STOPPED;
+            killTunnelAndClearUrl();
             killNodeProcess();
             releaseWakeLock();
             stopForegroundCompat();
@@ -145,13 +162,16 @@ public final class PultServerService extends Service {
         if (ACTION_RESTART.equals(action)) {
             appendLog("* Перезапуск сервера…");
             lastError = "";
+            tunnelError = "";
             desiredRunning = true;
+            killTunnelAndClearUrl();
             killNodeProcess();
             ensureWorkerStarted();
             return START_STICKY;
         }
 
         lastError = "";
+        tunnelError = "";
         desiredRunning = true;
         ensureWorkerStarted();
         return START_STICKY;
@@ -161,6 +181,7 @@ public final class PultServerService extends Service {
     public void onDestroy() {
         desiredRunning = false;
         currentState = STATE_STOPPED;
+        killTunnelAndClearUrl();
         killNodeProcess();
         releaseWakeLock();
         super.onDestroy();
@@ -197,6 +218,7 @@ public final class PultServerService extends Service {
                 ensureBundleExtracted(serverDir);
                 if (!desiredRunning) break;
 
+                clearPublicUrlFile(serverDir);
                 int port = ServerPrefs.getPort(this);
                 String password = ServerPrefs.getPassword(this);
                 activePort = port;
@@ -231,6 +253,8 @@ public final class PultServerService extends Service {
                 env.put("HOSTNAME", "0.0.0.0");
                 env.put("PORT", String.valueOf(port));
                 env.put("PULT_DATA_DIR", dataDir.getAbsolutePath());
+                env.put("PULT_PUBLIC_URL_FILE", new File(serverDir, ".public-url").getAbsolutePath());
+                env.put("PULT_TRUST_PROXY", "1");
                 env.put("PULT_LOCAL_PANEL_PASSWORD", password);
                 env.put("PULT_PANEL_PASSWORD", password);
                 env.put("NODE_OPTIONS", "--max-old-space-size=384");
@@ -242,19 +266,20 @@ public final class PultServerService extends Service {
                 appendLog("* Запуск Пульт Сервер на http://0.0.0.0:" + port);
                 Process proc = pb.start();
                 nodeProcess = proc;
-                startHealthProbeThread(port, proc);
+                startHealthProbeThread(serverDir, port, proc);
 
                 BufferedReader reader = new BufferedReader(
                         new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
                 String line;
                 while ((line = reader.readLine()) != null) {
                     appendLog(line);
-                    if (line.contains("Ready in") && STATE_RUNNING.equals(currentState) == false) {
-                        markRunning(port);
+                    if (line.contains("Ready in") && !STATE_RUNNING.equals(currentState)) {
+                        markRunning(serverDir, port);
                     }
                 }
                 int exitCode = proc.waitFor();
                 if (nodeProcess == proc) nodeProcess = null;
+                killTunnelAndClearUrl();
                 appendLog("* Процесс Node.js завершился с кодом " + exitCode);
 
                 if (!desiredRunning) break;
@@ -294,7 +319,7 @@ public final class PultServerService extends Service {
                 }
             }
         }
-        if (STATE_ERROR.equals(currentState) == false) {
+        if (!STATE_ERROR.equals(currentState)) {
             currentState = STATE_STOPPED;
         }
         synchronized (lock) {
@@ -302,7 +327,7 @@ public final class PultServerService extends Service {
         }
     }
 
-    private void startHealthProbeThread(final int port, final Process proc) {
+    private void startHealthProbeThread(final File serverDir, final int port, final Process proc) {
         Thread probe = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -318,7 +343,7 @@ public final class PultServerService extends Service {
                         int code = conn.getResponseCode();
                         conn.disconnect();
                         if (code >= 200 && code < 400) {
-                            markRunning(port);
+                            markRunning(serverDir, port);
                             return;
                         }
                     } catch (Throwable ignored) {
@@ -335,7 +360,7 @@ public final class PultServerService extends Service {
         probe.start();
     }
 
-    private void markRunning(int port) {
+    private void markRunning(File serverDir, int port) {
         if (!desiredRunning) return;
         activePort = port;
         activeUrls = buildUrls(port);
@@ -343,6 +368,201 @@ public final class PultServerService extends Service {
         String primary = activeUrls.isEmpty() ? ("http://127.0.0.1:" + port) : activeUrls.get(0);
         updateNotification("Работает: " + primary);
         appendLog("* Панель готова: " + primary);
+        if (ServerPrefs.isTunnelEnabled(this)) {
+            ensureTunnelStarted(serverDir, port);
+        } else {
+            tunnelState = TUNNEL_OFF;
+            publicUrl = "";
+            tunnelError = "";
+        }
+    }
+
+    private void ensureTunnelStarted(final File serverDir, final int port) {
+        synchronized (tunnelLock) {
+            Thread t = tunnelThread;
+            if (t != null && t.isAlive()) return;
+            Thread next = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    runTunnelLoop(serverDir, port);
+                }
+            }, "pult-tunnel-supervisor");
+            next.setDaemon(true);
+            tunnelThread = next;
+            next.start();
+        }
+    }
+
+    private void runTunnelLoop(File serverDir, int port) {
+        String nativeDir = getApplicationInfo().nativeLibraryDir;
+        File tunnelBin = new File(nativeDir, "libpulttunnel.so");
+        if (!tunnelBin.exists()) {
+            tunnelState = TUNNEL_ERROR;
+            tunnelError = "Модуль туннеля libpulttunnel.so не найден в APK";
+            appendLog("! [tunnel] " + tunnelError);
+            synchronized (tunnelLock) {
+                tunnelThread = null;
+            }
+            return;
+        }
+
+        int attempt = 0;
+        while (desiredRunning && ServerPrefs.isTunnelEnabled(this)) {
+            long startedAt = System.currentTimeMillis();
+            tunnelState = TUNNEL_CONNECTING;
+            tunnelError = "";
+            String token = ServerPrefs.getTunnelToken(this);
+            String customUrl = ServerPrefs.getCustomPublicUrl(this);
+            boolean usingToken = !token.isEmpty();
+
+            try {
+                List<String> cmd = new ArrayList<String>();
+                cmd.add(tunnelBin.getAbsolutePath());
+                cmd.add("tunnel");
+                cmd.add("--no-autoupdate");
+                cmd.add("--protocol");
+                cmd.add("http2");
+                if (usingToken) {
+                    cmd.add("run");
+                    cmd.add("--token");
+                    cmd.add(token);
+                    appendLog("* [tunnel] Подключение постоянного Cloudflare-туннеля…");
+                } else {
+                    cmd.add("--url");
+                    cmd.add("http://127.0.0.1:" + port);
+                    appendLog("* [tunnel] Запуск глобального HTTPS-туннеля (Cloudflare)…");
+                }
+
+                ProcessBuilder pb = new ProcessBuilder(cmd);
+                pb.directory(serverDir);
+                pb.redirectErrorStream(true);
+                Map<String, String> env = pb.environment();
+                env.put("LD_LIBRARY_PATH", nativeDir);
+                env.put("TMPDIR", getCacheDir().getAbsolutePath());
+                env.put("HOME", getFilesDir().getAbsolutePath());
+                File certFile = new File(serverDir, "certs/cert.pem");
+                if (certFile.exists()) {
+                    env.put("SSL_CERT_FILE", certFile.getAbsolutePath());
+                }
+
+                Process proc = pb.start();
+                tunnelProcess = proc;
+
+                BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    // Never log raw token if echoed back by any diagnostic line
+                    String safeLine = usingToken ? line.replace(token, "[redacted]") : line;
+                    if (safeLine.contains("trycloudflare.com")
+                            || safeLine.contains("Registered tunnel connection")
+                            || safeLine.contains("ERR ")
+                            || safeLine.contains("WRN ")
+                            || safeLine.contains("failed")
+                            || safeLine.contains("error")) {
+                        appendLog("[tunnel] " + safeLine);
+                    }
+
+                    if (!usingToken) {
+                        Matcher m = TRYCLOUDFLARE_URL.matcher(safeLine);
+                        if (m.find()) {
+                            String url = m.group(0);
+                            if (!url.equals(publicUrl)) {
+                                publicUrl = url;
+                                tunnelState = TUNNEL_ONLINE;
+                                tunnelError = "";
+                                writePublicUrlFile(serverDir, url);
+                                updateNotification("Интернет: " + url);
+                                appendLog("* Глобальный доступ готов: " + url);
+                            }
+                        }
+                    } else if (safeLine.contains("Registered tunnel connection")) {
+                        tunnelState = TUNNEL_ONLINE;
+                        tunnelError = "";
+                        if (!customUrl.isEmpty()) {
+                            publicUrl = customUrl;
+                            writePublicUrlFile(serverDir, customUrl);
+                            updateNotification("Интернет: " + customUrl);
+                            appendLog("* Глобальный доступ готов: " + customUrl);
+                        } else {
+                            updateNotification("Постоянный туннель активен");
+                            appendLog("* Постоянный Cloudflare-туннель подключён");
+                        }
+                    }
+                }
+
+                int exitCode = proc.waitFor();
+                if (tunnelProcess == proc) tunnelProcess = null;
+                if (!desiredRunning || !ServerPrefs.isTunnelEnabled(this)) break;
+
+                long uptime = System.currentTimeMillis() - startedAt;
+                attempt = uptime > 30000L ? 1 : (attempt + 1);
+                publicUrl = "";
+                clearPublicUrlFile(serverDir);
+                tunnelState = TUNNEL_CONNECTING;
+                tunnelError = "Туннель завершился (код " + exitCode + "), переподключение…";
+                appendLog("! [tunnel] " + tunnelError);
+                long waitMs = attempt <= 1 ? 3000L : (attempt == 2 ? 6000L : 12000L);
+                Thread.sleep(waitMs);
+            } catch (Throwable err) {
+                String msg = err.getClass().getSimpleName() + ": " + err.getMessage();
+                tunnelError = msg;
+                appendLog("! [tunnel] Ошибка: " + msg);
+                if (!desiredRunning || !ServerPrefs.isTunnelEnabled(this)) break;
+                tunnelState = TUNNEL_CONNECTING;
+                try {
+                    Thread.sleep(5000L);
+                } catch (InterruptedException ie) {
+                    break;
+                }
+            }
+        }
+        if (!ServerPrefs.isTunnelEnabled(this) || !desiredRunning) {
+            tunnelState = TUNNEL_OFF;
+            publicUrl = "";
+            clearPublicUrlFile(serverDir);
+        }
+        synchronized (tunnelLock) {
+            tunnelThread = null;
+        }
+    }
+
+    private void killTunnelAndClearUrl() {
+        Process p = tunnelProcess;
+        tunnelProcess = null;
+        publicUrl = "";
+        tunnelState = TUNNEL_OFF;
+        try {
+            clearPublicUrlFile(new File(getFilesDir(), "server"));
+        } catch (Throwable ignored) {
+        }
+        if (p == null) return;
+        try {
+            p.destroy();
+            if (!p.waitFor(2000L, TimeUnit.MILLISECONDS)) {
+                p.destroyForcibly();
+            }
+        } catch (Throwable ignored) {
+            try {
+                p.destroyForcibly();
+            } catch (Throwable ignored2) {
+            }
+        }
+    }
+
+    private static void writePublicUrlFile(File serverDir, String url) {
+        try {
+            writeSmallFile(new File(serverDir, ".public-url"), url);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void clearPublicUrlFile(File serverDir) {
+        try {
+            File f = new File(serverDir, ".public-url");
+            if (f.exists()) f.delete();
+        } catch (Throwable ignored) {
+        }
     }
 
     private void ensureBundleExtracted(File serverDir) throws IOException {

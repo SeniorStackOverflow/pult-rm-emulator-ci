@@ -44,14 +44,18 @@ public final class MainActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView statusPill;
-    private TextView lanUrlView;
+    private TextView tunnelPill;
+    private TextView publicUrlView;
     private TextView localUrlView;
     private TextView errorView;
     private TextView logView;
     private EditText portInput;
     private EditText passInput;
+    private EditText tunnelTokenInput;
+    private EditText customUrlInput;
     private Button toggleBtn;
     private CheckBox bootCheck;
+    private CheckBox tunnelCheck;
     private ScrollView logScroll;
     private boolean lastScrolledRunning = false;
     private int lastLogLen = 0;
@@ -106,7 +110,7 @@ public final class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16);
-        root.setPadding(pad, dp(22), pad, dp(24));
+        root.setPadding(pad, dp(20), pad, dp(24));
 
         // Header
         LinearLayout header = new LinearLayout(this);
@@ -130,31 +134,42 @@ public final class MainActivity extends Activity {
         root.addView(header, lpMatchWrap(0, 0, 0, dp(4)));
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Автономный сервер без Termux и root (arm64)");
+        subtitle.setText("Доступ из любой точки мира · без Termux и root");
         subtitle.setTextColor(MUTED);
         subtitle.setTextSize(13f);
         root.addView(subtitle, lpMatchWrap(0, 0, 0, dp(14)));
 
         // Connection card
         LinearLayout connCard = makeCard();
-        connCard.addView(makeSectionLabel("ПОДКЛЮЧЕНИЕ К ПАНЕЛИ"));
+        LinearLayout globalRow = new LinearLayout(this);
+        globalRow.setOrientation(LinearLayout.HORIZONTAL);
+        globalRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView globalLabel = makeSectionLabel("ГЛОБАЛЬНЫЙ ДОСТУП (ИНТЕРНЕТ)");
+        globalRow.addView(globalLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tunnelPill = new TextView(this);
+        tunnelPill.setTextSize(11f);
+        tunnelPill.setTypeface(Typeface.DEFAULT_BOLD);
+        tunnelPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        globalRow.addView(tunnelPill);
+        connCard.addView(globalRow, lpMatchWrap(0, 0, 0, dp(6)));
 
-        lanUrlView = new TextView(this);
-        lanUrlView.setTextColor(ACCENT);
-        lanUrlView.setTextSize(18f);
-        lanUrlView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        connCard.addView(lanUrlView, lpMatchWrap(0, dp(6), 0, dp(2)));
+        publicUrlView = new TextView(this);
+        publicUrlView.setTextColor(ACCENT);
+        publicUrlView.setTextSize(15.5f);
+        publicUrlView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        connCard.addView(publicUrlView, lpMatchWrap(0, 0, 0, dp(6)));
 
         localUrlView = new TextView(this);
         localUrlView.setTextColor(MUTED);
-        localUrlView.setTextSize(12.5f);
+        localUrlView.setTextSize(12f);
         localUrlView.setTypeface(Typeface.MONOSPACE);
-        connCard.addView(localUrlView, lpMatchWrap(0, 0, 0, dp(6)));
+        connCard.addView(localUrlView, lpMatchWrap(0, 0, 0, dp(4)));
 
         TextView loginInfo = new TextView(this);
         loginInfo.setText("Логин: owner");
         loginInfo.setTextColor(TEXT);
-        loginInfo.setTextSize(13.5f);
+        loginInfo.setTextSize(13f);
         connCard.addView(loginInfo, lpMatchWrap(0, dp(2), 0, dp(4)));
 
         errorView = new TextView(this);
@@ -163,15 +178,17 @@ public final class MainActivity extends Activity {
         errorView.setVisibility(View.GONE);
         connCard.addView(errorView, lpMatchWrap(0, dp(4), 0, dp(4)));
 
-        // Action row 1: Open panel + Copy URL
+        // Action row 1: Open panel + Copy global URL
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         Button openBtn = makeButton("Открыть панель", ACCENT, ACCENT_TEXT);
         openBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                String pub = PultServerService.publicUrl;
                 int port = ServerPrefs.getPort(MainActivity.this);
-                Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:" + port));
+                String target = (pub != null && !pub.isEmpty()) ? pub : ("http://127.0.0.1:" + port);
+                Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
                 try {
                     startActivity(view);
                 } catch (Throwable err) {
@@ -181,17 +198,19 @@ public final class MainActivity extends Activity {
         });
         row1.addView(openBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row1.addView(spaceX(dp(8)));
-        Button copyUrlBtn = makeButton("Копировать URL", BORDER, TEXT);
-        copyUrlBtn.setOnClickListener(new View.OnClickListener() {
+        Button copyNetBtn = makeButton("Копировать Интернет", BORDER, TEXT);
+        copyNetBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                copyText("URL", primaryUrl());
+                String pub = PultServerService.publicUrl;
+                copyText(pub != null && !pub.isEmpty() ? "Интернет URL" : "Wi-Fi URL",
+                        (pub != null && !pub.isEmpty()) ? pub : lanUrl());
             }
         });
-        row1.addView(copyUrlBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row1.addView(copyNetBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         connCard.addView(row1, lpMatchWrap(0, dp(10), 0, 0));
 
-        // Action row 2: Stop/Start + Restart + Copy pass
+        // Action row 2: Stop/Start + Restart + Wi-Fi + Pass
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         toggleBtn = makeButton("Стоп", BORDER, TEXT);
@@ -208,8 +227,8 @@ public final class MainActivity extends Activity {
             }
         });
         row2.addView(toggleBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row2.addView(spaceX(dp(8)));
-        Button restartBtn = makeButton("Перезапуск", BORDER, TEXT);
+        row2.addView(spaceX(dp(6)));
+        Button restartBtn = makeButton("Рестарт", BORDER, TEXT);
         restartBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -219,7 +238,16 @@ public final class MainActivity extends Activity {
             }
         });
         row2.addView(restartBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row2.addView(spaceX(dp(8)));
+        row2.addView(spaceX(dp(6)));
+        Button copyLanBtn = makeButton("Wi-Fi", BORDER, TEXT);
+        copyLanBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                copyText("Wi-Fi URL", lanUrl());
+            }
+        });
+        row2.addView(copyLanBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row2.addView(spaceX(dp(6)));
         Button copyPassBtn = makeButton("Пароль", BORDER, TEXT);
         copyPassBtn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -235,7 +263,14 @@ public final class MainActivity extends Activity {
         LinearLayout cfgCard = makeCard();
         cfgCard.addView(makeSectionLabel("НАСТРОЙКИ СЕРВЕРА"));
 
-        cfgCard.addView(makeFieldLabel("Порт (1024–65535)"), lpMatchWrap(0, dp(8), 0, dp(4)));
+        tunnelCheck = new CheckBox(this);
+        tunnelCheck.setText("Доступ из интернета (из любой точки мира)");
+        tunnelCheck.setTextColor(TEXT);
+        tunnelCheck.setTextSize(13.5f);
+        tunnelCheck.setChecked(ServerPrefs.isTunnelEnabled(this));
+        cfgCard.addView(tunnelCheck, lpMatchWrap(0, dp(6), 0, dp(6)));
+
+        cfgCard.addView(makeFieldLabel("Порт (1024–65535)"), lpMatchWrap(0, dp(2), 0, dp(4)));
         portInput = makeInput(String.valueOf(ServerPrefs.getPort(this)));
         cfgCard.addView(portInput, lpMatchWrap(0, 0, 0, dp(8)));
 
@@ -243,17 +278,19 @@ public final class MainActivity extends Activity {
         passInput = makeInput(ServerPrefs.getPassword(this));
         cfgCard.addView(passInput, lpMatchWrap(0, 0, 0, dp(8)));
 
+        cfgCard.addView(makeFieldLabel("Токен Cloudflare (опц., для постоянного домена)"), lpMatchWrap(0, 0, 0, dp(4)));
+        tunnelTokenInput = makeInput(ServerPrefs.getTunnelToken(this));
+        cfgCard.addView(tunnelTokenInput, lpMatchWrap(0, 0, 0, dp(8)));
+
+        cfgCard.addView(makeFieldLabel("Свой HTTPS-адрес (если указан токен)"), lpMatchWrap(0, 0, 0, dp(4)));
+        customUrlInput = makeInput(ServerPrefs.getCustomPublicUrl(this));
+        cfgCard.addView(customUrlInput, lpMatchWrap(0, 0, 0, dp(8)));
+
         bootCheck = new CheckBox(this);
         bootCheck.setText("Запускать при включении устройства");
         bootCheck.setTextColor(TEXT);
         bootCheck.setTextSize(13.5f);
         bootCheck.setChecked(ServerPrefs.isAutoStartOnBoot(this));
-        bootCheck.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ServerPrefs.setAutoStartOnBoot(MainActivity.this, bootCheck.isChecked());
-            }
-        });
         cfgCard.addView(bootCheck, lpMatchWrap(0, 0, 0, dp(8)));
 
         Button saveBtn = makeButton("Сохранить и перезапустить", ACCENT, ACCENT_TEXT);
@@ -276,6 +313,9 @@ public final class MainActivity extends Activity {
                 }
                 ServerPrefs.setPort(MainActivity.this, port);
                 ServerPrefs.setPassword(MainActivity.this, pass);
+                ServerPrefs.setTunnelEnabled(MainActivity.this, tunnelCheck.isChecked());
+                ServerPrefs.setTunnelToken(MainActivity.this, tunnelTokenInput.getText().toString());
+                ServerPrefs.setCustomPublicUrl(MainActivity.this, customUrlInput.getText().toString());
                 ServerPrefs.setAutoStartOnBoot(MainActivity.this, bootCheck.isChecked());
                 PultServerService.restart(MainActivity.this);
                 toast("Сохранено, перезапуск…");
@@ -311,7 +351,6 @@ public final class MainActivity extends Activity {
     private void updateUi() {
         String st = PultServerService.currentState;
         int port = PultServerService.activePort > 0 ? PultServerService.activePort : ServerPrefs.getPort(this);
-        String primary = primaryUrl();
 
         if (PultServerService.STATE_RUNNING.equals(st)) {
             statusPill.setText("● Работает");
@@ -340,21 +379,56 @@ public final class MainActivity extends Activity {
             toggleBtn.setText("Старт");
         }
 
-        lanUrlView.setText(primary);
-        localUrlView.setText("Локально: http://127.0.0.1:" + port);
+        String ts = PultServerService.tunnelState;
+        String pub = PultServerService.publicUrl;
+        if (PultServerService.TUNNEL_ONLINE.equals(ts) && pub != null && !pub.isEmpty()) {
+            tunnelPill.setText("● Интернет");
+            tunnelPill.setTextColor(OK_TEXT);
+            tunnelPill.setBackground(roundRect(OK_BG, OK_TEXT, dp(20)));
+            publicUrlView.setText(pub);
+            publicUrlView.setTextColor(ACCENT);
+        } else if (PultServerService.TUNNEL_ONLINE.equals(ts)) {
+            tunnelPill.setText("● Интернет");
+            tunnelPill.setTextColor(OK_TEXT);
+            tunnelPill.setBackground(roundRect(OK_BG, OK_TEXT, dp(20)));
+            publicUrlView.setText("Постоянный туннель подключён");
+            publicUrlView.setTextColor(ACCENT);
+        } else if (PultServerService.TUNNEL_CONNECTING.equals(ts)) {
+            tunnelPill.setText("Туннель…");
+            tunnelPill.setTextColor(WARN_TEXT);
+            tunnelPill.setBackground(roundRect(WARN_BG, WARN_TEXT, dp(20)));
+            publicUrlView.setText("Подключение к Cloudflare…");
+            publicUrlView.setTextColor(WARN_TEXT);
+        } else if (PultServerService.TUNNEL_ERROR.equals(ts)) {
+            tunnelPill.setText("Ошибка");
+            tunnelPill.setTextColor(ERR_TEXT);
+            tunnelPill.setBackground(roundRect(ERR_BG, ERR_TEXT, dp(20)));
+            publicUrlView.setText("Туннель недоступен");
+            publicUrlView.setTextColor(ERR_TEXT);
+        } else {
+            tunnelPill.setText("Выкл");
+            tunnelPill.setTextColor(MUTED);
+            tunnelPill.setBackground(roundRect(INPUT_BG, BORDER, dp(20)));
+            publicUrlView.setText(ServerPrefs.isTunnelEnabled(this) ? "Ожидает старта сервера…" : "Доступ только в Wi-Fi");
+            publicUrlView.setTextColor(MUTED);
+        }
+
+        localUrlView.setText("Wi-Fi: " + lanUrl() + " · Локально: http://127.0.0.1:" + port);
 
         String err = PultServerService.lastError;
-        if (err != null && !err.isEmpty()) {
-            errorView.setText(err);
+        String tErr = PultServerService.tunnelError;
+        String combinedErr = (err != null && !err.isEmpty()) ? err : (tErr != null ? tErr : "");
+        if (!combinedErr.isEmpty()) {
+            errorView.setText(combinedErr);
             errorView.setVisibility(View.VISIBLE);
         } else {
             errorView.setVisibility(View.GONE);
         }
 
         String logs = PultServerService.getLogsText();
-        if (logs.length() != lastLogLen || (!lastScrolledRunning && PultServerService.STATE_RUNNING.equals(st))) {
+        if (logs.length() != lastLogLen || (!lastScrolledRunning && PultServerService.TUNNEL_ONLINE.equals(ts))) {
             lastLogLen = logs.length();
-            lastScrolledRunning = PultServerService.STATE_RUNNING.equals(st);
+            lastScrolledRunning = PultServerService.TUNNEL_ONLINE.equals(ts);
             logView.setText(logs);
             logScroll.post(new Runnable() {
                 @Override
@@ -365,7 +439,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private String primaryUrl() {
+    private String lanUrl() {
         List<String> urls = PultServerService.activeUrls;
         if (urls != null && !urls.isEmpty()) return urls.get(0);
         int port = ServerPrefs.getPort(this);
@@ -418,10 +492,10 @@ public final class MainActivity extends Activity {
         EditText et = new EditText(this);
         et.setText(value);
         et.setTextColor(TEXT);
-        et.setTextSize(14f);
+        et.setTextSize(13.5f);
         et.setSingleLine(true);
         et.setBackground(roundRect(INPUT_BG, BORDER, dp(10)));
-        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        et.setPadding(dp(12), dp(9), dp(12), dp(9));
         return et;
     }
 
@@ -430,10 +504,10 @@ public final class MainActivity extends Activity {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextColor(fgColor);
-        b.setTextSize(13f);
+        b.setTextSize(12.5f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setBackground(roundRect(bgColor, bgColor == BORDER ? Color.parseColor("#334155") : bgColor, dp(10)));
-        b.setPadding(dp(10), dp(10), dp(10), dp(10));
+        b.setPadding(dp(8), dp(9), dp(8), dp(9));
         return b;
     }
 

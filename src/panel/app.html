@@ -2992,6 +2992,8 @@
       function bestServerOrigin() {
         const h = (location.hostname || "").toLowerCase();
         const isLocal = h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
+        if (location.protocol === "https:" && !isLocal) return location.origin;
+        if (state.me && state.me.publicUrl) return state.me.publicUrl;
         if (isLocal && state.me && state.me.lanOrigin) return state.me.lanOrigin;
         return location.origin;
       }
@@ -3010,7 +3012,8 @@
           const purl = document.getElementById("purl");
           const hint = document.getElementById("purl-hint");
           const best = bestServerOrigin();
-          if (purl && purl.value === location.origin && best !== location.origin) {
+          const prevLan = (me && me.lanOrigin) || "";
+          if (purl && (purl.value === location.origin || (prevLan && purl.value === prevLan)) && best !== purl.value) {
             purl.value = best;
             if (hint) hint.textContent = buildCleartextHintText(best);
           }
