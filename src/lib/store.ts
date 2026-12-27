@@ -426,7 +426,7 @@ export async function applyHeartbeat(
       battery_temp_c = coalesce($22, battery_temp_c),
       p2p_endpoint = coalesce($23, p2p_endpoint),
       host_package = coalesce($24, host_package),
-      token_enc = case when coalesce(token_enc, '') = '' and $25 is not null then $25 else token_enc end
+      token_enc = case when coalesce(token_enc, '') = '' and nullif($25::text, '') is not null then $25::text else token_enc end
      where id = $1
      returning user_id`,
     [
