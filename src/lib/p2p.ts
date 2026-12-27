@@ -19,7 +19,84 @@ const INVITE_PREFIX = "pult-p2p://";
 const p2pGlobal = globalThis as unknown as {
   pultServerUdpBeaconStarted?: boolean;
   pultAutoDiscoveryAt?: Map<string, number>;
+  pultUnreachableP2pEndpoints?: Map<string, number>;
 };
+
+const P2P_UNREACHABLE_TTL_MS = 120_000;
+
+function unreachableMap(): Map<string, number> {
+  p2pGlobal.pultUnreachableP2pEndpoints ??= new Map<string, number>();
+  return p2pGlobal.pultUnreachableP2pEndpoints;
+}
+
+function isEndpointTemporarilyUnreachable(endpoint: string): boolean {
+  const map = unreachableMap();
+  const until = map.get(endpoint);
+  if (!until) return false;
+  if (Date.now() < until) return true;
+  map.delete(endpoint);
+  return false;
+}
+
+function markEndpointUnreachable(endpoint: string): void {
+  unreachableMap().set(endpoint, Date.now() + P2P_UNREACHABLE_TTL_MS);
+}
+
+function clearEndpointUnreachable(endpoint: string): void {
+  unreachableMap().delete(endpoint);
+}
+
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+export function isLikelyReachableDirectEndpoint(endpoint: string): boolean {
+  let host = "";
+  try {
+    host = new URL(endpoint).hostname.trim().toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!host) return false;
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1") return true;
+  const target = parseIpv4Octets(host);
+  if (!target) return true; // domain names or IPv6
+
+  const [a, b] = target;
+  const is192 = a === 192 && b === 168;
+  const is10 = a === 10;
+  const is172 = a === 172 && b >= 16 && b <= 31;
+  const is169 = a === 169 && b === 254;
+  const isTailscale = a === 100 && b >= 64 && b <= 127;
+  if (!is192 && !is10 && !is172 && !is169 && !isTailscale) {
+    return true; // public IPv4
+  }
+
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    if (!list) continue;
+    for (const info of list) {
+      if (!info || info.internal || info.family !== "IPv4") continue;
+      const local = parseIpv4Octets(info.address);
+      if (!local) continue;
+      if (is192 && local[0] === 192 && local[1] === 168 && local[2] === target[2]) return true;
+      if (is10 && local[0] === 10 && local[1] === target[1]) return true;
+      if (is172 && local[0] === 172 && local[1] === target[1]) return true;
+      if (is169 && local[0] === 169 && local[1] === 254) return true;
+      if (isTailscale && local[0] === 100 && local[1] >= 64 && local[1] <= 127) return true;
+    }
+  }
+  return false;
+}
 
 type P2pNodeRow = {
   user_id: string;
@@ -647,7 +724,14 @@ export async function tryDirectP2PCommand(
   payload: Record<string, unknown>,
 ): Promise<{ delivered: boolean; latencyMs?: number }> {
   const endpoint = (device.p2p_endpoint || "").trim().replace(/\/+$/, "");
-  if (!endpoint || !isSafeP2pPeerUrl(endpoint)) return { delivered: false };
+  if (
+    !endpoint ||
+    !isSafeP2pPeerUrl(endpoint) ||
+    !isLikelyReachableDirectEndpoint(endpoint) ||
+    isEndpointTemporarilyUnreachable(endpoint)
+  ) {
+    return { delivered: false };
+  }
 
   const cfg = await ensureNodeRow(userId);
   if (!cfg.direct_enabled) return { delivered: false };
@@ -655,7 +739,7 @@ export async function tryDirectP2PCommand(
   const bodyStr = JSON.stringify({ id: commandId, type, payload });
   const ts = String(Math.floor(Date.now() / 1000));
   const sig = createHmac("sha256", device.token_hash).update(`${ts}:${bodyStr}`, "utf8").digest("hex");
-  const timeoutMs = type === "screenshot" || type === "ui_tree" || type === "install_app" ? 15_000 : 5_000;
+  const timeoutMs = type === "screenshot" || type === "ui_tree" || type === "install_app" ? 6_000 : 2_000;
   const started = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error("p2p_timeout")), timeoutMs);
@@ -686,8 +770,10 @@ export async function tryDirectP2PCommand(
       _latencyMs: latencyMs,
     };
     await completeCommandDirect(commandId, { exitCode, stdout, stderr, payload: resultPayload });
+    clearEndpointUnreachable(endpoint);
     return { delivered: true, latencyMs };
   } catch {
+    markEndpointUnreachable(endpoint);
     ensureAutoDiscovery(userId);
     return { delivered: false };
   } finally {
@@ -705,13 +791,20 @@ export async function tryDirectP2PScreenFrame(
   opts?: { quality?: number; maxWidth?: number },
 ): Promise<{ fileId: string; latencyMs: number } | null> {
   const endpoint = (device.p2p_endpoint || "").trim().replace(/\/+$/, "");
-  if (!endpoint || !isSafeP2pPeerUrl(endpoint)) return null;
+  if (
+    !endpoint ||
+    !isSafeP2pPeerUrl(endpoint) ||
+    !isLikelyReachableDirectEndpoint(endpoint) ||
+    isEndpointTemporarilyUnreachable(endpoint)
+  ) {
+    return null;
+  }
 
   const cfg = await ensureNodeRow(userId);
   if (!cfg.direct_enabled) return null;
 
-  const quality = Math.max(30, Math.min(90, Math.round(Number(opts?.quality) || 60)));
-  const maxWidth = Math.max(240, Math.min(1080, Math.round(Number(opts?.maxWidth) || 640)));
+  const quality = Math.max(30, Math.min(90, Math.round(Number(opts?.quality) || 55)));
+  const maxWidth = Math.max(240, Math.min(1080, Math.round(Number(opts?.maxWidth) || 540)));
   const bodyStr = JSON.stringify({
     id: `live_${Date.now()}`,
     type: "screenshot",
@@ -721,7 +814,7 @@ export async function tryDirectP2PScreenFrame(
   const sig = createHmac("sha256", device.token_hash).update(`${ts}:${bodyStr}`, "utf8").digest("hex");
   const started = Date.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("p2p_frame_timeout")), 12_000);
+  const timer = setTimeout(() => controller.abort(new Error("p2p_frame_timeout")), 3_000);
 
   try {
     const res = await fetch(`${endpoint}/p2p/exec`, {
@@ -746,8 +839,10 @@ export async function tryDirectP2PScreenFrame(
     if (exitCode !== 0 || !fileId) return null;
     await setScreenshot(device.id, fileId);
     await sql(`update devices set last_heartbeat_at = now() where id = $1`, [device.id]);
+    clearEndpointUnreachable(endpoint);
     return { fileId, latencyMs };
   } catch {
+    markEndpointUnreachable(endpoint);
     ensureAutoDiscovery(userId);
     return null;
   } finally {

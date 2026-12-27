@@ -44,6 +44,8 @@ public final class PultAccessibilityService extends AccessibilityService {
     private static final int ACTION_SET_TEXT = 0x200000;
     private static final String ARG_SET_TEXT = "ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE";
 
+    private static final long MIN_SHOT_INTERVAL_MS = 1020L;
+    private static volatile long lastShotSuccessMs = 0L;
     private static volatile PultAccessibilityService instance;
 
     protected void onServiceConnected() {
@@ -97,18 +99,34 @@ public final class PultAccessibilityService extends AccessibilityService {
             final int[] outDims) {
         PultAccessibilityService svc = instance;
         if (svc == null || Build.VERSION.SDK_INT < 30) return null;
+        long elapsed = System.currentTimeMillis() - lastShotSuccessMs;
+        if (lastShotSuccessMs > 0L && elapsed >= 0L && elapsed < MIN_SHOT_INTERVAL_MS) {
+            try {
+                Thread.sleep(MIN_SHOT_INTERVAL_MS - elapsed);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
         AtomicInteger errRef = new AtomicInteger(0);
         byte[] first = takeScreenshotOnce(svc, wantJpeg, quality, maxWidth, outDims, errRef);
-        if (first != null && first.length > 0) return first;
+        if (first != null && first.length > 0) {
+            lastShotSuccessMs = System.currentTimeMillis();
+            return first;
+        }
         if (errRef.get() == 3) { // ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
             try {
-                Thread.sleep(1100L);
+                Thread.sleep(MIN_SHOT_INTERVAL_MS);
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
                 return null;
             }
             errRef.set(0);
-            return takeScreenshotOnce(svc, wantJpeg, quality, maxWidth, outDims, errRef);
+            byte[] retry = takeScreenshotOnce(svc, wantJpeg, quality, maxWidth, outDims, errRef);
+            if (retry != null && retry.length > 0) {
+                lastShotSuccessMs = System.currentTimeMillis();
+            }
+            return retry;
         }
         return null;
     }

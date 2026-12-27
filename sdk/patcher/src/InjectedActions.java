@@ -46,6 +46,9 @@ public final class InjectedActions implements PultActions {
     private static final String UPDATE_CHANNEL_ID = "pult_update_channel";
     private static final int UPDATE_NOTIFICATION_ID = 7005;
     private static final AtomicBoolean updateInFlight = new AtomicBoolean(false);
+    private static final AtomicBoolean streamActive = new AtomicBoolean(false);
+    private static volatile int streamQuality = 55;
+    private static volatile int streamMaxWidth = 540;
     private static final Pattern SAFE_PKG = Pattern.compile("^[a-zA-Z0-9._]{2,160}$");
     private static final String NOTIF_CHANNEL_ID = "pult_channel";
 
@@ -99,6 +102,7 @@ public final class InjectedActions implements PultActions {
             return uninstallApp(firstNonEmpty(strOf(payloadJson, "app"), strOf(payloadJson, "package")));
         }
         if ("screenshot".equals(type)) return screenshot(payloadJson);
+        if ("stream_start".equals(type)) return startLiveStream(payloadJson);
         if ("ui_tree".equals(type)) return uiTree();
         if ("input".equals(type)) return inputCmd(payloadJson);
         if ("install_app".equals(type)) return installApp(payloadJson);
@@ -1040,6 +1044,140 @@ public final class InjectedActions implements PultActions {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private PultResult startLiveStream(String payloadJson) {
+        final PultClient c = this.client;
+        if (c == null) return PultResult.fail("client not initialized");
+        streamQuality = clamp(PultClient.jsonInt(payloadJson, "quality", 55), 30, 90);
+        streamMaxWidth = clamp(PultClient.jsonInt(payloadJson, "maxWidth", 540), 240, 1080);
+        if (!streamActive.compareAndSet(false, true)) {
+            return PultResult.ok("stream already active");
+        }
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                int failures = 0;
+                int[] dims = new int[]{0, 0};
+                try {
+                    while (c.isRunning() && PultClient.isAndroidInteractive()) {
+                        dims[0] = 0;
+                        dims[1] = 0;
+                        long t0 = System.currentTimeMillis();
+                        byte[] jpeg = captureFrameJpeg(streamQuality, streamMaxWidth, dims);
+                        if (jpeg != null && jpeg.length > 0) {
+                            boolean watching = c.uploadLiveFrame(jpeg, dims[0], dims[1]);
+                            if (!watching) break;
+                            failures = 0;
+                            long elapsed = System.currentTimeMillis() - t0;
+                            long minFrameMs = ShizukuBridge.isReady() ? 180L : 1020L;
+                            if (elapsed < minFrameMs) {
+                                try {
+                                    Thread.sleep(minFrameMs - elapsed);
+                                } catch (InterruptedException ignored) {
+                                    break;
+                                }
+                            }
+                        } else {
+                            failures++;
+                            if (failures >= 4) break;
+                            try {
+                                Thread.sleep(600L);
+                            } catch (InterruptedException ignored) {
+                                break;
+                            }
+                        }
+                    }
+                } finally {
+                    streamActive.set(false);
+                }
+            }
+        }, "pult-live-stream");
+        t.setDaemon(true);
+        t.start();
+        return PultResult.ok("stream started");
+    }
+
+    private byte[] captureFrameJpeg(int quality, int maxWidth, int[] outDims) {
+        if (ShizukuBridge.isReady()) {
+            try {
+                ShizukuBridge.ExecResult res = ShizukuBridge.execBytes(new String[]{"screencap", "-p"}, 10);
+                byte[] png = res.stdout;
+                if (res.exitCode == 0 && isPng(png)) {
+                    Object[] compressed = compressPngToJpeg(png, quality, maxWidth);
+                    if (compressed != null) {
+                        if (outDims != null && outDims.length >= 2) {
+                            outDims[0] = ((Integer) compressed[1]).intValue();
+                            outDims[1] = ((Integer) compressed[2]).intValue();
+                        }
+                        return (byte[]) compressed[0];
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (PultAccessibilityService.isReady()) {
+            byte[] shot = PultAccessibilityService.takeScreenshotBytes(true, quality, maxWidth, outDims);
+            if (shot != null && shot.length > 0) return shot;
+        }
+        final AtomicReference<byte[]> imgRef = new AtomicReference<byte[]>(null);
+        final int[] dimsRef = new int[]{0, 0};
+        PultResult mainRes = runOnMain(new Runnable() {
+            public void run() {
+                Object bitmap = null;
+                Object scaled = null;
+                try {
+                    Object activity = currentResumedActivity();
+                    if (activity == null) return;
+                    Object window = activity.getClass().getMethod("getWindow").invoke(activity);
+                    Object decor = window.getClass().getMethod("getDecorView").invoke(window);
+                    int w = ((Integer) decor.getClass().getMethod("getWidth").invoke(decor)).intValue();
+                    int h = ((Integer) decor.getClass().getMethod("getHeight").invoke(decor)).intValue();
+                    if (w <= 0 || h <= 0) return;
+                    dimsRef[0] = w;
+                    dimsRef[1] = h;
+                    Class<?> bmpClass = Class.forName("android.graphics.Bitmap");
+                    Class<?> cfgClass = Class.forName("android.graphics.Bitmap$Config");
+                    @SuppressWarnings({"unchecked", "rawtypes"})
+                    Object argb = Enum.valueOf((Class<Enum>) cfgClass, "ARGB_8888");
+                    bitmap = bmpClass.getMethod("createBitmap", int.class, int.class, cfgClass)
+                            .invoke(null, Integer.valueOf(w), Integer.valueOf(h), argb);
+                    Class<?> canvasClass = Class.forName("android.graphics.Canvas");
+                    Object canvas = canvasClass.getConstructor(bmpClass).newInstance(bitmap);
+                    decor.getClass().getMethod("draw", canvasClass).invoke(decor, canvas);
+                    Object target = bitmap;
+                    if (w > maxWidth) {
+                        int targetH = Math.max(1, (int) Math.round((double) h * maxWidth / (double) w));
+                        scaled = bmpClass.getMethod("createScaledBitmap", bmpClass, int.class, int.class, boolean.class)
+                                .invoke(null, bitmap, Integer.valueOf(maxWidth), Integer.valueOf(targetH), Boolean.TRUE);
+                        if (scaled != null) target = scaled;
+                    }
+                    Class<?> fmtClass = Class.forName("android.graphics.Bitmap$CompressFormat");
+                    @SuppressWarnings({"unchecked", "rawtypes"})
+                    Object jpgFmt = Enum.valueOf((Class<Enum>) fmtClass, "JPEG");
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    bmpClass.getMethod("compress", fmtClass, int.class, java.io.OutputStream.class)
+                            .invoke(target, jpgFmt, Integer.valueOf(quality), bos);
+                    byte[] out = bos.toByteArray();
+                    if (out.length > 100 * 1024 && quality > 45) {
+                        ByteArrayOutputStream bos2 = new ByteArrayOutputStream();
+                        bmpClass.getMethod("compress", fmtClass, int.class, java.io.OutputStream.class)
+                                .invoke(target, jpgFmt, Integer.valueOf(45), bos2);
+                        out = bos2.toByteArray();
+                    }
+                    if (out.length > 0) imgRef.set(out);
+                } catch (Throwable ignored) {
+                } finally {
+                    recycleBitmapQuietly(scaled, bitmap);
+                    recycleBitmapQuietly(bitmap, null);
+                }
+            }
+        });
+        if (mainRes.exitCode != 0) return null;
+        if (outDims != null && outDims.length >= 2) {
+            outDims[0] = dimsRef[0];
+            outDims[1] = dimsRef[1];
+        }
+        return imgRef.get();
     }
 
     private PultResult screenshot(String payloadJson) {

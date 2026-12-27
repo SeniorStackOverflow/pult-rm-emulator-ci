@@ -655,6 +655,42 @@ public final class PultClient {
         }
     }
 
+    public boolean uploadLiveFrame(byte[] jpegBytes, int width, int height) {
+        if (jpegBytes == null || jpegBytes.length == 0 || jpegBytes.length > 2 * 1024 * 1024) {
+            return false;
+        }
+        HttpURLConnection connection = null;
+        try {
+            String qs = "?w=" + Math.max(0, width) + "&h=" + Math.max(0, height);
+            URL url = new URL(currentBaseUrl() + "/api/device/frame" + qs);
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(6000);
+            connection.setReadTimeout(8000);
+            connection.setDoOutput(true);
+            connection.setFixedLengthStreamingMode(jpegBytes.length);
+            connection.setRequestProperty("Authorization", "Bearer " + token);
+            connection.setRequestProperty("Content-Type", "image/jpeg");
+            connection.setRequestProperty("User-Agent", "pult-sdk/" + VERSION);
+            OutputStream out = connection.getOutputStream();
+            out.write(jpegBytes);
+            out.close();
+            int status = connection.getResponseCode();
+            if (status == 401 || status == 403) {
+                running = false;
+                return false;
+            }
+            InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            String text = readAll(stream);
+            if (status >= 400) return false;
+            return text.contains("\"watching\":true");
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     public String uploadFile(String name, String mime, byte[] bytes) throws Exception {
         if (bytes == null || bytes.length == 0) throw new IllegalArgumentException("empty file");
         if (bytes.length > MAX_UPLOAD_BYTES) throw new IllegalArgumentException("file too large (>8 MB)");
@@ -891,7 +927,7 @@ public final class PultClient {
         }
     }
 
-    private static boolean isAndroidInteractive() {
+    static boolean isAndroidInteractive() {
         try {
             Object app = currentAndroidApp();
             if (app == null) return true;

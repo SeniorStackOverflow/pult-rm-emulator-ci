@@ -67,6 +67,7 @@ public final class Injected {
                     if (PultP2PNode.isRunning()) {
                         set.add("p2p_direct");
                     }
+                    set.add("stream_push");
                     return set.toArray(new String[set.size()]);
                 }
             });

@@ -26,6 +26,7 @@ export const COMMAND_TYPES = [
   "request_permissions",
   "ui_tree",
   "self_update",
+  "stream_start",
 ] as const;
 
 export type CommandType = (typeof COMMAND_TYPES)[number];

@@ -2633,6 +2633,7 @@
       let liveStreamLastObjectUrl = "";
       let liveFrameApplySeq = 0;
       let liveStreamLastFrameAt = 0;
+      let liveStreamLastSeq = 0;
       let liveScreenOffscreen = false;
       let liveScreenObserver = null;
       let pointerTrack = null;
@@ -3578,6 +3579,7 @@
           liveStreamAbort = null;
         }
         state.liveScreenInFlightCmdId = "";
+        liveStreamLastSeq = 0;
       }
 
       function canRunLiveScreen() {
@@ -3609,8 +3611,9 @@
         liveStreamAbort = controller;
         const started = performance.now();
         try {
+          const qs = "quality=55&maxWidth=540&afterSeq=" + encodeURIComponent(String(liveStreamLastSeq || 0));
           const res = await fetch(
-            "/api/panel/devices/" + encodeURIComponent(targetDeviceId) + "/frame?quality=60&maxWidth=640",
+            "/api/panel/devices/" + encodeURIComponent(targetDeviceId) + "/frame?" + qs,
             {
               method: "GET",
               credentials: "same-origin",
@@ -3627,11 +3630,13 @@
             const hdrLatency = Number(res.headers.get("x-pult-latency-ms") || 0);
             const hdrTransport = res.headers.get("x-pult-transport") || "";
             const hdrFileId = res.headers.get("x-pult-file-id") || "";
+            const hdrSeq = Number(res.headers.get("x-pult-frame-seq") || 0);
+            if (hdrSeq > 0) liveStreamLastSeq = hdrSeq;
             state.liveStreamLatencyMs = hdrLatency > 0 ? hdrLatency : elapsed;
             state.liveStreamTransport = hdrTransport;
             const now = performance.now();
             if (liveStreamLastFrameAt > 0) {
-              const dt = Math.max(100, now - liveStreamLastFrameAt);
+              const dt = Math.max(50, now - liveStreamLastFrameAt);
               const instFps = 1000 / dt;
               state.liveStreamFps = state.liveStreamFps > 0
                 ? (state.liveStreamFps * 0.65 + instFps * 0.35)
@@ -3646,19 +3651,17 @@
             const objectUrl = URL.createObjectURL(blob);
             await applyLiveFrameUrl(objectUrl);
             if (canRunLiveScreen()) {
-              const delay = elapsed < 450 ? 150 : (elapsed < 1200 ? 350 : 500);
+              const delay = elapsed < 180 ? 50 : 25;
               liveScreenTimer = setTimeout(triggerLiveScreenshot, delay);
             }
           } else if (res.status === 202) {
             const data = await res.json().catch(function () { return {}; });
             if (state.deviceId !== targetDeviceId || !state.liveScreenEnabled || currentPath() !== "/control") return;
-            if (data && data.commandId) {
-              state.liveScreenInFlightCmdId = data.commandId;
-              state.liveStreamTransport = data.transport || "relay";
-              updateStreamHud();
-              scheduleLiveScreenFallbackPoll();
-            } else if (canRunLiveScreen()) {
-              liveScreenTimer = setTimeout(triggerLiveScreenshot, 1200);
+            state.liveScreenInFlightCmdId = "";
+            if (data && data.transport) state.liveStreamTransport = data.transport;
+            updateStreamHud();
+            if (canRunLiveScreen()) {
+              liveScreenTimer = setTimeout(triggerLiveScreenshot, 250);
             }
           } else if (res.status === 409) {
             state.liveStreamState = "paused";
@@ -3731,7 +3734,7 @@
             }
             updateStreamHud();
             if (!liveScreenTimer && canRunLiveScreen()) {
-              liveScreenTimer = setTimeout(triggerLiveScreenshot, 450);
+              liveScreenTimer = setTimeout(triggerLiveScreenshot, 60);
             }
           }
         } else if (!liveScreenTimer && !liveScreenPosting) {

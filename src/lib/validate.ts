@@ -247,6 +247,18 @@ export function validateCommandPayload(type: CommandType, payload: Record<string
     if (payload.force === true) out.force = true;
     return out;
   }
+  if (type === "stream_start") {
+    const out: Record<string, unknown> = {};
+    if (payload.quality !== undefined) {
+      const q = asInt(payload.quality, 30, 90);
+      if (q !== null) out.quality = q;
+    }
+    if (payload.maxWidth !== undefined) {
+      const mw = asInt(payload.maxWidth, 240, 1080);
+      if (mw !== null) out.maxWidth = mw;
+    }
+    return out;
+  }
   return {};
 }
 
