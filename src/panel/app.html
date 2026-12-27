@@ -3611,9 +3611,8 @@
         liveStreamAbort = controller;
         const started = performance.now();
         try {
-          const qs = "quality=55&maxWidth=540&afterSeq=" + encodeURIComponent(String(liveStreamLastSeq || 0));
           const res = await fetch(
-            "/api/panel/devices/" + encodeURIComponent(targetDeviceId) + "/frame?" + qs,
+            "/api/panel/devices/" + encodeURIComponent(targetDeviceId) + "/frame?quality=55&maxWidth=540&afterSeq=" + encodeURIComponent(String(liveStreamLastSeq || 0)),
             {
               method: "GET",
               credentials: "same-origin",
