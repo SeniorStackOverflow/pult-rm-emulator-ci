@@ -89,3 +89,5 @@ Pult is built for **developer-owned devices and authorized testing only**. The S
 ## License
 
 [MIT](LICENSE) © 2026 Andrei Gomonov
+
+Third-party tools, fonts, and dependency licenses are listed in [NOTICE](NOTICE).

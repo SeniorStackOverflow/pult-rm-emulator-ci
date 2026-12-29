@@ -87,3 +87,5 @@ npm run test:e2e                                  # сценарии с harness 
 ## Лицензия
 
 [MIT](LICENSE) © 2026 Andrei Gomonov
+
+Сторонние инструменты, шрифты и лицензии зависимостей перечислены в [NOTICE](NOTICE).
