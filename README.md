@@ -47,7 +47,7 @@ flowchart LR
 | Headless Android SDK 1.3.0 | Release AAR, no Shizuku, no `SYSTEM_ALERT_WINDOW`, no permission popups on launch; Accessibility + NotificationListener + optional local Wireless ADB |
 | Diagnostics | `PultSDK.diagnose()` with OEM-specific hints and `PultSDK.can()` capability checks |
 | Reliability | 256-entry command dedupe; `ConnectivityManager.NetworkCallback` puts polling to sleep offline and wakes it instantly when the network returns |
-| Distribution | `maven-publish` coordinates `bot.grok:pult-sdk-android:1.3.0` |
+| Distribution | `maven-publish` coordinates `dev.pult:pult-sdk-android:1.3.0` |
 | Embeddable Java client | Source client in [`sdk/android/`](sdk/android) (`PultClient.java`, `PultActions.java`, sample app) |
 | APK patcher | Inject the client into a finished APK you control: [`sdk/patcher/`](sdk/patcher) (hook, INTERNET, rebuild, zipalign, sign) |
 | Companion bridges | Termux agent `companion/pult_agent.py`, ADB/IDB host bridge `companion/bridge_agent.py`, `companion/install.sh` |

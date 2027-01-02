@@ -3,10 +3,10 @@ plugins {
 }
 
 android {
-    namespace "bot.grok.pult.sample"
+    namespace "dev.pult.sdk.sample"
     compileSdk 35
     defaultConfig {
-        applicationId "bot.grok.pult.sample"
+        applicationId "dev.pult.sdk.sample"
         minSdk 28
         targetSdk 35
         versionCode 1
@@ -28,7 +28,7 @@ tasks.register("copySdk", Copy) {
         include "PultClient.java"
         include "PultActions.java"
     }
-    into "$buildDir/sdk/bot/grok/pult"
+    into "$buildDir/sdk/dev/pult/sdk"
 }
 preBuild.dependsOn("copySdk")
 

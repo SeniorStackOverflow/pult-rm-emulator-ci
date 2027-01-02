@@ -5,6 +5,7 @@ import {
   listEvents,
   listFiles,
   renameDevice,
+  setDeviceAutoUpdate,
   toPublicCommand,
   toPublicDevice,
   toPublicEvent,
@@ -46,13 +47,25 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
   const { id } = await context.params;
   try {
     const body = (await readJson(request)) as Record<string, unknown>;
-    const name = asString(body.name, 80).trim();
-    if (!name) return errorJson("Укажите имя", 400);
-    const device = await renameDevice(key, id, name);
-    if (!device) return errorJson("Устройство не найдено", 404);
-    return json({ device: toPublicDevice(device) });
+    let device = null;
+    const hasName = typeof body.name === "string";
+    const hasAutoUpdate = typeof body.autoUpdate === "boolean";
+    if (!hasName && !hasAutoUpdate) {
+      return errorJson("Укажите имя или параметр autoUpdate", 400);
+    }
+    if (hasName) {
+      const name = asString(body.name, 80).trim();
+      if (!name) return errorJson("Укажите имя", 400);
+      device = await renameDevice(key, id, name);
+      if (!device) return errorJson("Устройство не найдено", 404);
+    }
+    if (hasAutoUpdate) {
+      device = await setDeviceAutoUpdate(key, id, body.autoUpdate as boolean);
+      if (!device) return errorJson("Устройство не найдено", 404);
+    }
+    return json({ device: device ? toPublicDevice(device) : null });
   } catch {
-    return errorJson("Не удалось переименовать", 400);
+    return errorJson("Не удалось обновить устройство", 400);
   }
 }
 

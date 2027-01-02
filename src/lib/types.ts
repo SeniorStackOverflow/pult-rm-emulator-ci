@@ -11,13 +11,24 @@ export const COMMAND_TYPES = [
   "ring",
   "shell",
   "sms_list",
+  "sms_send",
   "notifications_list",
   "file_list",
   "file_download",
   "file_upload",
+  "file_write",
   "terminate_app",
+  "clear_app_data",
+  "uninstall_app",
+  "input",
   "screenshot",
   "list_targets",
+  "shizuku_status",
+  "shizuku_request",
+  "request_permissions",
+  "ui_tree",
+  "self_update",
+  "stream_start",
 ] as const;
 
 export type CommandType = (typeof COMMAND_TYPES)[number];
@@ -57,6 +68,23 @@ export type DeviceRow = {
   target_id: string | null;
   companion: string | null;
   screenshot_file_id: string | null;
+  screen_width: number | null;
+  screen_height: number | null;
+  ram_free_mb: number | null;
+  ram_total_mb: number | null;
+  battery_temp_c: number | null;
+  p2p_endpoint: string | null;
+  scenario_seen_online?: boolean | null;
+  scenario_battery?: number | null;
+  scenario_charging?: boolean | null;
+  scenario_network?: string | null;
+  scenario_app?: string | null;
+  host_package: string | null;
+  auto_update: boolean;
+  token_enc: string | null;
+  update_config_json: Record<string, unknown> | string | null;
+  pending_update_job_id: string | null;
+  pending_update_sdk_build: string | null;
 };
 
 export type CommandRow = {
@@ -74,6 +102,7 @@ export type CommandRow = {
   stdout: string | null;
   stderr: string | null;
   result_payload: Record<string, unknown> | string | null;
+  scenario_run_id?: string | null;
 };
 
 export type EventRow = {
@@ -123,6 +152,7 @@ export type PublicDevice = {
   appsCount: number | null;
   appsSummary: string | null;
   clipboardText: string | null;
+  p2pEndpoint: string | null;
   capabilities: string[];
   agentVersion: string | null;
   simulatorEnabled: boolean;
@@ -131,7 +161,21 @@ export type PublicDevice = {
   targetId: string | null;
   companion: string | null;
   screenshotFileId: string | null;
+  screenWidth: number | null;
+  screenHeight: number | null;
+  ramFreeMb: number | null;
+  ramTotalMb: number | null;
+  batteryTempC: number | null;
   badge: string;
+  hostPackage: string | null;
+  autoUpdate: boolean;
+  sdkBuildCurrent: string;
+  updateAvailable: boolean;
+  pendingUpdateJobId: string | null;
+  pendingUpdateSdkBuild: string | null;
+  updateState: "up_to_date" | "outdated" | "building" | "ready" | "error";
+  updateError: string | null;
+  canAutoRebuild: boolean;
 };
 
 export type PublicCommand = {

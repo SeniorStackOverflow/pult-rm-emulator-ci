@@ -1,4 +1,5 @@
 import { drainLocalCommands } from "@/lib/host-tools";
+import { tryDirectP2PCommand } from "@/lib/p2p";
 import { enqueueCommand, getOwnedDevice, listCommands, toPublicCommand } from "@/lib/store";
 import { asRecord, isCommandType, readJson, validateCommandPayload } from "@/lib/validate";
 import { requirePanel } from "@/lib/panel-auth";
@@ -32,6 +33,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     const command = await enqueueCommand(key, id, body.type, payload);
     if (device.kind === "simulator") await tickSimulator(key);
     if (device.kind === "target") await drainLocalCommands(device);
+    if (device.kind !== "simulator" && device.kind !== "target" && device.p2p_endpoint) {
+      await tryDirectP2PCommand(key, device, command.id, body.type, payload);
+    }
     const fresh = (await listCommands(key, id, 1))[0] ?? command;
     return json({ command: toPublicCommand(fresh) }, 201);
   } catch (error) {

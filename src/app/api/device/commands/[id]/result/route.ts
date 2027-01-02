@@ -1,5 +1,6 @@
 import { deviceUserId, requireDevice } from "@/lib/device-auth";
-import { finishCommandForActor, insertEvent, setClipboard, setScreenshot, toPublicCommand } from "@/lib/store";
+import { publishLiveFrame } from "@/lib/live-frames";
+import { finishCommandForActor, getOwnedFile, insertEvent, setClipboard, setScreenshot, toPublicCommand } from "@/lib/store";
 import { asInt, asRecord, asString, readJson } from "@/lib/validate";
 import { errorJson, json } from "@/lib/viewer";
 
@@ -22,7 +23,21 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       await setClipboard(finished.device_id, clipboard);
     }
     const screenshotId = asString(payload.fileId, 80);
-    if (finished.type === "screenshot" && screenshotId) await setScreenshot(finished.device_id, screenshotId);
+    if (finished.type === "screenshot" && screenshotId) {
+      await setScreenshot(finished.device_id, screenshotId);
+      const userId = deviceUserId(device);
+      getOwnedFile(userId, screenshotId)
+        .then((file) => {
+          if (!file || !file.content_b64) return;
+          publishLiveFrame(
+            finished.device_id,
+            Buffer.from(file.content_b64, "base64"),
+            file.mime || "image/jpeg",
+            { fileId: screenshotId, transport: "relay" },
+          );
+        })
+        .catch(() => {});
+    }
     const eventKind = asString(payload.eventKind, 40);
     if (eventKind === "clipboard" || eventKind === "file" || eventKind === "notification") {
       await insertEvent(

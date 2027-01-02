@@ -23,6 +23,11 @@ export type Device = {
   capabilities: string[];
   agentVersion: string | null;
   simulatorEnabled: boolean;
+  screenWidth: number | null;
+  screenHeight: number | null;
+  ramFreeMb: number | null;
+  ramTotalMb: number | null;
+  batteryTempC: number | null;
 };
 
 export type Command = {
@@ -87,8 +92,18 @@ export const COMMAND_LABELS: Record<string, string> = {
   ring: "Сигнал",
   shell: "Команда",
   sms_list: "SMS",
+  sms_send: "Отправить SMS",
   notifications_list: "Уведомления телефона",
   file_list: "Список файлов",
   file_download: "Скачать файл",
   file_upload: "Загрузить файл",
+  file_write: "Записать файл",
+  terminate_app: "Остановить приложение",
+  clear_app_data: "Очистить данные",
+  uninstall_app: "Удалить приложение",
+  input: "Ввод (экран/кнопки)",
+  screenshot: "Скриншот",
+  list_targets: "Список устройств",
+  shizuku_status: "Статус Shizuku",
+  shizuku_request: "Запрос Shizuku",
 };

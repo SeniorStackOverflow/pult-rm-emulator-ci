@@ -1,0 +1,31 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pult
+      POSTGRES_USER: pult
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pult-dev-password}
+    volumes:
+      - pult_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pult -d pult"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  pult:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://pult:${POSTGRES_PASSWORD:-pult-dev-password}@postgres:5432/pult
+      PULT_PANEL_PASSWORD: ${PULT_PANEL_PASSWORD:?Set PULT_PANEL_PASSWORD}
+      PULT_TRUST_PROXY: "1"
+    ports:
+      - "3000:3000"
+
+volumes:
+  pult_pgdata:

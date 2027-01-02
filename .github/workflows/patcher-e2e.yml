@@ -2,6 +2,8 @@ name: patcher-e2e
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
 
 jobs:
   android-patcher:
@@ -24,6 +26,16 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - name: Cache Gradle and patcher tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            /tmp/gradle-8.7
+            sdk/patcher/tools
+          key: patcher-deps-${{ runner.os }}-${{ hashFiles('sdk/patcher/patcher.py', 'sdk/android/sample/**/*.gradle') }}
+          restore-keys: |
+            patcher-deps-${{ runner.os }}-
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

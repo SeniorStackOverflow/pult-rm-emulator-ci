@@ -1,4 +1,4 @@
-package bot.grok.pult;
+package dev.pult.sdk;
 
 /**
  * Actions the host app agrees to perform for Пульт.
