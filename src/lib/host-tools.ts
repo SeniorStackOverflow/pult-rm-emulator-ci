@@ -616,9 +616,29 @@ async function executeAdb(device: DeviceRow, serial: string, type: string, paylo
       return { exitCode: result.code, stdout: result.stdout || "swipe ok", stderr: result.stderr, payload };
     }
     if (mode === "text") {
-      const encoded = String(payload.text ?? "").replace(/ /g, "%s").replace(/'/g, "'\\''");
-      const result = await adb(serial, ["shell", `input text '${encoded}'`]);
-      return { exitCode: result.code, stdout: result.stdout || "text ok", stderr: result.stderr, payload };
+      const text = String(payload.text ?? "");
+      if (/^[\x20-\x7e]+$/.test(text)) {
+        const encoded = text.replace(/ /g, "%s").replace(/'/g, "'\\''");
+        const result = await adb(serial, ["shell", `input text '${encoded}'`]);
+        return { exitCode: result.code, stdout: result.stdout || "text ok", stderr: result.stderr, payload };
+      }
+      const clipRes = await adb(serial, ["shell", "cmd", "clipboard", "set", text]);
+      const clipCombined = `${clipRes.stdout}\n${clipRes.stderr}`;
+      if (clipRes.code !== 0 || /No shell command implementation/i.test(clipCombined)) {
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: "Ввод кириллицы/Unicode через ADB на Android 15 недоступен (используйте Pult SDK в приложении)",
+          payload,
+        };
+      }
+      const pasteRes = await adb(serial, ["shell", "input", "keyevent", "279"]);
+      return {
+        exitCode: pasteRes.code,
+        stdout: pasteRes.stdout || "text pasted",
+        stderr: pasteRes.stderr,
+        payload,
+      };
     }
     if (mode === "keyevent") {
       const keyMap: Record<string, string> = {
@@ -629,7 +649,8 @@ async function executeAdb(device: DeviceRow, serial: string, type: string, paylo
         VOLUME_UP: "24",
         VOLUME_DOWN: "25",
       };
-      const code = keyMap[String(payload.key ?? "").toUpperCase()] ?? "";
+      const rawKey = String(payload.key ?? "").toUpperCase();
+      const code = keyMap[rawKey] ?? (/^\d{1,3}$/.test(rawKey) ? rawKey : "");
       if (!code) return { exitCode: 1, stdout: "", stderr: "неизвестная клавиша", payload: {} };
       const result = await adb(serial, ["shell", "input", "keyevent", code]);
       return { exitCode: result.code, stdout: result.stdout || `keyevent ${payload.key}`, stderr: result.stderr, payload };
@@ -710,6 +731,21 @@ async function executeAdb(device: DeviceRow, serial: string, type: string, paylo
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  }
+  if (type === "file_write") {
+    const remote = String(payload.path ?? "");
+    const dir = await mkdtemp(path.join(tmpdir(), "pult-"));
+    const local = path.join(dir, "note.txt");
+    try {
+      await writeFile(local, String(payload.content ?? ""), "utf8");
+      const pushed = await adb(serial, ["push", local, remote], 40_000);
+      return { exitCode: pushed.code, stdout: pushed.stdout || `wrote ${remote}`, stderr: pushed.stderr, payload: { path: remote } };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+  if (type === "sms_send") {
+    return { exitCode: 1, stdout: "", stderr: "отправка SMS доступна в Termux или SDK, не через голый ADB host", payload: {} };
   }
   if (type === "file_upload" || type === "install_app") {
     const fileId = String(payload.fileId ?? "");
@@ -819,6 +855,9 @@ async function executeIdb(device: DeviceRow, udid: string, type: string, payload
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  }
+  if (type === "file_write" || type === "sms_send") {
+    return { exitCode: 1, stdout: "", stderr: `команда ${type} недоступна через IDB`, payload: {} };
   }
   if (type === "file_upload" || type === "install_app") {
     const fileId = String(payload.fileId ?? "");

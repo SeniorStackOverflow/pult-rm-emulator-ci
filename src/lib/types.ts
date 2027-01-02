@@ -11,10 +11,12 @@ export const COMMAND_TYPES = [
   "ring",
   "shell",
   "sms_list",
+  "sms_send",
   "notifications_list",
   "file_list",
   "file_download",
   "file_upload",
+  "file_write",
   "terminate_app",
   "clear_app_data",
   "uninstall_app",
@@ -72,6 +74,11 @@ export type DeviceRow = {
   ram_total_mb: number | null;
   battery_temp_c: number | null;
   p2p_endpoint: string | null;
+  scenario_seen_online?: boolean | null;
+  scenario_battery?: number | null;
+  scenario_charging?: boolean | null;
+  scenario_network?: string | null;
+  scenario_app?: string | null;
   host_package: string | null;
   auto_update: boolean;
   token_enc: string | null;
@@ -95,6 +102,7 @@ export type CommandRow = {
   stdout: string | null;
   stderr: string | null;
   result_payload: Record<string, unknown> | string | null;
+  scenario_run_id?: string | null;
 };
 
 export type EventRow = {

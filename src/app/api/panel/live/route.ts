@@ -3,6 +3,7 @@ import { ensureAutoDiscovery } from "@/lib/p2p";
 import { getOwnedDevice, listCommands, listDevices, listEvents, toPublicCommand, toPublicDevice, toPublicEvent } from "@/lib/store";
 import { requirePanel } from "@/lib/panel-auth";
 import { tickSimulator } from "@/lib/simulator";
+import { ensureScenarioScheduler } from "@/lib/scenario-engine";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -16,6 +17,7 @@ export async function GET(request: Request) {
   const key = await requirePanel(request);
   if (key instanceof Response) return key;
   ensureAutoDiscovery(key);
+  ensureScenarioScheduler();
   const url = new URL(request.url);
   const deviceId = url.searchParams.get("deviceId");
   const encoder = new TextEncoder();

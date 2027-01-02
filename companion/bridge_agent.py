@@ -538,6 +538,18 @@ class Bridge:
                 data = Path(local).read_bytes()
                 saved = self.upload(device_id, Path(local).name, "application/octet-stream", data)
                 return 0, f"uploaded {Path(local).name}", "", {"fileId": saved.get("id"), "eventKind": "file", "eventTitle": "Файл скачан", "eventBody": Path(local).name}
+        if kind == "file_write":
+            remote = str(payload.get("path") or "")
+            content = str(payload.get("content") or "")
+            if not remote or not content:
+                return 1, "", "нужны путь и содержимое", {}
+            with tempfile.TemporaryDirectory() as folder:
+                local = str(Path(folder) / "note.txt")
+                Path(local).write_text(content, encoding="utf-8")
+                code, out, err = adb(["push", local, remote], timeout=40)
+                return code, out or f"wrote {remote}", err, {"path": remote}
+        if kind == "sms_send":
+            return 1, "", "отправка SMS доступна в Termux или SDK, не через голый ADB host", {}
         if kind in {"file_upload", "install_app"}:
             file_id = str(payload.get("fileId") or "")
             if file_id:
@@ -661,6 +673,8 @@ class Bridge:
                 data = Path(local).read_bytes()
                 saved = self.upload(device_id, Path(local).name, "application/octet-stream", data)
                 return 0, f"uploaded {Path(local).name}", "", {"fileId": saved.get("id"), "eventKind": "file", "eventTitle": "Файл скачан", "eventBody": Path(local).name}
+        if kind in {"file_write", "sms_send"}:
+            return 1, "", f"команда {kind} недоступна через IDB", {}
         if kind in {"file_upload", "install_app"}:
             file_id = str(payload.get("fileId") or "")
             if file_id:

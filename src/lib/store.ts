@@ -528,6 +528,9 @@ export async function completeCommandDirect(
       await sql(`update devices set last_heartbeat_at = now() where id = $1`, [row.device_id]);
     }
     if (row.user_id) emitUserUpdate(row.user_id);
+    if (row.user_id && !row.scenario_run_id) {
+      void import("./scenario-engine").then((mod) => mod.onCommandFinished(row)).catch(() => undefined);
+    }
   }
   return row;
 }
@@ -537,6 +540,7 @@ export async function enqueueCommand(
   deviceId: string,
   type: string,
   payload: Record<string, unknown>,
+  scenarioRunId?: string | null,
 ): Promise<CommandRow> {
   const [queued, targetRows] = await Promise.all([
     sql<{ n: string | number }>(
@@ -550,10 +554,10 @@ export async function enqueueCommand(
   }
   const id = newId("cmd");
   const rows = await sql<CommandRow>(
-    `insert into commands (id, device_id, owner_key, user_id, type, payload, status)
-     values ($1, $2, $3, $4, $5, $6::jsonb, 'queued')
+    `insert into commands (id, device_id, owner_key, user_id, type, payload, status, scenario_run_id)
+     values ($1, $2, $3, $4, $5, $6::jsonb, 'queued', $7)
      returning *`,
-    [id, deviceId, `user:${ownerKey}`, ownerKey, type, JSON.stringify(payload)],
+    [id, deviceId, `user:${ownerKey}`, ownerKey, type, JSON.stringify(payload), scenarioRunId ?? null],
   );
   emitCommandQueued(deviceId, targetRows[0]?.bridge_id ?? null);
   emitUserUpdate(ownerKey);
@@ -672,7 +676,12 @@ export async function finishCommand(
       JSON.stringify(result.payload),
     ],
   );
-  if (rows[0]) emitUserUpdate(rows[0].user_id);
+  if (rows[0]) {
+    emitUserUpdate(rows[0].user_id);
+    if (!rows[0].scenario_run_id) {
+      void import("./scenario-engine").then((mod) => mod.onCommandFinished(rows[0]!)).catch(() => undefined);
+    }
+  }
   return rows[0] ?? null;
 }
 
@@ -713,7 +722,12 @@ export async function finishCommandForActor(
       actor.user_id,
     ],
   );
-  if (rows[0]) emitUserUpdate(rows[0].user_id);
+  if (rows[0]) {
+    emitUserUpdate(rows[0].user_id);
+    if (!rows[0].scenario_run_id) {
+      void import("./scenario-engine").then((mod) => mod.onCommandFinished(rows[0]!)).catch(() => undefined);
+    }
+  }
   return rows[0] ?? null;
 }
 
@@ -739,6 +753,11 @@ export async function insertEvent(
     [deviceId],
   );
   emitUserUpdate(ownerKey);
+  if (kind === "notification") {
+    void import("./scenario-engine").then((mod) => mod.onNotification(rows[0])).catch(() => undefined);
+  } else if (kind === "clipboard") {
+    void import("./scenario-engine").then((mod) => mod.onClipboardEvent(rows[0])).catch(() => undefined);
+  }
   return rows[0];
 }
 

@@ -1821,6 +1821,8 @@
       color: var(--ink);
       padding: 24px;
       width: min(440px, calc(100vw - 24px));
+      max-height: calc(100vh - 24px);
+      overflow: auto;
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
     }
     dialog[open] { display: flex; flex-direction: column; gap: 14px; }
@@ -2122,6 +2124,179 @@
       font-size: 13px;
     }
 
+    .scenario-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
+    .scenario-list, .scenario-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .scenario-item { border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: var(--bg-elev); display: flex; flex-direction: column; gap: 8px; }
+    .scenario-item.active { border-color: var(--accent); background: var(--accent-soft); }
+    .scenario-flow { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .scenario-card { border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: var(--bg-elev); }
+    .scenario-card h2 { margin: 0 0 8px; font-size: 16px; }
+    .scenario-connector { width: 2px; height: 12px; background: var(--line-strong); margin: 0 auto; }
+    .scenario-step-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+    .var-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .var-chips button { font-size: 12px; }
+    .scenario-switch { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
+    .scenario-mobile-bar { display: none; }
+    .scenario-layout, .scenario-card, .scenario-item, .scenario-flow, .scenario-list, .scenario-side { max-width: 100%; min-width: 0; }
+    .scenario-card input, .scenario-card select, .scenario-card textarea, .scenario-list input { width: 100%; max-width: 100%; box-sizing: border-box; }
+    .scenario-card input[type="checkbox"], .scenario-list input[type="checkbox"], .scenario-switch input[type="checkbox"] { width: 16px; height: 16px; flex: none; margin: 0; }
+    .scenario-open { width: 100%; justify-content: flex-start; text-align: left; white-space: normal; height: auto; }
+    .scenario-card .row, .scenario-item .row { min-width: 0; flex-wrap: wrap; }
+    .scenario-nested { margin-top: 8px; padding-left: 8px; border-left: 2px solid var(--line); }
+
+    /* ---------- Scenario flow canvas ---------- */
+    @media (max-width: 430px) {
+      .flow-toolbar { gap: 3px; padding: 4px; }
+      .flow-toolbar .flow-spacer { display: none; }
+      .flow-toolbar #scn-add-block { font-size: 11px; padding: 4px 6px; }
+      .flow-toolbar #flow-auto { min-width: 34px; padding: 4px; }
+      .flow-zoom { gap: 0; }
+      .flow-zoom button { min-width: 26px; min-height: 32px; padding: 0 3px; font-size: 12px; }
+      .flow-view-toggle button { font-size: 11px; padding: 0 5px; min-height: 32px; }
+    }
+
+    @media (max-width: 560px) {
+      .flow-toolbar #flow-auto { min-width: 40px; padding: 6px; }
+      .flow-toolbar #scn-add-block { padding: 6px 8px; }
+      .flow-zoom button { min-width: 30px; padding: 0 4px; }
+      .flow-view-toggle button { padding: 0 6px; font-size: 12px; }
+    }
+
+    @media (min-width: 1121px) {
+      .scenario-layout[data-view="canvas"] { grid-template-columns: 220px minmax(0, 1fr); }
+      .scenario-layout[data-view="canvas"] .scenario-side { grid-column: 1 / -1; margin-top: 6px; padding-top: 16px; border-top: 1px solid var(--line); }
+      .scenario-layout[data-view="canvas"] .flow-stage { grid-template-columns: minmax(0, 1fr) minmax(250px, 300px); }
+    }
+    @media (max-width: 560px) {
+      .flow-toolbar { gap: 4px; padding: 4px; }
+      .flow-toolbar .btn { padding: 6px 8px; font-size: 12px; min-height: 40px; }
+      .flow-toolbar .flow-label-long { display: none; }
+      .flow-toolbar .flow-label-short { display: inline; }
+      .flow-zoom .flow-zoom-val { display: none; }
+      .flow-zoom button { min-width: 32px; min-height: 34px; }
+      .flow-view-toggle button { padding: 0 7px; font-size: 12px; min-height: 34px; }
+    }
+
+    .flow-shell { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .flow-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow-x: auto; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-elev); scrollbar-width: none; }
+    .flow-toolbar::-webkit-scrollbar { display: none; }
+    .flow-toolbar .btn { min-height: 40px; padding: 6px 10px; font-size: 13px; white-space: nowrap; flex: none; }
+    .flow-toolbar .flow-spacer { flex: 1 0 4px; }
+    .flow-zoom { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 10px; background: var(--bg-soft); border: 1px solid var(--line); flex: none; }
+    .flow-zoom button { min-width: 36px; min-height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font-size: 14px; cursor: pointer; padding: 0 6px; }
+    .flow-zoom button:hover { background: var(--bg-hover); }
+    .flow-zoom .flow-zoom-val { min-width: 44px; font-size: 12px; color: var(--muted); text-align: center; }
+    .flow-label-short { display: none; }
+    .flow-view-toggle { display: inline-flex; padding: 2px; border-radius: 10px; background: var(--bg-soft); border: 1px solid var(--line); flex: none; }
+    .flow-view-toggle button { min-height: 36px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; padding: 0 10px; cursor: pointer; }
+    .flow-view-toggle button[aria-pressed="true"] { background: var(--bg-elev); color: var(--ink); border-color: var(--line); font-weight: 600; }
+
+    @media (max-width: 430px) {
+      .flow-toolbar { gap: 3px; padding: 4px; }
+      .flow-toolbar .flow-spacer { display: none; }
+      .flow-toolbar #scn-add-block { font-size: 11.5px; padding: 4px 7px; }
+      .flow-toolbar #flow-auto { min-width: 34px; padding: 4px; }
+      .flow-zoom button { min-width: 28px; min-height: 32px; padding: 0 4px; font-size: 12px; }
+      .flow-view-toggle button { font-size: 11.5px; padding: 0 6px; min-height: 32px; }
+    }
+
+    @media (max-width: 374px) {
+      .flow-toolbar #scn-add-block { font-size: 11px; padding: 4px 5px; }
+      .flow-toolbar #flow-auto { min-width: 30px; }
+      .flow-zoom button { min-width: 24px; padding: 0 2px; }
+      .flow-view-toggle button { font-size: 11px; padding: 0 4px; }
+    }
+    .flow-canvas { position: relative; height: 520px; overflow: hidden; border-radius: 14px; border: 1px solid rgba(255,255,255,0.08); background-color: #09090b; background-image: radial-gradient(rgba(255,255,255,0.13) 1px, transparent 1.2px); background-size: 18px 18px; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+    .flow-canvas.panning { cursor: grabbing; }
+    .flow-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; width: 1px; height: 1px; }
+    .flow-edges { position: absolute; left: 0; top: 0; width: 4000px; height: 4000px; overflow: visible; pointer-events: none; }
+    .flow-edges path.flow-edge { fill: none; stroke: #5eead4; stroke-width: 2; opacity: 0.85; pointer-events: stroke; cursor: pointer; }
+    .flow-edges path.flow-edge.branch-else { stroke: #fca5a5; }
+    .flow-edges path.flow-edge.branch-then { stroke: #86efac; }
+    .flow-edges path.flow-edge-hit { fill: none; stroke: transparent; stroke-width: 18; pointer-events: stroke; cursor: pointer; }
+    .flow-edges path.flow-edge.selected { stroke-width: 3; opacity: 1; filter: drop-shadow(0 0 4px rgba(94,234,212,0.7)); }
+    .flow-edges path.flow-temp { fill: none; stroke: #fbbf24; stroke-width: 2; stroke-dasharray: 6 6; animation: flow-dash 0.6s linear infinite; }
+    @keyframes flow-dash { to { stroke-dashoffset: -12; } }
+    .flow-edge-x { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.2); background: #1f1f23; color: #fafafa; font-size: 13px; line-height: 20px; text-align: center; cursor: pointer; padding: 0; z-index: 5; }
+    .flow-node { position: absolute; width: 268px; min-height: 72px; box-sizing: border-box; border-radius: 14px; background: #141418; border: 1px solid rgba(255,255,255,0.1); color: #f4f4f5; box-shadow: 0 8px 24px rgba(0,0,0,0.45); padding: 10px 12px 10px 14px; cursor: grab; touch-action: none; display: flex; flex-direction: column; gap: 4px; }
+    .flow-node::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 3px; background: var(--node-accent, #2dd4bf); }
+    .flow-node.selected { border-color: var(--node-accent, #2dd4bf); box-shadow: 0 0 0 2px color-mix(in srgb, var(--node-accent, #2dd4bf) 45%, transparent), 0 10px 28px rgba(0,0,0,0.5); }
+    .flow-node.dragging { cursor: grabbing; opacity: 0.95; z-index: 4; }
+    .flow-node.disabled { opacity: 0.55; border-style: dashed; }
+    .flow-node.detached { border-style: dashed; }
+    .flow-node-kind { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--node-accent, #2dd4bf); }
+    .flow-node-kind .flow-ico { width: 18px; height: 18px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--node-accent, #2dd4bf) 18%, transparent); font-size: 11px; }
+    .flow-node-title { font-size: 14px; font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .flow-node-sub { font-size: 12px; color: #a1a1aa; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .flow-port { position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #09090b; border: 2px solid #a1a1aa; box-sizing: border-box; touch-action: none; z-index: 3; }
+    .flow-port::after { content: ""; position: absolute; inset: -12px; }
+    .flow-port.in { top: -8px; left: 50%; margin-left: -7px; }
+    .flow-port.out { bottom: -8px; left: 50%; margin-left: -7px; border-color: var(--node-accent, #2dd4bf); }
+    .flow-port.out.else { left: auto; right: -8px; bottom: auto; top: 50%; margin: -7px 0 0 0; border-color: #fca5a5; }
+    .flow-port.hot { background: #fbbf24; border-color: #fbbf24; transform: scale(1.25); }
+    .flow-node.drop-target { outline: 2px dashed #fbbf24; outline-offset: 3px; }
+    .flow-empty { position: absolute; left: 50%; top: 62%; transform: translate(-50%, -50%); width: min(280px, 80%); text-align: center; color: #a1a1aa; font-size: 13px; line-height: 1.45; display: flex; flex-direction: column; gap: 10px; align-items: center; z-index: 2; }
+    .flow-empty .btn { min-height: 44px; }
+    .flow-hint { position: static; margin-top: 6px; padding: 0 4px; font-size: 11px; color: rgba(255,255,255,0.38); pointer-events: none; }
+    .flow-canvas-col { min-width: 0; }
+    .flow-inspector { display: flex; flex-direction: column; gap: 10px; }
+    .flow-inspector .scenario-card { border-color: var(--line); }
+    .flow-inspector-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .flow-inspector-head h2 { margin: 0; }
+    .flow-inspector-empty { color: var(--muted); font-size: 14px; text-align: center; padding: 14px; border: 1px dashed var(--line-strong); border-radius: 12px; }
+    @media (min-width: 1121px) {
+      .flow-stage { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 10px; align-items: start; }
+      .flow-canvas { height: 600px; }
+    }
+    @media (max-width: 1120px) { .flow-canvas { height: 460px; } }
+    @media (max-width: 420px) {
+      .flow-toolbar .btn { padding: 6px 8px; font-size: 12.5px; }
+      .flow-toolbar .flow-label-long { display: none; }
+    }
+    .scenario-actions-card { display: flex; flex-direction: column; gap: 10px; }
+    .scenario-actions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .scenario-actions-head h2 { margin: 0; }
+    .scenario-count { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+    .scenario-steps { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .scenario-steps .scenario-card[data-step] { background: var(--bg-soft); border-color: var(--line); box-shadow: none; }
+    .scenario-steps > .scenario-connector:first-child { display: none; }
+    .scenario-empty { border: 1px dashed var(--line-strong); border-radius: 12px; padding: 18px 14px; text-align: center; color: var(--muted); font-size: 14px; line-height: 1.45; background: transparent; }
+    .scenario-add-block { width: 100%; min-height: 44px; justify-content: center; }
+    .scenario-vars { border-top: 1px solid var(--line); padding-top: 8px; }
+    .scenario-vars > summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 0 4px; font-size: 14px; color: var(--muted); border-radius: 10px; }
+    .scenario-vars > summary::-webkit-details-marker { display: none; }
+    .scenario-vars > summary .scenario-vars-caret { transition: transform 0.15s ease; }
+    .scenario-vars[open] > summary .scenario-vars-caret { transform: rotate(180deg); }
+    .scenario-vars-hint { margin: 0 4px 8px; font-size: 12px; color: var(--muted); }
+    .scenario-vars-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    .scenario-var { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 44px; padding: 6px 10px; text-align: left; white-space: normal; height: auto; min-width: 0; }
+    .scenario-var code { font-size: 12px; color: var(--accent); overflow-wrap: anywhere; }
+    .scenario-var span { font-size: 12px; color: var(--muted); }
+    .scenario-side { margin-top: 0; }
+    .scenario-tools { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .scenario-cond { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; margin-bottom: 8px; }
+    .scenario-cond .scenario-cond-del { min-height: 40px; }
+    @media (max-width: 520px) {
+      .scenario-cond { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+      .scenario-cond input[data-cond-key="field"] { grid-column: 1 / -1; }
+    }
+    .scenario-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 12px; background: var(--bg-soft); border: 1px solid var(--line); }
+    .scenario-tabs button { min-height: 44px; min-width: 0; padding: 6px 2px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; justify-content: center; cursor: pointer; }
+    .scenario-tabs button[aria-selected="true"] { background: var(--bg-elev); color: var(--ink); border-color: var(--line); box-shadow: var(--shadow-sm, 0 1px 2px rgba(0,0,0,0.2)); font-weight: 600; }
+    @media (max-width: 1120px) {
+      .scenario-side { margin-top: 14px; padding-top: 18px; border-top: 1px solid var(--line); }
+    }
+    @media (max-width: 359px) {
+      .scenario-vars-grid { grid-template-columns: 1fr; }
+      .scenario-tabs button { font-size: 12px; }
+    }
+    @media (max-width: 1120px) {
+      .scenario-layout { grid-template-columns: 1fr; }
+      .scenario-mobile-bar { display: flex; gap: 8px; flex-wrap: wrap; }
+      .scenario-layout[data-pane="list"] .scenario-editor, .scenario-layout[data-pane="list"] .scenario-side { display: none; }
+      .scenario-layout[data-pane="editor"] .scenario-list { display: none; }
+    }
+
     /* Responsive */
     @media (max-width: 1420px) {
       .control-workspace { grid-template-columns: 1fr; }
@@ -2159,7 +2334,7 @@
       .main { padding: 16px 14px 96px; }
       .mobile-nav {
         display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
+        grid-template-columns: repeat(6, minmax(0, 1fr));
         position: fixed;
         left: 0;
         right: 0;
@@ -2285,6 +2460,10 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
           <span class="nav-title">Пульт</span>
         </a>
+        <a href="/scenarios" data-link="/scenarios">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h10"/><path d="M4 18h7"/><circle cx="18" cy="16" r="3"/></svg>
+          <span class="nav-title">Сценарии</span>
+        </a>
         <a href="/pair" data-link="/pair">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>
           <span class="nav-title">Подключить</span>
@@ -2335,6 +2514,10 @@
       <a href="/control" data-link="/control">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>
         <span>Пульт</span>
+      </a>
+      <a href="/scenarios" data-link="/scenarios">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h10"/><path d="M4 18h7"/><circle cx="18" cy="16" r="3"/></svg>
+        <span>Сценарии</span>
       </a>
       <a href="/pair" data-link="/pair">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/><path d="M12 8v8"/></svg>
@@ -2594,6 +2777,22 @@
         lastDeviceZero: null,
         lastShotKey: "",
         lastChipsKey: "",
+        scenarios: [],
+        scenarioTemplates: [],
+        scenarioId: "",
+        scenarioDraft: null,
+        scenarioFilter: "all",
+        scenarioSearch: "",
+        scenarioPane: "list",
+        scenarioEditorView: "canvas",
+        flowSelected: "",
+        scenarioRuns: [],
+        scenarioSide: "test",
+        scenarioWebhook: "",
+        scenarioTestEvent: "{\"title\":\"SMS\",\"text\":\"Код 123456\",\"package\":\"com.sms\"}",
+        scenarioTestDevice: "",
+        scenarioNotes: [],
+        scenarioIntegrations: null,
         adbManualByDevice: {},
         fpathManualByDevice: {},
         autoFetchedShotByDevice: {},
@@ -3381,6 +3580,7 @@
         const pageNames = {
           "/": "Устройства",
           "/control": "Пульт",
+          "/scenarios": "Сценарии",
           "/pair": "Подключить",
           "/patcher": "Патчер APK",
           "/lab": "Симулятор"
@@ -4766,13 +4966,13 @@
         if (caps.includes("shizuku_ready")) {
           const uidCap = caps.find(function (c) { return c.startsWith("adb_uid"); });
           const label = uidCap ? ("Shizuku · uid " + uidCap.slice(7)) : "Shizuku · ADB";
-          pills.push(`<span class="pill on" title="Уровень ADB активен без root через Shizuku"><span class="dot" aria-hidden="true"></span>${esc(label)}</span>`);
+          pills.push(`<span class="pill on" title="Внешний сервис подключён; доступность действий зависит от его прав"><span class="dot" aria-hidden="true"></span>${esc(label)}</span>`);
         } else if (caps.includes("shizuku_available")) {
           pills.push(`<span class="pill warn" title="Shizuku найден — выдайте разрешение кнопкой «Доступ Shizuku»"><span class="dot" aria-hidden="true"></span>Shizuku: нужен доступ</span>`);
         } else if (caps.includes("a11y_ready")) {
-          pills.push(`<span class="pill on" title="Полное управление без Shizuku через Спец. возможности"><span class="dot" aria-hidden="true"></span>Спец. возм.</span>`);
+          pills.push(`<span class="pill warn" title="Служба подключена; работоспособность отдельных действий не подтверждена"><span class="dot" aria-hidden="true"></span>Спец. возм.</span>`);
         } else if (device.platform === "sdk" && device.online) {
-          pills.push(`<span class="pill warn" title="Нажмите «Запросить разрешения» для полного экрана и ввода"><span class="dot" aria-hidden="true"></span>Нужны разрешения</span>`);
+          pills.push(`<span class="pill warn" title="Доступность дополнительных действий зависит от системных разрешений"><span class="dot" aria-hidden="true"></span>Нужны разрешения</span>`);
         }
         return pills.join(" ");
       }
@@ -5958,7 +6158,7 @@
                 <div class="field">
                   <label class="check-label" for="p-a11y">
                     <input id="p-a11y" type="checkbox" ${state.patcherAccessibility ? "checked" : ""} />
-                    <span>Полное управление без Shizuku (Спец. возможности: экран, клики, текст, UI)</span>
+                    <span>Служба специальных возможностей (доступность действий зависит от Android)</span>
                   </label>
                 </div>
                 <div class="field">
@@ -6175,6 +6375,924 @@
         seedLastHtml("lab-commands", html.list);
       }
 
+      /* ---------- Scenarios ---------- */
+      const SCENARIO_VAR_HINTS = [
+        ["{{device.name}}", "Имя устройства"], ["{{device.battery}}", "Заряд %"], ["{{device.online}}", "Устройство онлайн"],
+        ["{{event.title}}", "Заголовок уведомления"], ["{{event.text}}", "Текст уведомления"], ["{{event.package}}", "Пакет приложения"],
+        ["{{steps.1.stdout}}", "Вывод шага 1"], ["{{steps.prev.stdout}}", "Вывод прошлого шага"], ["{{vars.code}}", "Своя переменная code"]
+      ];
+      function scenarioStepWord(n) {
+        const m10 = n % 10, m100 = n % 100;
+        if (m10 === 1 && m100 !== 11) return "шаг";
+        if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return "шага";
+        return "шагов";
+      }
+      const SCENARIO_VARS = ["{{device.name}}", "{{device.battery}}", "{{device.online}}", "{{event.title}}", "{{event.text}}", "{{event.package}}", "{{steps.1.stdout}}", "{{steps.prev.stdout}}", "{{vars.code}}"];
+      const SCENARIO_BLOCKS = {
+        "Устройство": [
+          ["shell", "Команда shell"], ["tap", "Нажатие"], ["swipe", "Свайп"], ["keyevent", "Клавиша"], ["input_text", "Ввод текста"],
+          ["launch_app", "Запуск приложения"], ["open_url", "Открыть ссылку"], ["screenshot", "Скриншот"], ["notify", "Уведомление"],
+          ["toast", "Сообщение"], ["vibrate", "Вибрация"], ["ring", "Сигнал"], ["clipboard_set", "Записать буфер"], ["clipboard_get", "Прочитать буфер"], ["wake_app", "Разбудить приложение"],
+          ["send_sms", "Отправить SMS"], ["cross_device", "Переслать на другое устройство"], ["write_file", "Записать файл"]
+        ],
+        "Логика": [["wait", "Пауза"], ["if", "Условие"], ["set_var", "Переменная"], ["retry", "Повтор"], ["run_scenario", "Другой сценарий"], ["ai_task", "ИИ-задача"]],
+        "Внешние и отправка": [["http_webhook", "HTTP-запрос"], ["send_email", "Отправить Email"], ["send_telegram", "Отправить в Telegram"], ["send_discord_slack", "Discord / Slack"], ["save_note", "Сохранить заметку"]]
+      };
+      let lastScenarioFocusEl = null;
+
+      function cloneScenarioStep(step) {
+        const copy = JSON.parse(JSON.stringify(step));
+        const assignIds = function (node) {
+          node.id = "step_" + Date.now() + "_" + Math.random().toString(16).slice(2, 7);
+          (node.thenSteps || []).forEach(assignIds);
+          (node.elseSteps || []).forEach(assignIds);
+        };
+        assignIds(copy);
+        return copy;
+      }
+
+      function emptyScenarioDefinition() {
+        return {
+          targetMode: "all", deviceIds: [], platform: "", cooldownSec: 30, maxRunsPerHour: 20, windowStart: "", windowEnd: "", utcOffsetMin: 0,
+          trigger: { type: "manual", package: "", packageMode: "contains", title: "", text: "", textMode: "contains", sender: "", batteryOp: "lt", batteryPercent: 15, charging: "", network: "", app: "", appMode: "exact", commandType: "", exitOk: "", stdout: "", everyMin: 15, dailyAt: "" },
+          conditionMode: "and", conditions: [], steps: []
+        };
+      }
+
+      function currentScenario() {
+        return (state.scenarios || []).find(function (item) { return item.id === state.scenarioId; }) || null;
+      }
+
+      async function loadScenarios() {
+        const data = await api("/api/panel/scenarios");
+        state.scenarios = data.scenarios || [];
+        state.scenarioTemplates = data.templates || [];
+        if (state.scenarioId && !state.scenarios.some(function (item) { return item.id === state.scenarioId; })) state.scenarioId = "";
+        if (!state.scenarioId && state.scenarios[0]) state.scenarioId = state.scenarios[0].id;
+        const selected = currentScenario();
+        state.scenarioDraft = selected ? JSON.parse(JSON.stringify(selected)) : null;
+        if (state.scenarioId) {
+          const runs = await api("/api/panel/scenarios/runs?scenarioId=" + encodeURIComponent(state.scenarioId));
+          state.scenarioRuns = runs.runs || [];
+        } else state.scenarioRuns = [];
+        const notes = await api("/api/panel/scenarios/notes");
+        state.scenarioNotes = notes.notes || [];
+        const integrations = await api("/api/panel/scenarios/integrations");
+        state.scenarioIntegrations = integrations.integrations || null;
+      }
+
+      function scenarioStatusPill(status) {
+        const label = status === "success" ? "успех" : status === "failed" ? "ошибка" : status === "skipped" ? "пропуск" : status === "running" ? "идёт" : "нет запусков";
+        const cls = status === "success" ? "on" : status === "failed" ? "off" : "";
+        return `<span class="pill ${cls}">${esc(label)}</span>`;
+      }
+
+      function scenarioField(label, id, value, type) {
+        return `<div class="field"><label for="${id}">${label}</label><input id="${id}" data-scn="${id}" type="${type || "text"}" value="${esc(value == null ? "" : value)}" /></div>`;
+      }
+
+      function scenarioBlockCategory(type) {
+        if (type === "http_webhook" || type === "run_scenario" || type === "send_email" || type === "send_telegram" || type === "send_discord_slack" || type === "save_note") return "Внешние и отправка";
+        if (type === "wait" || type === "if" || type === "set_var" || type === "retry") return "Логика";
+        return "Устройство";
+      }
+
+      function defaultScenarioConfig(type) {
+        if (type === "shell") return { command: "echo {{device.name}}" };
+        if (type === "tap") return { x: 120, y: 240 };
+        if (type === "swipe") return { x1: 120, y1: 640, x2: 120, y2: 240, durationMs: 300 };
+        if (type === "keyevent") return { key: "HOME" };
+        if (type === "input_text") return { text: "" };        if (type === "launch_app" || type === "wake_app") return { package: "" };
+        if (type === "open_url") return { url: "https://example.com" };
+        if (type === "notify" || type === "toast") return { title: "Пульт", body: "{{event.text}}" };
+        if (type === "vibrate") return { durationMs: 400 };
+        if (type === "ring") return { durationMs: 4000 };
+        if (type === "clipboard_set") return { text: "{{vars.code}}" };
+        if (type === "wait") return { ms: 1000 };
+        if (type === "if") return { field: "device.online", operator: "equals", value: "true", onFalse: "stop" };
+        if (type === "set_var") return { name: "code", source: "{{event.text}}", pattern: "\\b\\d{4,6}\\b" };
+        if (type === "retry") return { attempts: 3, delayMs: 500 };
+        if (type === "ai_task") return { goal: "", maxSteps: 6 };
+        if (type === "http_webhook") return { url: "https://example.com", method: "POST", body: "{}" };
+        if (type === "run_scenario") return { scenarioId: "" };
+        if (type === "send_email") return { to: "", subject: "{{event.title}}", body: "{{event.text}}", includeScreenshot: false };
+        if (type === "send_telegram") return { botToken: "", chatId: "", text: "{{event.text}}", includeScreenshot: false };
+        if (type === "send_discord_slack") return { provider: "discord", webhookUrl: "https://discord.com/api/webhooks/", text: "{{event.text}}", title: "{{event.title}}" };
+        if (type === "send_sms") return { phone: "", text: "{{event.text}}" };
+        if (type === "cross_device") return { targetDeviceId: "", action: "clipboard_set", payload: "{{event.text}}" };
+        if (type === "save_note") return { title: "Заметка", text: "{{event.text}}" };
+        if (type === "write_file") return { path: "/sdcard/pult-note.txt", content: "{{event.text}}" };
+        return {};
+      }
+
+      function makeScenarioStep(type) {
+        return {
+          id: "step_" + Date.now() + "_" + Math.random().toString(16).slice(2, 6),
+          type: type,
+          enabled: true,
+          timeoutMs: 20000,
+          config: defaultScenarioConfig(type),
+          thenSteps: type === "retry" ? [makeScenarioStep("shell")] : [],
+          elseSteps: []
+        };
+      }
+
+      function findScenarioStep(steps, id) {
+        for (const step of steps || []) {
+          if (step.id === id) return step;
+          const nested = findScenarioStep(step.thenSteps, id) || findScenarioStep(step.elseSteps, id);
+          if (nested) return nested;
+        }
+        return null;
+      }
+
+      function findScenarioStepList(steps, id) {
+        const list = steps || [];
+        if (list.some(function (item) { return item.id === id; })) return list;
+        for (const step of list) {
+          const nested = findScenarioStepList(step.thenSteps, id) || findScenarioStepList(step.elseSteps, id);
+          if (nested) return nested;
+        }
+        return null;
+      }
+
+      function renderScenarioTrigger(trigger) {
+        const type = trigger.type || "manual";
+        let extra = "";
+        if (type === "notification.received") {
+          extra = scenarioField("Пакет", "trg-package", trigger.package)
+            + `<div class="field"><label for="trg-package-mode">Пакет</label><select id="trg-package-mode"><option value="contains" ${trigger.packageMode !== "exact" ? "selected" : ""}>содержит</option><option value="exact" ${trigger.packageMode === "exact" ? "selected" : ""}>точно</option></select></div>`
+            + scenarioField("Заголовок содержит", "trg-title", trigger.title)
+            + scenarioField("Текст", "trg-text", trigger.text)
+            + `<div class="field"><label for="trg-text-mode">Текст</label><select id="trg-text-mode"><option value="contains" ${trigger.textMode !== "regex" ? "selected" : ""}>содержит</option><option value="regex" ${trigger.textMode === "regex" ? "selected" : ""}>regex</option></select></div>`
+            + scenarioField("Отправитель", "trg-sender", trigger.sender);
+        } else if (type === "clipboard.changed") {
+          extra = scenarioField("Текст содержит", "trg-text", trigger.text)
+            + `<div class="field"><label for="trg-text-mode">Текст</label><select id="trg-text-mode"><option value="contains" ${trigger.textMode !== "regex" ? "selected" : ""}>содержит</option><option value="regex" ${trigger.textMode === "regex" ? "selected" : ""}>regex</option></select></div>`;
+        } else if (type === "battery.threshold") {
+          extra = `<div class="field"><label for="trg-battery-op">Порог</label><select id="trg-battery-op" data-scn="trg-battery-op"><option value="lt" ${trigger.batteryOp === "lt" ? "selected" : ""}>ниже</option><option value="gt" ${trigger.batteryOp === "gt" ? "selected" : ""}>выше</option></select></div>`
+            + scenarioField("Процент", "trg-battery", trigger.batteryPercent, "number")
+            + `<div class="field"><label for="trg-charging">Зарядка</label><select id="trg-charging"><option value="">не важно</option><option value="changed" ${trigger.charging === "changed" ? "selected" : ""}>изменилась</option><option value="true" ${trigger.charging === "true" ? "selected" : ""}>заряжается</option><option value="false" ${trigger.charging === "false" ? "selected" : ""}>не заряжается</option></select></div>`;
+        } else if (type === "network.changed") {
+          extra = scenarioField("Сеть или SSID", "trg-network", trigger.network);
+        } else if (type === "app.foreground_changed") {
+          extra = scenarioField("Приложение", "trg-app", trigger.app)
+            + `<div class="field"><label for="trg-app-mode">Совпадение</label><select id="trg-app-mode"><option value="exact" ${trigger.appMode !== "regex" ? "selected" : ""}>точно</option><option value="regex" ${trigger.appMode === "regex" ? "selected" : ""}>regex</option></select></div>`;
+        } else if (type === "command.finished") {
+          extra = scenarioField("Тип команды", "trg-command", trigger.commandType)
+            + `<div class="field"><label for="trg-exit">Результат</label><select id="trg-exit"><option value="">любой</option><option value="ok" ${trigger.exitOk === "ok" ? "selected" : ""}>успех</option><option value="fail" ${trigger.exitOk === "fail" ? "selected" : ""}>ошибка</option></select></div>`
+            + scenarioField("stdout regex", "trg-stdout", trigger.stdout);
+        } else if (type === "schedule.interval") {
+          extra = scenarioField("Каждые N минут", "trg-every", trigger.everyMin, "number") + scenarioField("Или ежедневно в", "trg-daily", trigger.dailyAt);
+        } else if (type === "webhook") {
+          extra = `<p class="muted small">Внешний вызов: POST /api/scenarios/webhook/&lt;токен&gt;. Токен показывается при создании сценария.</p>` + (state.scenarioWebhook ? `<p class="mono small">${esc(state.scenarioWebhook)}</p>` : "");
+        }
+        const types = [["manual","Вручную"],["device.online","Устройство онлайн"],["device.offline","Устройство офлайн"],["notification.received","Уведомление или SMS"],["clipboard.changed","Буфер обмена изменён"],["battery.threshold","Заряд батареи"],["network.changed","Смена сети"],["app.foreground_changed","Смена приложения"],["command.finished","Команда завершена"],["schedule.interval","Расписание"],["webhook","Webhook"]];
+        return `<div class="field"><label for="trg-type">Когда</label><select id="trg-type" data-scn="trg-type">${types.map(function (item) { return `<option value="${item[0]}" ${item[0] === type ? "selected" : ""}>${item[1]}</option>`; }).join("")}</select></div>${extra}`;
+      }
+
+      const SCENARIO_FIELD_LABELS = {
+        command: "Команда", x: "X", y: "Y", x1: "X1", y1: "Y1", x2: "X2", y2: "Y2", durationMs: "Длительность, мс",
+        key: "Клавиша", text: "Текст", package: "Пакет", url: "Ссылка", title: "Заголовок", body: "Текст",
+        ms: "Пауза, мс", field: "Поле", operator: "Оператор", value: "Значение", onFalse: "Если ложно",
+        name: "Имя", source: "Источник", pattern: "Шаблон", attempts: "Попытки", delayMs: "Пауза между попытками, мс",
+        method: "Метод", scenarioId: "Сценарий", to: "Кому", subject: "Тема", botToken: "Токен бота", chatId: "Chat ID",
+        webhookUrl: "Webhook URL", phone: "Телефон", payload: "Данные", path: "Путь", content: "Содержимое",
+        goal: "Задача для ИИ", maxSteps: "Макс. шагов"
+      };
+      const SCENARIO_ACTION_LABELS = { clipboard_set: "Скопировать в буфер", toast: "Показать сообщение", open_url: "Открыть ссылку", ring: "Сигнал", vibrate: "Вибрация" };
+
+      function scenarioStepTitle(type) {
+        for (const group of Object.keys(SCENARIO_BLOCKS)) {
+          const found = SCENARIO_BLOCKS[group].find(function (item) { return item[0] === type; });
+          if (found) return found[1];
+        }
+        return type;
+      }
+
+      function renderScenarioStep(step, index) {
+        const cfg = step.config || {};
+        const devices = (state.devices || []).filter(function (item) { return item.kind !== "bridge"; });
+        const fieldOrder = ["to","subject","body","text","title","phone","chatId","botToken","provider","webhookUrl","targetDeviceId","action","payload","path","content","includeScreenshot"];
+        const fields = Object.keys(cfg).filter(function (key) { return typeof cfg[key] !== "object"; }).sort(function (a, b) {
+          const ia = fieldOrder.indexOf(a);
+          const ib = fieldOrder.indexOf(b);
+          return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+        }).map(function (key) {
+          if (key === "targetDeviceId") {
+            return `<div class="field"><label>Устройство</label><select aria-label="Устройство" data-step-field="${esc(step.id)}" data-step-key="targetDeviceId"><option value="">Выберите устройство</option>${devices.map(function (item) { return `<option value="${esc(item.id)}" ${cfg.targetDeviceId === item.id ? "selected" : ""}>${esc(item.name)}</option>`; }).join("")}</select></div>`;
+          }
+          if (key === "action") {
+            return `<div class="field"><label>Действие</label><select aria-label="Действие" data-step-field="${esc(step.id)}" data-step-key="action">${["clipboard_set","toast","open_url","ring","vibrate"].map(function (item) { return `<option value="${item}" ${cfg.action === item ? "selected" : ""}>${esc(SCENARIO_ACTION_LABELS[item] || item)}</option>`; }).join("")}</select></div>`;
+          }
+          if (key === "provider") {
+            return `<div class="field"><label>Сервис</label><select aria-label="Сервис" data-step-field="${esc(step.id)}" data-step-key="provider"><option value="discord" ${cfg.provider !== "slack" ? "selected" : ""}>Discord</option><option value="slack" ${cfg.provider === "slack" ? "selected" : ""}>Slack</option></select></div>`;
+          }
+          if (key === "includeScreenshot") {
+            return `<label class="scenario-switch"><input type="checkbox" data-step-field="${esc(step.id)}" data-step-key="includeScreenshot" ${cfg.includeScreenshot === true || cfg.includeScreenshot === "true" ? "checked" : ""} /> Приложить скриншот</label>`;
+          }
+          const fieldLbl = SCENARIO_FIELD_LABELS[key] || key;
+          return `<div class="field"><label>${esc(fieldLbl)}</label><input aria-label="${esc(fieldLbl)}" data-step-field="${esc(step.id)}" data-step-key="${esc(key)}" value="${esc(cfg[key])}" /></div>`;
+        }).join("") || `<p class="muted small">У этого блока нет дополнительных полей.</p>`;
+        const nested = (step.type === "if" || step.type === "retry") ? `<div class="scenario-nested">
+            <p class="small"><strong>${step.type === "retry" ? "Повторяемый блок" : "Тогда"}</strong></p>
+            ${(step.thenSteps || []).map(function (child, childIndex) { return renderScenarioStep(child, childIndex); }).join("")}
+            <button class="btn sm" type="button" data-add-then="${esc(step.id)}">+ В тогда</button>
+            ${step.type === "if" ? `<p class="small"><strong>Иначе</strong></p>${(step.elseSteps || []).map(function (child, childIndex) { return renderScenarioStep(child, childIndex); }).join("")}<button class="btn sm" type="button" data-add-else="${esc(step.id)}">+ В иначе</button>` : ""}
+          </div>` : "";
+        return `<div class="scenario-connector" aria-hidden="true"></div>
+          <article class="scenario-card" data-step="${esc(step.id)}">
+            <div class="scenario-step-head">
+              <strong>${index + 1}. ${esc(scenarioStepTitle(step.type))}</strong>
+              <span class="pill">${esc(scenarioBlockCategory(step.type))}</span>
+            </div>
+            ${fields}
+            ${nested}
+            <div class="row" style="flex-wrap:wrap;margin-top:8px">
+              <button class="btn sm" type="button" data-step-up="${esc(step.id)}">Выше</button>
+              <button class="btn sm" type="button" data-step-down="${esc(step.id)}">Ниже</button>
+              <button class="btn sm" type="button" data-step-dup="${esc(step.id)}">Дублировать</button>
+              <button class="btn sm" type="button" data-step-toggle="${esc(step.id)}">${step.enabled === false ? "Включить" : "Выключить"}</button>
+              <button class="btn sm" type="button" data-step-del="${esc(step.id)}">Удалить</button>
+            </div>
+          </article>`;
+      }
+
+
+      /* ---------- Scenario flow canvas ---------- */
+      const FLOW_NODE_W = 268;
+      const FLOW_NODE_H = 76;
+      const FLOW_TRIGGER_LABELS = { manual: "Вручную", "device.online": "Устройство онлайн", "device.offline": "Устройство офлайн", "notification.received": "Уведомление или SMS", "clipboard.changed": "Буфер обмена изменён", "battery.threshold": "Заряд батареи", "network.changed": "Смена сети", "app.foreground_changed": "Смена приложения", "command.finished": "Команда завершена", "schedule.interval": "Расписание", webhook: "Webhook" };
+      const FLOW_COND_OPS = { equals: "=", not_equals: "≠", contains: "содержит", not_contains: "не содержит", regex: "regex", gt: ">", lt: "<", exists: "задано" };
+
+      function flowLayoutStore() {
+        try { return JSON.parse(localStorage.getItem("pult-scenario-flow") || "{}") || {}; } catch (e) { return {}; }
+      }
+      function flowSavedLayout(id) {
+        const all = flowLayoutStore();
+        return (id && all[id]) || {};
+      }
+      function flowPersistLayout() {
+        const id = state.scenarioId;
+        if (!id) return;
+        const all = flowLayoutStore();
+        all[id] = state.flowLayout || {};
+        try { localStorage.setItem("pult-scenario-flow", JSON.stringify(all)); } catch (e) {}
+      }
+      function flowDetachedList() {
+        const def = state.scenarioDraft && state.scenarioDraft.definition;
+        return ((def && def.steps) || []).filter(function (s) { return s.enabled === false; }).map(function (s) { return s.id; });
+      }
+
+      function flowStepSummary(step) {
+        const c = step.config || {};
+        const t = step.type;
+        const pick = function () { for (let i = 0; i < arguments.length; i++) { const v = c[arguments[i]]; if (v !== undefined && v !== null && String(v) !== "") return String(v); } return ""; };
+        let s = "";
+        if (t === "clipboard_set") s = pick("text");
+        else if (t === "toast" || t === "notify") s = pick("body", "text", "message", "title");
+        else if (t === "shell") s = pick("command");
+        else if (t === "open_url") s = pick("url");
+        else if (t === "launch_app" || t === "wake_app") s = pick("package", "app");
+        else if (t === "send_email") s = "→ " + (pick("to") || "получатель не задан");
+        else if (t === "send_telegram") s = pick("text", "body") || (pick("chatId") ? "чат " + pick("chatId") : "");
+        else if (t === "send_discord_slack") s = (pick("provider") || "discord") + ": " + pick("text", "body");
+        else if (t === "save_note") s = pick("title") + (pick("text", "body") ? " — " + pick("text", "body") : "");
+        else if (t === "http_webhook") s = (pick("method") || "POST") + " " + pick("url", "webhookUrl");
+        else if (t === "wait") s = pick("ms", "durationMs") ? pick("ms", "durationMs") + " мс" : "";
+        else if (t === "if") s = pick("field") + " " + (FLOW_COND_OPS[c.operator] || pick("operator")) + " " + pick("value");
+        else if (t === "set_var") s = pick("name") + " = " + pick("value", "source");
+        else if (t === "write_file") s = pick("path");
+        else if (t === "send_sms") s = pick("phone");
+        else if (t === "cross_device") { const d = (state.devices || []).find(function (x) { return x.id === c.targetDeviceId; }); s = (SCENARIO_ACTION_LABELS[c.action] || c.action || "") + (d ? " → " + d.name : " → устройство не выбрано"); }
+        else if (t === "keyevent") s = pick("key");
+        else if (t === "input_text") s = pick("text");
+        else if (t === "tap") s = c.x !== undefined ? c.x + ", " + c.y : "";
+        else if (t === "vibrate" || t === "ring") s = pick("durationMs") ? pick("durationMs") + " мс" : "";
+        else if (t === "run_scenario") { const sc = (state.scenarios || []).find(function (x) { return x.id === c.scenarioId; }); s = sc ? sc.name : ""; }
+        else if (t === "retry") s = pick("attempts") ? pick("attempts") + " попытки" : "";
+        else if (t === "ai_task") s = pick("goal", "text");
+        s = String(s || "").trim();
+        if (step.enabled === false) s = "выключен" + (s ? " · " + s : "");
+        return s;
+      }
+
+      function flowTriggerSummary(trg) {
+        const t = (trg && trg.type) || "manual";
+        if (t === "battery.threshold") return (trg.batteryOp === "gt" ? "выше " : "ниже ") + (trg.batteryPercent ?? 15) + "%";
+        if (t === "notification.received") return [trg.package, trg.title, trg.text].filter(Boolean).join(" · ") || "любое уведомление";
+        if (t === "clipboard.changed") return trg.text || "любой новый текст";
+        if (t === "schedule.interval") return trg.dailyAt ? "ежедневно в " + trg.dailyAt : "каждые " + (trg.everyMin || 15) + " мин";
+        if (t === "app.foreground_changed") return trg.app || "любое приложение";
+        if (t === "network.changed") return trg.network || "любая сеть";
+        if (t === "command.finished") return trg.commandType || "любая команда";
+        return "";
+      }
+
+      function flowBuildGraph(def) {
+        const nodes = [];
+        const edges = [];
+        const detached = flowDetachedList();
+        const trg = def.trigger || {};
+        nodes.push({ id: "trigger", kind: "trigger", label: "Когда", title: FLOW_TRIGGER_LABELS[trg.type || "manual"] || trg.type, sub: flowTriggerSummary(trg), accent: "#2dd4bf", icon: "▶", hasIn: false });
+        const hasCond = (def.conditions || []).length > 0;
+        if (hasCond) {
+          const list = def.conditions || [];
+          const sub = list.map(function (c) { return c.field + " " + (FLOW_COND_OPS[c.operator] || c.operator) + " " + (c.value || ""); }).join(def.conditionMode === "or" ? " ИЛИ " : " И ");
+          nodes.push({ id: "condition", kind: "condition", label: "Если", title: list.length + " " + (list.length === 1 ? "условие" : list.length < 5 ? "условия" : "условий"), sub: sub, accent: "#fbbf24", icon: "?", hasIn: true });
+        }
+        const walk = function (steps, branchPrefix) {
+          (steps || []).forEach(function (step, index) {
+            const cat = scenarioBlockCategory(step.type);
+            const accent = step.type === "if" || step.type === "retry" ? "#a78bfa" : cat === "Логика" ? "#60a5fa" : cat === "Внешние и отправка" ? "#f472b6" : "#38bdf8";
+            nodes.push({ id: step.id, kind: "step", step: step, label: "Тогда · " + cat, title: scenarioStepTitle(step.type), sub: flowStepSummary(step), accent: accent, icon: String(index + 1), hasIn: true, disabled: step.enabled === false, detached: detached.indexOf(step.id) >= 0, branch: branchPrefix || "" });
+            if (step.type === "if" || step.type === "retry") {
+              walk(step.thenSteps || [], "then");
+              if (step.type === "if") walk(step.elseSteps || [], "else");
+            }
+          });
+        };
+        walk(def.steps || [], "");
+        // main chain
+        const top = (def.steps || []).filter(function (s) { return detached.indexOf(s.id) < 0; });
+        let prev = hasCond ? "condition" : "trigger";
+        if (hasCond) edges.push({ from: "trigger", to: "condition" });
+        top.forEach(function (s) { edges.push({ from: prev, to: s.id }); prev = s.id; });
+        const branchEdges = function (steps) {
+          (steps || []).forEach(function (s) {
+            if (s.type === "if" || s.type === "retry") {
+              if ((s.thenSteps || [])[0]) edges.push({ from: s.id, to: s.thenSteps[0].id, branch: "then" });
+              let p = null;
+              (s.thenSteps || []).forEach(function (c) { if (p) edges.push({ from: p, to: c.id, branch: "then" }); p = c.id; });
+              if (s.type === "if") {
+                if ((s.elseSteps || [])[0]) edges.push({ from: s.id, to: s.elseSteps[0].id, branch: "else" });
+                let q = null;
+                (s.elseSteps || []).forEach(function (c) { if (q) edges.push({ from: q, to: c.id, branch: "else" }); q = c.id; });
+              }
+              branchEdges(s.thenSteps || []);
+              branchEdges(s.elseSteps || []);
+            }
+          });
+        };
+        branchEdges(def.steps || []);
+        return { nodes: nodes, edges: edges };
+      }
+
+      function flowAutoLayout(def) {
+        const layout = {};
+        const graph = flowBuildGraph(def);
+        const hasCond = (def.conditions || []).length > 0;
+        const X = 60;
+        let y = 30;
+        layout.trigger = { x: X, y: y };
+        y += FLOW_NODE_H + 54;
+        if (hasCond) { layout.condition = { x: X, y: y }; y += FLOW_NODE_H + 54; }
+        const detached = flowDetachedList();
+        const place = function (steps, x, yy) {
+          (steps || []).forEach(function (s) {
+            layout[s.id] = { x: x, y: yy };
+            yy += FLOW_NODE_H + 54;
+            if ((s.type === "if" || s.type === "retry") && ((s.thenSteps || []).length || (s.elseSteps || []).length)) {
+              const startY = yy;
+              const yThen = place(s.thenSteps || [], x + 40, startY);
+              const yElse = s.type === "if" ? place(s.elseSteps || [], x + 40 + FLOW_NODE_W + 30, startY) : startY;
+              yy = Math.max(yThen, yElse);
+            }
+          });
+          return yy;
+        };
+        y = place((def.steps || []).filter(function (s) { return detached.indexOf(s.id) < 0; }), X, y);
+        let dy = 30;
+        (def.steps || []).filter(function (s) { return detached.indexOf(s.id) >= 0; }).forEach(function (s) {
+          layout[s.id] = { x: X + FLOW_NODE_W + 70, y: dy };
+          dy += FLOW_NODE_H + 40;
+        });
+        return layout;
+      }
+
+      function flowEnsureLayout(def) {
+        if (!state.flowLayout || state.flowLayoutFor !== state.scenarioId) {
+          state.flowLayout = Object.assign({}, flowSavedLayout(state.scenarioId));
+          state.flowLayoutFor = state.scenarioId;
+        }
+        const auto = flowAutoLayout(def);
+        Object.keys(auto).forEach(function (id) { if (!state.flowLayout[id]) state.flowLayout[id] = auto[id]; });
+        if (!state.flowView) state.flowView = { zoom: 1, px: 0, py: 0, fitted: false };
+        return state.flowLayout;
+      }
+
+      function flowEdgePath(a, b) {
+        const x1 = a.x + FLOW_NODE_W / 2, y1 = a.y + FLOW_NODE_H;
+        const x2 = b.x + FLOW_NODE_W / 2, y2 = b.y;
+        const dy = Math.max(30, Math.abs(y2 - y1) / 2);
+        return "M" + x1 + "," + y1 + " C" + x1 + "," + (y1 + dy) + " " + x2 + "," + (y2 - dy) + " " + x2 + "," + y2;
+      }
+      function flowEdgeMid(a, b) {
+        return { x: (a.x + b.x) / 2 + FLOW_NODE_W / 2, y: (a.y + FLOW_NODE_H + b.y) / 2 };
+      }
+
+      function renderFlowEdges(graph, layout) {
+        const marker = '<defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5eead4"/></marker><marker id="flow-arrow-then" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#86efac"/></marker><marker id="flow-arrow-else" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#fca5a5"/></marker></defs>';
+        const paths = graph.edges.map(function (e, i) {
+          const a = layout[e.from], b = layout[e.to];
+          if (!a || !b) return "";
+          const d = flowEdgePath(a, b);
+          const key = e.from + ">" + e.to;
+          const cls = e.branch ? " branch-" + e.branch : "";
+          const mk = e.branch === "else" ? "flow-arrow-else" : e.branch === "then" ? "flow-arrow-then" : "flow-arrow";
+          return '<path class="flow-edge' + cls + (state.flowSelectedEdge === key ? " selected" : "") + '" data-edge="' + esc(key) + '" d="' + d + '" marker-end="url(#' + mk + ')"/><path class="flow-edge-hit" data-edge="' + esc(key) + '" d="' + d + '"/>';
+        }).join("");
+        return marker + paths + '<path class="flow-temp" id="flow-temp" d="" style="display:none"/>';
+      }
+
+      function renderFlowNode(node, pos) {
+        const ports = (node.hasIn ? '<span class="flow-port in" data-port-in="' + esc(node.id) + '" title="Вход"></span>' : "") + '<span class="flow-port out" data-port-out="' + esc(node.id) + '" title="Выход: потяните к другому блоку"></span>';
+        return '<div class="flow-node' + (state.flowSelected === node.id ? " selected" : "") + (node.disabled ? " disabled" : "") + (node.detached ? " detached" : "") + '" data-node="' + esc(node.id) + '" style="left:' + pos.x + 'px;top:' + pos.y + 'px;--node-accent:' + node.accent + '">' +
+          ports +
+          '<div class="flow-node-kind"><span class="flow-ico">' + esc(node.icon) + '</span><span>' + esc(node.label) + (node.detached ? " · отсоединён" : "") + '</span></div>' +
+          '<div class="flow-node-title">' + esc(node.title) + '</div>' +
+          (node.sub ? '<div class="flow-node-sub">' + esc(node.sub) + '</div>' : "") +
+          '</div>';
+      }
+
+      function renderFlowCanvas(def) {
+        const layout = flowEnsureLayout(def);
+        const graph = flowBuildGraph(def);
+        state.flowGraph = graph;
+        const v = state.flowView;
+        const stepsCount = (def.steps || []).length;
+        const edgeX = state.flowSelectedEdge ? (function () {
+          const parts = state.flowSelectedEdge.split(">");
+          const a = layout[parts[0]], b = layout[parts[1]];
+          if (!a || !b) return "";
+          const m = flowEdgeMid(a, b);
+          return '<button type="button" class="flow-edge-x" data-edge-del="' + esc(state.flowSelectedEdge) + '" style="left:' + m.x + 'px;top:' + m.y + 'px" title="Отсоединить">×</button>';
+        })() : "";
+        return '<div class="flow-shell">' +
+          '<div class="flow-toolbar" role="toolbar" aria-label="Холст сценария">' +
+            '<button class="btn primary" type="button" id="scn-add-block">+ Добавить блок</button>' +
+            '<button class="btn" type="button" id="flow-auto" title="Авто-расстановка"><span aria-hidden="true">⤢</span> <span class="flow-label-long">Авто-расстановка</span></button>' +
+            '<span class="flow-spacer"></span>' +
+            '<span class="flow-zoom"><button type="button" id="flow-zoom-out" aria-label="Уменьшить">−</button><span class="flow-zoom-val" id="flow-zoom-val">' + Math.round(v.zoom * 100) + '%</span><button type="button" id="flow-zoom-in" aria-label="Увеличить">+</button><button type="button" id="flow-fit">Fit</button></span>' +
+            '<span class="flow-view-toggle"><button type="button" id="flow-view-canvas" aria-pressed="true">Холст</button><button type="button" id="flow-view-list" aria-pressed="false">Список</button></span>' +
+          '</div>' +
+          '<div class="flow-stage">' +
+            '<div class="flow-canvas-col"><div class="flow-canvas" id="flow-canvas">' +
+              '<div class="flow-world" id="flow-world" style="transform:translate(' + v.px + 'px,' + v.py + 'px) scale(' + v.zoom + ')">' +
+                '<svg class="flow-edges" id="flow-edges">' + renderFlowEdges(graph, layout) + '</svg>' +
+                graph.nodes.map(function (n) { return renderFlowNode(n, layout[n.id] || { x: 40, y: 40 }); }).join("") +
+                edgeX +
+              '</div>' +
+              (stepsCount ? "" : '<div class="flow-empty"><span>Пока нет шагов — нажмите «+ Добавить блок», чтобы собрать цепочку действий.</span><button class="btn primary" type="button" data-scn-open-blocks="1">+ Добавить блок</button></div>') +
+            '</div>' +
+            '<div class="flow-hint">Тяните блоки · тяните стрелку от нижней точки к другому блоку</div></div>' +
+            '<div class="flow-inspector">' + renderFlowInspector(def) + '</div>' +
+          '</div>' +
+        '</div>';
+      }
+
+      function flowVarsDetails() {
+        return '<details class="scenario-vars" ' + (state.scenarioVarsOpen ? "open" : "") + '>' +
+          '<summary><span>Подстановки <code>{{…}}</code></span><span class="scenario-vars-caret" aria-hidden="true">▾</span></summary>' +
+          '<p class="scenario-vars-hint">Поставьте курсор в поле блока и нажмите подстановку — она вставится в это поле.</p>' +
+          '<div class="scenario-vars-grid">' + SCENARIO_VAR_HINTS.map(function (item) { return '<button class="btn sm scenario-var" type="button" data-var="' + esc(item[0]) + '" onmousedown="event.preventDefault()"><code>' + esc(item[0]) + '</code><span>' + esc(item[1]) + '</span></button>'; }).join("") + '</div>' +
+          '</details>';
+      }
+
+      function renderFlowInspector(def) {
+        const sel = state.flowSelected || "";
+        if (sel === "trigger") {
+          return '<article class="scenario-card"><div class="flow-inspector-head"><h2>Триггер (Когда)</h2></div>' + renderScenarioTrigger(def.trigger || {}) + '</article>';
+        }
+        if (sel === "condition") {
+          return '<article class="scenario-card"><div class="flow-inspector-head"><h2>Условия (Если)</h2></div>' +
+            '<div class="field"><label for="scn-cond-mode">Связка</label><select id="scn-cond-mode" data-scn="scn-cond-mode"><option value="and" ' + (def.conditionMode !== "or" ? "selected" : "") + '>И</option><option value="or" ' + (def.conditionMode === "or" ? "selected" : "") + '>ИЛИ</option></select></div>' +
+            (def.conditions || []).map(function (cond, index) {
+              return '<div class="scenario-cond"><input aria-label="Поле условия" data-cond="' + index + '" data-cond-key="field" value="' + esc(cond.field) + '" placeholder="device.battery" /><select aria-label="Оператор условия" data-cond="' + index + '" data-cond-key="operator">' + ["equals","not_equals","contains","not_contains","regex","gt","lt","exists"].map(function (op) { return '<option ' + (cond.operator === op ? "selected" : "") + '>' + op + '</option>'; }).join("") + '</select><input aria-label="Значение условия" data-cond="' + index + '" data-cond-key="value" value="' + esc(cond.value) + '" /><button class="btn sm scenario-cond-del" type="button" data-cond-del="' + index + '">Убрать</button></div>';
+            }).join("") +
+            '<button class="btn sm" type="button" id="scn-cond-add">Добавить условие</button></article>';
+        }
+        const step = sel ? findScenarioStep(def.steps || [], sel) : null;
+        if (step) {
+          const list = findScenarioStepList(def.steps || [], step.id) || [];
+          const index = list.findIndex(function (s) { return s.id === step.id; });
+          const html = renderScenarioStep(step, index < 0 ? 0 : index).replace('<div class="scenario-connector" aria-hidden="true"></div>', "");
+          return '<div class="flow-inspector-head" style="padding:0 2px"><h2 style="margin:0;font-size:15px">Настройки блока</h2></div>' + html + flowVarsDetails();
+        }
+        const hasCond = (def.conditions || []).length > 0;
+        return '<div class="flow-inspector-empty">Нажмите на блок на холсте, чтобы изменить его настройки.</div>' +
+          (hasCond ? "" : '<button class="btn sm" type="button" id="scn-cond-add">+ Добавить условие (Если)</button>') +
+          flowVarsDetails();
+      }
+
+      function flowApplyTransform() {
+        const world = document.getElementById("flow-world");
+        const v = state.flowView;
+        if (world && v) world.style.transform = "translate(" + v.px + "px," + v.py + "px) scale(" + v.zoom + ")";
+        const lbl = document.getElementById("flow-zoom-val");
+        if (lbl && v) lbl.textContent = Math.round(v.zoom * 100) + "%";
+      }
+
+      function flowRedrawEdges() {
+        const svg = document.getElementById("flow-edges");
+        const def = state.scenarioDraft && state.scenarioDraft.definition;
+        if (!svg || !def) return;
+        const graph = flowBuildGraph(def);
+        svg.innerHTML = renderFlowEdges(graph, state.flowLayout || {});
+        const x = document.querySelector(".flow-edge-x");
+        if (x && state.flowSelectedEdge) {
+          const parts = state.flowSelectedEdge.split(">");
+          const a = state.flowLayout[parts[0]], b = state.flowLayout[parts[1]];
+          if (a && b) { const m = flowEdgeMid(a, b); x.style.left = m.x + "px"; x.style.top = m.y + "px"; }
+        }
+      }
+
+      function flowFit() {
+        const canvas = document.getElementById("flow-canvas");
+        const layout = state.flowLayout || {};
+        const ids = Object.keys(layout);
+        if (!canvas || !ids.length) return;
+        if (canvas.clientWidth < 40 || canvas.clientHeight < 40) {
+          state.flowFitTries = (state.flowFitTries || 0) + 1;
+          if (state.flowFitTries < 40) setTimeout(flowFit, 50);
+          return;
+        }
+        state.flowFitTries = 0;
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        ids.forEach(function (id) { const p = layout[id]; minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x + FLOW_NODE_W); maxY = Math.max(maxY, p.y + FLOW_NODE_H + 10); });
+        const cw = canvas.clientWidth, ch = canvas.clientHeight;
+        const zoom = Math.max(0.35, Math.min(1.2, Math.min((cw - 32) / (maxX - minX), (ch - 48) / (maxY - minY))));
+        state.flowView.zoom = zoom;
+        state.flowView.px = (cw - (maxX - minX) * zoom) / 2 - minX * zoom;
+        state.flowView.py = 16 - minY * zoom;
+        state.flowView.fitted = true;
+        flowApplyTransform();
+      }
+
+      function flowWorldPoint(ev) {
+        const canvas = document.getElementById("flow-canvas");
+        const r = canvas.getBoundingClientRect();
+        const v = state.flowView;
+        return { x: (ev.clientX - r.left - v.px) / v.zoom, y: (ev.clientY - r.top - v.py) / v.zoom };
+      }
+
+      function flowTopLevelIds(def) {
+        return (def.steps || []).map(function (s) { return s.id; });
+      }
+
+      function flowConnect(fromId, toId) {
+        const draft = state.scenarioDraft;
+        if (!draft || fromId === toId) return;
+        const def = draft.definition;
+        const detached = flowDetachedList();
+        const topIds = flowTopLevelIds(def);
+        if (toId === "trigger" || toId === "condition") return;
+        if (topIds.indexOf(toId) < 0) { toast("Соединять можно только основные блоки цепочки", "err"); return; }
+        readScenarioDraftFromDom();
+        const di = detached.indexOf(toId);
+        if (di >= 0) detached.splice(di, 1);
+        const steps = def.steps;
+        const ti = steps.findIndex(function (s) { return s.id === toId; });
+        const target = steps[ti];
+        if (fromId === "trigger" || fromId === "condition") {
+          steps.splice(ti, 1);
+          steps.unshift(target);
+        } else if (topIds.indexOf(fromId) >= 0) {
+          steps.splice(ti, 1);
+          const fi = steps.findIndex(function (s) { return s.id === fromId; });
+          steps.splice(fi + 1, 0, target);
+        } else {
+          toast("Вложенные ветки соединяются внутри блока «Условие»", "err");
+          return;
+        }
+        target.enabled = true;
+        state.flowSelectedEdge = "";
+        renderScenarios();
+      }
+
+      function flowDisconnect(key) {
+        const parts = key.split(">");
+        const to = parts[1];
+        const def = state.scenarioDraft && state.scenarioDraft.definition;
+        if (!def) return;
+        if (to === "condition") { toast("Блок «Если» убирается удалением всех условий", "err"); return; }
+        if (flowTopLevelIds(def).indexOf(to) < 0) { toast("Вложенные ветки удаляются в настройках блока", "err"); return; }
+        const step = (def.steps || []).find(function (s) { return s.id === to; });
+        if (step) step.enabled = false;
+        const detached = flowDetachedList();
+        if (detached.indexOf(to) < 0) detached.push(to);
+        state.flowSelectedEdge = "";
+        renderScenarios();
+      }
+
+      function bindFlowCanvas() {
+        const canvas = document.getElementById("flow-canvas");
+        if (!canvas || canvas.dataset.bound === "1") return;
+        canvas.dataset.bound = "1";
+        if (state.flowView && !state.flowView.fitted) requestAnimationFrame(flowFit);
+        let drag = null;
+        canvas.addEventListener("pointerdown", function (ev) {
+          if (ev.button !== undefined && ev.button !== 0) return;
+          const portOut = ev.target.closest("[data-port-out]");
+          const nodeEl = ev.target.closest(".flow-node");
+          const edgeEl = ev.target.closest("[data-edge]");
+          if (ev.target.closest(".flow-edge-x") || ev.target.closest(".flow-empty")) return;
+          if (portOut) {
+            drag = { type: "link", from: portOut.getAttribute("data-port-out"), id: ev.pointerId };
+            canvas.setPointerCapture(ev.pointerId);
+            ev.preventDefault();
+            return;
+          }
+          if (nodeEl) {
+            const id = nodeEl.getAttribute("data-node");
+            const p = flowWorldPoint(ev);
+            const pos = state.flowLayout[id] || { x: 0, y: 0 };
+            drag = { type: "node", id: id, el: nodeEl, dx: p.x - pos.x, dy: p.y - pos.y, moved: false, sx: ev.clientX, sy: ev.clientY, pid: ev.pointerId };
+            canvas.setPointerCapture(ev.pointerId);
+            ev.preventDefault();
+            return;
+          }
+          if (edgeEl) {
+            state.flowSelectedEdge = edgeEl.getAttribute("data-edge");
+            renderScenarios();
+            return;
+          }
+          drag = { type: "pan", sx: ev.clientX, sy: ev.clientY, px: state.flowView.px, py: state.flowView.py, pid: ev.pointerId };
+          canvas.classList.add("panning");
+          canvas.setPointerCapture(ev.pointerId);
+        });
+        canvas.addEventListener("pointermove", function (ev) {
+          if (!drag) return;
+          if (drag.type === "node") {
+            if (Math.abs(ev.clientX - drag.sx) + Math.abs(ev.clientY - drag.sy) > 3) drag.moved = true;
+            if (!drag.moved) return;
+            const p = flowWorldPoint(ev);
+            const pos = { x: Math.round(p.x - drag.dx), y: Math.round(p.y - drag.dy) };
+            state.flowLayout[drag.id] = pos;
+            drag.el.style.left = pos.x + "px";
+            drag.el.style.top = pos.y + "px";
+            drag.el.classList.add("dragging");
+            flowRedrawEdges();
+          } else if (drag.type === "pan") {
+            state.flowView.px = drag.px + (ev.clientX - drag.sx);
+            state.flowView.py = drag.py + (ev.clientY - drag.sy);
+            flowApplyTransform();
+          } else if (drag.type === "link") {
+            const p = flowWorldPoint(ev);
+            const from = state.flowLayout[drag.from];
+            const temp = document.getElementById("flow-temp");
+            if (from && temp) {
+              const x1 = from.x + FLOW_NODE_W / 2, y1 = from.y + FLOW_NODE_H;
+              const dy = Math.max(30, Math.abs(p.y - y1) / 2);
+              temp.setAttribute("d", "M" + x1 + "," + y1 + " C" + x1 + "," + (y1 + dy) + " " + p.x + "," + (p.y - dy) + " " + p.x + "," + p.y);
+              temp.style.display = "";
+            }
+            canvas.querySelectorAll(".flow-port.hot").forEach(function (el) { el.classList.remove("hot"); });
+            canvas.querySelectorAll(".drop-target").forEach(function (el) { el.classList.remove("drop-target"); });
+            const under = document.elementFromPoint(ev.clientX, ev.clientY);
+            const targetNode = under && under.closest ? under.closest(".flow-node") : null;
+            if (targetNode && targetNode.getAttribute("data-node") !== drag.from) {
+              targetNode.classList.add("drop-target");
+              const pin = targetNode.querySelector(".flow-port.in");
+              if (pin) pin.classList.add("hot");
+            }
+          }
+        });
+        const finish = function (ev) {
+          if (!drag) return;
+          const d = drag;
+          drag = null;
+          canvas.classList.remove("panning");
+          if (d.type === "node") {
+            d.el.classList.remove("dragging");
+            if (d.moved) flowPersistLayout();
+            else if (state.flowSelected !== d.id || state.flowSelectedEdge) { readScenarioDraftFromDom(); state.flowSelected = d.id; state.flowSelectedEdge = ""; renderScenarios(); }
+          } else if (d.type === "link") {
+            const under = document.elementFromPoint(ev.clientX, ev.clientY);
+            const targetNode = under && under.closest ? under.closest(".flow-node") : null;
+            const temp = document.getElementById("flow-temp");
+            if (temp) temp.style.display = "none";
+            if (targetNode) {
+              const toId = targetNode.getAttribute("data-node");
+              if (toId !== d.from) flowConnect(d.from, toId);
+            }
+          }
+        };
+        canvas.addEventListener("pointerup", finish);
+        canvas.addEventListener("pointercancel", function () { drag = null; canvas.classList.remove("panning"); });
+        canvas.addEventListener("wheel", function (ev) {
+          if (!ev.ctrlKey && !ev.metaKey) return;
+          ev.preventDefault();
+          const v = state.flowView;
+          v.zoom = Math.max(0.35, Math.min(1.6, v.zoom * (ev.deltaY < 0 ? 1.1 : 0.9)));
+          flowApplyTransform();
+        }, { passive: false });
+      }
+
+      function renderScenarios() {
+        const draft = state.scenarioDraft;
+        const def = draft && draft.definition ? draft.definition : emptyScenarioDefinition();
+        const query = (state.scenarioSearch || "").toLowerCase();
+        const list = (state.scenarios || []).filter(function (item) {
+          if (state.scenarioFilter === "on" && !item.enabled) return false;
+          if (state.scenarioFilter === "off" && item.enabled) return false;
+          return !query || String(item.name || "").toLowerCase().includes(query);
+        });
+        const devices = (state.devices || []).filter(function (item) { return item.kind !== "bridge"; });
+        view.innerHTML = `
+          <div class="topbar"><div><h1>Сценарии</h1><p>Когда событие на устройстве — выполнить блоки.</p></div></div>
+          ${state.error ? `<div class="banner err" role="alert">${esc(state.error)}</div>` : ""}
+          <div class="scenario-mobile-bar">
+            <button class="btn sm ${state.scenarioPane !== "editor" ? "primary" : ""}" type="button" id="scn-show-list">Список</button>
+            <button class="btn sm ${state.scenarioPane === "editor" ? "primary" : ""}" type="button" id="scn-show-editor">Редактор</button>
+          </div>
+          <div class="scenario-layout" data-pane="${esc(state.scenarioPane || "list")}" data-view="${state.scenarioEditorView === "list" ? "list" : "canvas"}">
+            <aside class="scenario-list">
+              <input id="scn-search" type="search" aria-label="Поиск сценариев" placeholder="Поиск сценариев" value="${esc(state.scenarioSearch || "")}" />
+              <div class="row" style="flex-wrap:wrap">
+                <button class="btn sm" type="button" data-scn-filter="all">Все</button>
+                <button class="btn sm" type="button" data-scn-filter="on">Активные</button>
+                <button class="btn sm" type="button" data-scn-filter="off">Выключенные</button>
+              </div>
+              <div class="row" style="flex-wrap:wrap">
+                <button class="btn primary sm" type="button" id="scn-new">+ Новый сценарий</button>
+                <button class="btn sm" type="button" id="scn-templates">Шаблоны</button>
+                <button class="btn sm" type="button" id="scn-import">Импорт JSON</button>
+              </div>
+              ${list.map(function (item) {
+                return `<div class="scenario-item ${item.id === state.scenarioId ? "active" : ""}">
+                  <button class="btn ghost scenario-open" type="button" data-scn-open="${esc(item.id)}">${esc(item.name)}</button>
+                  <div class="row" style="justify-content:space-between">
+                    <label class="scenario-switch"><input type="checkbox" data-scn-enable="${esc(item.id)}" ${item.enabled ? "checked" : ""} /> Вкл</label>
+                    ${scenarioStatusPill(item.lastRunStatus)}
+                  </div>
+                  <button class="btn sm" type="button" data-scn-run="${esc(item.id)}">Запустить</button>
+                </div>`;
+              }).join("") || `<div class="empty">Сценариев пока нет.</div>`}
+            </aside>
+            <section class="scenario-editor scenario-flow">
+              ${!draft ? `<div class="card empty">Выберите или создайте сценарий.</div>` : `
+              <article class="scenario-card">
+                <h2>Заголовок и настройки</h2>
+                ${scenarioField("Название", "scn-name", draft.name)}
+                <div class="field"><label for="scn-desc">Описание</label><textarea id="scn-desc" data-scn="scn-desc" rows="2">${esc(draft.description || "")}</textarea></div>
+                <div class="field"><label for="scn-target">Устройства</label><select id="scn-target" data-scn="scn-target">
+                  <option value="all" ${def.targetMode === "all" ? "selected" : ""}>Все устройства</option>
+                  <option value="platform" ${def.targetMode === "platform" ? "selected" : ""}>Платформа</option>
+                  <option value="devices" ${def.targetMode === "devices" ? "selected" : ""}>Выбранные устройства</option>
+                </select></div>
+                <div class="field"><label for="scn-platform">Платформа</label><select id="scn-platform" data-scn="scn-platform"><option value="">Любая</option><option value="android" ${def.platform === "android" ? "selected" : ""}>Android</option><option value="ios" ${def.platform === "ios" ? "selected" : ""}>iOS</option></select></div>
+                <div class="field"><label for="scn-device">Устройство</label><select id="scn-device" data-scn="scn-device"><option value="">Не выбрано</option>${devices.map(function (item) { return `<option value="${esc(item.id)}" ${(def.deviceIds || [])[0] === item.id ? "selected" : ""}>${esc(item.name)}</option>`; }).join("")}</select></div>
+                ${scenarioField("Пауза, сек", "scn-cooldown", def.cooldownSec, "number")}
+                ${scenarioField("Максимум запусков в час", "scn-max", def.maxRunsPerHour, "number")}
+                ${scenarioField("Окно с", "scn-from", def.windowStart)}
+                ${scenarioField("Окно до", "scn-to", def.windowEnd)}
+                ${scenarioField("Смещение UTC, мин", "scn-offset", def.utcOffsetMin, "number")}
+                <label class="scenario-switch"><input id="scn-enabled" type="checkbox" ${draft.enabled ? "checked" : ""} /> Сценарий включён</label>
+                <div class="row" style="flex-wrap:wrap;margin-top:8px">
+                  <button class="btn primary" type="button" id="scn-save">Сохранить</button>
+                  <button class="btn" type="button" id="scn-export">Экспорт JSON</button>
+                  <button class="btn" type="button" id="scn-dup">Дублировать</button>
+                  <button class="btn" type="button" id="scn-delete">Удалить</button>
+                </div>
+              </article>
+              ${state.scenarioEditorView === "list" ? `
+              <div class="flow-toolbar" role="toolbar" aria-label="Вид редактора"><button class="btn primary" type="button" id="scn-add-block">+ Добавить блок</button><span class="flow-spacer"></span><span class="flow-view-toggle"><button type="button" id="flow-view-canvas" aria-pressed="false">Холст</button><button type="button" id="flow-view-list" aria-pressed="true">Список</button></span></div>
+              <div class="scenario-connector" aria-hidden="true"></div>
+              <article class="scenario-card"><h2>Триггер (Когда)</h2>${renderScenarioTrigger(def.trigger || {})}</article>
+              <div class="scenario-connector" aria-hidden="true"></div>
+              <article class="scenario-card">
+                <h2>Условия (Если)</h2>
+                <div class="field"><label for="scn-cond-mode">Связка</label><select id="scn-cond-mode" data-scn="scn-cond-mode"><option value="and" ${def.conditionMode !== "or" ? "selected" : ""}>И</option><option value="or" ${def.conditionMode === "or" ? "selected" : ""}>ИЛИ</option></select></div>
+                ${(def.conditions || []).map(function (cond, index) {
+                  return `<div class="scenario-cond"><input aria-label="Поле условия" data-cond="${index}" data-cond-key="field" value="${esc(cond.field)}" placeholder="device.battery" /><select aria-label="Оператор условия" data-cond="${index}" data-cond-key="operator">${["equals","not_equals","contains","not_contains","regex","gt","lt","exists"].map(function (op) { return `<option ${cond.operator === op ? "selected" : ""}>${op}</option>`; }).join("")}</select><input aria-label="Значение условия" data-cond="${index}" data-cond-key="value" value="${esc(cond.value)}" /><button class="btn sm scenario-cond-del" type="button" data-cond-del="${index}">Убрать</button></div>`;
+                }).join("")}
+                <button class="btn sm" type="button" id="scn-cond-add">Добавить условие</button>
+              </article>
+              <div class="scenario-connector" aria-hidden="true"></div>
+              <article class="scenario-card scenario-actions-card">
+                <div class="scenario-actions-head">
+                  <h2>Блоки действий (Тогда)</h2>
+                  <span class="scenario-count">${(def.steps || []).length ? `${(def.steps || []).length} ${scenarioStepWord((def.steps || []).length)}` : "пусто"}</span>
+                </div>
+                ${(def.steps || []).length ? `<div class="scenario-steps">${(def.steps || []).map(renderScenarioStep).join("")}</div>` : `<div class="scenario-empty">Пока нет шагов — нажмите «+ Добавить блок», чтобы собрать цепочку действий.</div>`}
+                <button class="btn primary scenario-add-block" type="button" data-scn-open-blocks="1">+ Добавить блок</button>
+                <details class="scenario-vars" ${state.scenarioVarsOpen ? "open" : ""}>
+                  <summary><span>Подстановки <code>{{…}}</code></span><span class="scenario-vars-caret" aria-hidden="true">▾</span></summary>
+                  <p class="scenario-vars-hint">Поставьте курсор в поле блока и нажмите подстановку — она вставится в это поле.</p>
+                  <div class="scenario-vars-grid">${SCENARIO_VAR_HINTS.map(function (item) { return `<button class="btn sm scenario-var" type="button" data-var="${esc(item[0])}" onmousedown="event.preventDefault()"><code>${esc(item[0])}</code><span>${esc(item[1])}</span></button>`; }).join("")}</div>
+                </details>
+              </article>
+              ` : renderFlowCanvas(def)}
+              `}
+            </section>
+            <aside class="scenario-side scenario-tools">
+              <div class="scenario-tabs" role="tablist" aria-label="Инструменты сценария">
+                <button type="button" role="tab" id="scn-side-test" aria-selected="${(state.scenarioSide || "test") === "test"}" title="Тест и симулятор">Тест</button>
+                <button type="button" role="tab" id="scn-side-history" aria-selected="${state.scenarioSide === "history"}" title="История запусков">История</button>
+                <button type="button" role="tab" id="scn-side-notes" aria-selected="${state.scenarioSide === "notes"}" title="Заметки">Заметки</button>
+                <button type="button" role="tab" id="scn-side-integrations" aria-selected="${state.scenarioSide === "integrations"}" title="Интеграции">Интеграции</button>
+              </div>
+              ${state.scenarioSide === "history" ? `<section class="scenario-card"><h2>История запусков</h2>${(state.scenarioRuns || []).map(function (run) {
+                const steps = Array.isArray(run.steps) ? run.steps : [];
+                const runLabel = run.status === "success" ? "успех" : run.status === "failed" ? "ошибка" : run.status === "skipped" ? "пропуск" : run.status === "running" ? "идёт" : run.status;
+                const triggerLabel = run.trigger_type === "manual" ? "вручную" : (run.trigger_type || "");
+                return `<details class="scenario-item"><summary>${esc(runLabel)} · ${esc(triggerLabel)}${run.dry_run ? " · сухой прогон" : ""}</summary>${run.skip_reason ? `<p class="small">${esc(run.skip_reason)}</p>` : ""}${run.error ? `<p class="small">${esc(run.error)}</p>` : ""}${steps.map(function (step) { const stepLabel = step.status === "success" ? "успех" : step.status === "failed" ? "ошибка" : step.status === "skipped" ? "пропуск" : step.status; return `<p class="small">${esc(scenarioStepTitle(step.type))} · ${esc(stepLabel)} · ${esc(step.durationMs)} мс · ${esc(step.commandId || "—")}<br>${esc(step.stdout || step.error || "")}</p>`; }).join("")}</details>`;
+              }).join("") || `<p class="muted small">Запусков ещё нет.</p>`}</section>` : state.scenarioSide === "notes" ? `<section class="scenario-card"><h2>Заметки сценариев</h2>${(state.scenarioNotes || []).map(function (note) { return `<article class="scenario-item"><strong>${esc(note.title)}</strong><p class="small">${esc(note.body)}</p><p class="muted small">${esc(note.created_at || "")}</p></article>`; }).join("") || `<p class="muted small">Заметок пока нет.</p>`}</section>` : state.scenarioSide === "integrations" ? `<section class="scenario-card"><h2>Интеграции</h2>
+                <p class="muted small">SMTP, Resend и Telegram хранятся на сервере. Пустое поле секрета не меняет сохранённое значение.</p>
+                ${scenarioField("SMTP host", "int-smtp-host", state.scenarioIntegrations && state.scenarioIntegrations.smtpHost)}
+                ${scenarioField("SMTP port", "int-smtp-port", state.scenarioIntegrations && state.scenarioIntegrations.smtpPort, "number")}
+                ${scenarioField("SMTP user", "int-smtp-user", state.scenarioIntegrations && state.scenarioIntegrations.smtpUser)}
+                <div class="field"><label for="int-smtp-pass">SMTP password</label><div class="inline-form"><input id="int-smtp-pass" type="password" autocomplete="new-password" placeholder="${state.scenarioIntegrations && state.scenarioIntegrations.smtpPassSet ? "Сохранён (оставьте пустым)" : ""}" />${state.scenarioIntegrations && state.scenarioIntegrations.smtpPassSet ? `<button class="btn sm danger" type="button" data-int-clear="clearSmtpPass">Очистить</button>` : ""}</div></div>
+                ${scenarioField("SMTP from", "int-smtp-from", state.scenarioIntegrations && state.scenarioIntegrations.smtpFrom)}
+                <div class="field"><label for="int-resend">Resend API key</label><div class="inline-form"><input id="int-resend" type="password" autocomplete="new-password" placeholder="${state.scenarioIntegrations && state.scenarioIntegrations.resendConfigured ? "Сохранён (оставьте пустым)" : ""}" />${state.scenarioIntegrations && state.scenarioIntegrations.resendConfigured ? `<button class="btn sm danger" type="button" data-int-clear="clearResendKey">Очистить</button>` : ""}</div></div>
+                <div class="field"><label for="int-telegram">Telegram bot token</label><div class="inline-form"><input id="int-telegram" type="password" autocomplete="new-password" placeholder="${state.scenarioIntegrations && state.scenarioIntegrations.telegramConfigured ? "Сохранён (оставьте пустым)" : ""}" />${state.scenarioIntegrations && state.scenarioIntegrations.telegramConfigured ? `<button class="btn sm danger" type="button" data-int-clear="clearTelegramToken">Очистить</button>` : ""}</div></div>
+                <p class="small">${state.scenarioIntegrations && state.scenarioIntegrations.smtpConfigured ? "SMTP задан" : "SMTP не задан"} · ${state.scenarioIntegrations && state.scenarioIntegrations.resendConfigured ? "Resend задан" : "Resend не задан"} · ${state.scenarioIntegrations && state.scenarioIntegrations.telegramConfigured ? "Telegram задан" : "Telegram не задан"}</p>
+                <button class="btn primary" type="button" id="scn-save-integrations">Сохранить интеграции</button>
+              </section>` : `<section class="scenario-card"><h2>Тест и симулятор</h2>
+                <div class="field"><label for="scn-test-device">Устройство</label><select id="scn-test-device">${devices.map(function (item) { return `<option value="${esc(item.id)}" ${state.scenarioTestDevice === item.id ? "selected" : ""}>${esc(item.name)}</option>`; }).join("")}</select></div>
+                <div class="field"><label for="scn-test-event">Событие JSON</label><textarea id="scn-test-event" rows="5">${esc(state.scenarioTestEvent || "")}</textarea></div>
+                <div class="row" style="flex-wrap:wrap"><button class="btn" type="button" id="scn-dry">Сухой прогон</button><button class="btn primary" type="button" id="scn-live">Запустить</button></div>
+              </section>`}
+            </aside>
+          </div>
+          <dialog id="dlg-scn-templates"><h2>Шаблоны</h2>${(state.scenarioTemplates || []).map(function (item) { return `<button class="btn" type="button" data-template="${esc(item.id)}" style="width:100%;justify-content:flex-start;margin-top:8px">${esc(item.name)}</button>`; }).join("")}<div class="dlg-actions"><button class="btn" type="button" id="scn-templates-close">Закрыть</button></div></dialog>
+          <dialog id="dlg-scn-blocks"><h2>Добавить блок</h2>${Object.keys(SCENARIO_BLOCKS).map(function (group) { return `<h3>${esc(group)}</h3>` + SCENARIO_BLOCKS[group].map(function (item) { return `<button class="btn sm" type="button" data-add-block="${item[0]}" style="margin:4px">${esc(item[1])}</button>`; }).join(""); }).join("")}<div class="dlg-actions"><button class="btn" type="button" id="scn-blocks-close">Закрыть</button></div></dialog>
+          <dialog id="dlg-scn-import"><h2>Импорт сценария (JSON)</h2><div class="field"><label for="scn-import-json">JSON сценария</label><textarea id="scn-import-json" rows="7" placeholder='{"name":"Мой сценарий","definition":{...}}'></textarea></div><div class="dlg-actions"><button class="btn" type="button" id="scn-import-close">Отмена</button><button class="btn primary" type="button" id="scn-import-submit">Импортировать</button></div></dialog>`;
+      bindFlowCanvas();
+      }
+
+      function readScenarioDraftFromDom() {
+        const draft = state.scenarioDraft;
+        if (!draft) return null;
+        const def = draft.definition || emptyScenarioDefinition();
+        const has = function (id) { return Boolean(document.getElementById(id)); };
+        const val = function (id) { const el = document.getElementById(id); return el ? el.value : ""; };
+        if (has("scn-name")) draft.name = val("scn-name") || draft.name;
+        if (has("scn-desc")) draft.description = val("scn-desc");
+        if (has("scn-enabled")) draft.enabled = Boolean(document.getElementById("scn-enabled").checked);
+        if (has("scn-target")) def.targetMode = val("scn-target") || "all";
+        if (has("scn-platform")) def.platform = val("scn-platform");
+        if (has("scn-device")) def.deviceIds = val("scn-device") ? [val("scn-device")] : [];
+        if (has("scn-cooldown")) def.cooldownSec = Number(val("scn-cooldown") || 0);
+        if (has("scn-max")) def.maxRunsPerHour = Number(val("scn-max") || 20);
+        if (has("scn-from")) def.windowStart = val("scn-from");
+        if (has("scn-to")) def.windowEnd = val("scn-to");
+        if (has("scn-offset")) def.utcOffsetMin = Number(val("scn-offset") || 0);
+        def.trigger = def.trigger || {};
+        if (has("trg-type")) def.trigger.type = val("trg-type") || def.trigger.type;
+        if (has("trg-package")) def.trigger.package = val("trg-package");
+        if (has("trg-package-mode")) def.trigger.packageMode = val("trg-package-mode");
+        if (has("trg-title")) def.trigger.title = val("trg-title");
+        if (has("trg-text")) def.trigger.text = val("trg-text");
+        if (has("trg-text-mode")) def.trigger.textMode = val("trg-text-mode");
+        if (has("trg-sender")) def.trigger.sender = val("trg-sender");
+        if (has("trg-battery-op")) def.trigger.batteryOp = val("trg-battery-op");
+        if (has("trg-battery")) def.trigger.batteryPercent = Number(val("trg-battery"));
+        if (has("trg-charging")) def.trigger.charging = val("trg-charging");
+        if (has("trg-network")) def.trigger.network = val("trg-network");
+        if (has("trg-app")) def.trigger.app = val("trg-app");
+        if (has("trg-app-mode")) def.trigger.appMode = val("trg-app-mode");
+        if (has("trg-command")) def.trigger.commandType = val("trg-command");
+        if (has("trg-exit")) def.trigger.exitOk = val("trg-exit");
+        if (has("trg-stdout")) def.trigger.stdout = val("trg-stdout");
+        if (has("trg-every")) def.trigger.everyMin = Number(val("trg-every") || 15);
+        if (has("trg-daily")) def.trigger.dailyAt = val("trg-daily");
+        if (has("scn-cond-mode")) def.conditionMode = val("scn-cond-mode") || "and";
+        document.querySelectorAll("[data-cond]").forEach(function (node) {
+          const index = Number(node.getAttribute("data-cond"));
+          const key = node.getAttribute("data-cond-key");
+          if (!def.conditions[index]) def.conditions[index] = { field: "device.online", operator: "equals", value: "" };
+          def.conditions[index][key] = node.value;
+        });
+        document.querySelectorAll("[data-step-field]").forEach(function (node) {
+          const step = findScenarioStep(def.steps, node.getAttribute("data-step-field"));
+          if (step) step.config[node.getAttribute("data-step-key")] = node.type === "checkbox" ? node.checked : node.value;
+        });
+        draft.definition = def;
+        return draft;
+      }
+
+      async function saveScenarioDraft() {
+        const draft = readScenarioDraftFromDom();
+        if (!draft) return;
+        const saved = await api("/api/panel/scenarios/" + draft.id, { method: "PATCH", body: JSON.stringify({ name: draft.name, description: draft.description, enabled: draft.enabled, definition: draft.definition }) });
+        state.scenarioDraft = saved.scenario;
+        toast("Сценарий сохранён", "ok");
+        await loadScenarios();
+        renderScenarios();
+      }
+
+      async function createScenarioFrom(payload) {
+        const created = await api("/api/panel/scenarios", { method: "POST", body: JSON.stringify(payload) });
+        state.scenarioId = created.scenario.id;
+        state.scenarioWebhook = created.webhookToken || "";
+        state.scenarioPane = "editor";
+        await loadScenarios();
+        renderScenarios();
+        if (created.webhookToken) toast("Токен webhook: " + created.webhookToken, "ok");
+      }
+
       /* ---------- Router & render ---------- */
       async function autoScanLocalBridgeForPair() {
         if (state.pairAutoScanned) return;
@@ -6224,6 +7342,10 @@
             }
             renderPatcher();
             connectLive();
+          } else if (p === "/scenarios") {
+            await loadDevices(true);
+            await loadScenarios();
+            renderScenarios();
           } else if (p === "/lab") {
             const sim = await api("/api/panel/simulator");
             const cmds = sim.device ? ((await api("/api/panel/devices/" + sim.device.id)).commands || []) : [];
@@ -7469,6 +8591,7 @@
           { label: "Подключить устройство", hint: "/pair", run: function () { navigateTo("/pair"); } },
           { label: "Патчер APK", hint: "/patcher", run: function () { navigateTo("/patcher"); } },
           { label: "Симулятор", hint: "/lab", run: function () { navigateTo("/lab"); } },
+          { label: "Сценарии", hint: "/scenarios", run: function () { navigateTo("/scenarios"); } },
           { label: "Переключить тему", hint: "Тема", run: function () { toggleTheme(); } }
         ];
         if (state.me && state.me.isOwner) {
@@ -7617,6 +8740,237 @@
           sendCommand("screenshot", { format: "jpeg", quality: 65, maxWidth: 720 });
         }
       });
+
+      view.addEventListener("click", async function (event) {
+        if (currentPath() !== "/scenarios") return;
+        const target = event.target.closest("button");
+        if (!target) return;
+        try {
+          if (target.dataset.edgeDel) { flowDisconnect(target.dataset.edgeDel); return; }
+          if (target.id === "flow-view-list") { readScenarioDraftFromDom(); state.scenarioEditorView = "list"; renderScenarios(); return; }
+          if (target.id === "flow-view-canvas") { readScenarioDraftFromDom(); state.scenarioEditorView = "canvas"; renderScenarios(); return; }
+          if (target.id === "flow-auto" && state.scenarioDraft) { state.flowLayout = flowAutoLayout(state.scenarioDraft.definition); state.flowLayoutFor = state.scenarioId; flowPersistLayout(); renderScenarios(); requestAnimationFrame(flowFit); return; }
+          if (target.id === "flow-zoom-in" && state.flowView) { state.flowView.zoom = Math.min(1.6, state.flowView.zoom * 1.15); flowApplyTransform(); return; }
+          if (target.id === "flow-zoom-out" && state.flowView) { state.flowView.zoom = Math.max(0.35, state.flowView.zoom / 1.15); flowApplyTransform(); return; }
+          if (target.id === "flow-fit") { flowFit(); return; }
+          if (target.id === "scn-show-list") { state.scenarioPane = "list"; renderScenarios(); return; }
+          if (target.id === "scn-show-editor") { state.scenarioPane = "editor"; renderScenarios(); return; }
+          if (target.dataset.scnFilter) { state.scenarioFilter = target.dataset.scnFilter; renderScenarios(); return; }
+          if (target.dataset.scnOpen) { state.scenarioId = target.dataset.scnOpen; state.scenarioPane = "editor"; await loadScenarios(); renderScenarios(); return; }
+          if (target.dataset.scnRun) {
+            const device = document.getElementById("scn-test-device");
+            await api("/api/panel/scenarios/" + target.dataset.scnRun + "/run", { method: "POST", body: JSON.stringify({ deviceId: device ? device.value : "", dryRun: false }) });
+            toast("Сценарий запущен", "ok");
+            await loadScenarios();
+            renderScenarios();
+            return;
+          }
+          if (target.id === "scn-new") { await createScenarioFrom({ name: "Новый сценарий", definition: emptyScenarioDefinition() }); return; }
+          if (target.id === "scn-templates") { const dlg = document.getElementById("dlg-scn-templates"); if (dlg) dlg.showModal(); return; }
+          if (target.id === "scn-templates-close") { const dlg = document.getElementById("dlg-scn-templates"); if (dlg) dlg.close(); return; }
+          if (target.dataset.template) {
+            const tpl = (state.scenarioTemplates || []).find(function (item) { return item.id === target.dataset.template; });
+            const dlg = document.getElementById("dlg-scn-templates"); if (dlg) dlg.close();
+            if (tpl) await createScenarioFrom({ name: tpl.name, description: tpl.description, definition: tpl.definition });
+            return;
+          }
+          if (target.id === "scn-import") {
+            const dlg = document.getElementById("dlg-scn-import");
+            const area = document.getElementById("scn-import-json");
+            if (area) area.value = "";
+            if (dlg) dlg.showModal();
+            if (area) area.focus();
+            return;
+          }
+          if (target.id === "scn-import-close") { const dlg = document.getElementById("dlg-scn-import"); if (dlg) dlg.close(); return; }
+          if (target.id === "scn-import-submit") {
+            const area = document.getElementById("scn-import-json");
+            const raw = area ? area.value.trim() : "";
+            if (!raw) { toast("Вставьте JSON сценария", "err"); return; }
+            const parsed = JSON.parse(raw);
+            await api("/api/panel/scenarios/import", { method: "POST", body: JSON.stringify(parsed) });
+            const dlg = document.getElementById("dlg-scn-import"); if (dlg) dlg.close();
+            toast("Сценарий импортирован", "ok");
+            await loadScenarios();
+            renderScenarios();
+            return;
+          }
+          if (target.id === "scn-save") { await saveScenarioDraft(); return; }
+          if (target.id === "scn-export" && state.scenarioDraft) {
+            const blob = new Blob([JSON.stringify({ name: state.scenarioDraft.name, description: state.scenarioDraft.description, definition: state.scenarioDraft.definition }, null, 2)], { type: "application/json" });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url; link.download = "scenario.json"; link.click();
+            URL.revokeObjectURL(url);
+            return;
+          }
+          if (target.id === "scn-dup" && state.scenarioId) { await api("/api/panel/scenarios/" + state.scenarioId + "/duplicate", { method: "POST", body: "{}" }); await loadScenarios(); renderScenarios(); return; }
+          if (target.id === "scn-delete" && state.scenarioId) { await api("/api/panel/scenarios/" + state.scenarioId, { method: "DELETE" }); state.scenarioId = ""; await loadScenarios(); renderScenarios(); return; }
+          if (target.id === "scn-cond-add") { readScenarioDraftFromDom(); state.scenarioDraft.definition.conditions.push({ field: "device.online", operator: "equals", value: "true" }); state.flowSelected = "condition"; renderScenarios(); return; }
+          if (target.dataset.condDel) { readScenarioDraftFromDom(); state.scenarioDraft.definition.conditions.splice(Number(target.dataset.condDel), 1); renderScenarios(); return; }
+          if (target.id === "scn-add-block" || target.dataset.scnOpenBlocks) { state.scenarioAddTarget = null; const dlg = document.getElementById("dlg-scn-blocks"); if (dlg) dlg.showModal(); return; }
+          if (target.id === "scn-blocks-close") { state.scenarioAddTarget = null; const dlg = document.getElementById("dlg-scn-blocks"); if (dlg) dlg.close(); return; }
+          if (target.dataset.addBlock) {
+            readScenarioDraftFromDom();
+            const newStep = makeScenarioStep(target.dataset.addBlock);
+            const tgt = state.scenarioAddTarget;
+            if (tgt && tgt.parentId) {
+              const parent = findScenarioStep(state.scenarioDraft.definition.steps, tgt.parentId);
+              if (parent) {
+                parent[tgt.branch] = parent[tgt.branch] || [];
+                parent[tgt.branch].push(newStep);
+              } else {
+                state.scenarioDraft.definition.steps.push(newStep);
+              }
+            } else {
+              state.scenarioDraft.definition.steps.push(newStep);
+            }
+            state.scenarioAddTarget = null;
+            state.flowSelected = newStep.id;
+            const dlg = document.getElementById("dlg-scn-blocks"); if (dlg) dlg.close();
+            renderScenarios();
+            return;
+          }
+          if (target.dataset.addThen || target.dataset.addElse) {
+            readScenarioDraftFromDom();
+            state.scenarioAddTarget = {
+              parentId: target.dataset.addThen || target.dataset.addElse,
+              branch: target.dataset.addElse ? "elseSteps" : "thenSteps",
+            };
+            const dlg = document.getElementById("dlg-scn-blocks");
+            if (dlg) dlg.showModal();
+            return;
+          }
+          if (target.dataset.stepDel || target.dataset.stepUp || target.dataset.stepDown || target.dataset.stepDup || target.dataset.stepToggle) {
+            readScenarioDraftFromDom();
+            const id = target.dataset.stepDel || target.dataset.stepUp || target.dataset.stepDown || target.dataset.stepDup || target.dataset.stepToggle;
+            const steps = findScenarioStepList(state.scenarioDraft.definition.steps, id);
+            const index = steps ? steps.findIndex(function (item) { return item.id === id; }) : -1;
+            if (!steps || index < 0) return;
+            if (target.dataset.stepDel) { steps.splice(index, 1); if (state.flowSelected === id) state.flowSelected = ""; }
+            if (target.dataset.stepToggle) steps[index].enabled = steps[index].enabled === false;
+            if (target.dataset.stepDup) { const cloned = cloneScenarioStep(steps[index]); steps.splice(index + 1, 0, cloned); state.flowSelected = cloned.id; }
+            if (target.dataset.stepUp && index > 0) { const item = steps.splice(index, 1)[0]; steps.splice(index - 1, 0, item); }
+            if (target.dataset.stepDown && index < steps.length - 1) { const item = steps.splice(index, 1)[0]; steps.splice(index + 1, 0, item); }
+            renderScenarios();
+            return;
+          }
+          if (target.dataset.var) {
+            const active = (document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "TEXTAREA"))
+              ? document.activeElement
+              : (lastScenarioFocusEl && lastScenarioFocusEl.isConnected ? lastScenarioFocusEl : null);
+            if (!active) { toast("Сначала поставьте курсор в нужное поле блока", "err"); return; }
+            const ins = target.dataset.var;
+            const start = typeof active.selectionStart === "number" ? active.selectionStart : (active.value || "").length;
+            const end = typeof active.selectionEnd === "number" ? active.selectionEnd : start;
+            const cur = active.value || "";
+            active.value = cur.slice(0, start) + ins + cur.slice(end);
+            active.focus();
+            try { active.setSelectionRange(start + ins.length, start + ins.length); } catch (e) {}
+            active.dispatchEvent(new Event("input", { bubbles: true }));
+            return;
+          }
+          if (target.dataset.intClear) {
+            const clearPayload = {};
+            clearPayload[target.dataset.intClear] = true;
+            await api("/api/panel/scenarios/integrations", { method: "PUT", body: JSON.stringify(clearPayload) });
+            toast("Секрет удалён", "ok");
+            await loadScenarios();
+            renderScenarios();
+            return;
+          }
+          if (target.id === "scn-side-test") { state.scenarioSide = "test"; renderScenarios(); return; }
+          if (target.id === "scn-side-history") { state.scenarioSide = "history"; await loadScenarios(); renderScenarios(); return; }
+          if (target.id === "scn-side-notes") { state.scenarioSide = "notes"; await loadScenarios(); renderScenarios(); return; }
+          if (target.id === "scn-side-integrations") { state.scenarioSide = "integrations"; await loadScenarios(); renderScenarios(); return; }
+          if (target.id === "scn-save-integrations") {
+            const val = function (id) { const el = document.getElementById(id); return el ? el.value : ""; };
+            const body = {
+              smtpHost: val("int-smtp-host"),
+              smtpPort: Number(val("int-smtp-port") || 587),
+              smtpUser: val("int-smtp-user"),
+              smtpFrom: val("int-smtp-from")
+            };
+            if (val("int-smtp-pass")) body.smtpPass = val("int-smtp-pass");
+            if (val("int-resend")) body.resendKey = val("int-resend");
+            if (val("int-telegram")) body.telegramToken = val("int-telegram");
+            await api("/api/panel/scenarios/integrations", { method: "PUT", body: JSON.stringify(body) });
+            toast("Интеграции сохранены", "ok");
+            await loadScenarios();
+            renderScenarios();
+            return;
+          }
+          if (target.id === "scn-dry" || target.id === "scn-live") {
+            state.scenarioTestEvent = (document.getElementById("scn-test-event") || {}).value || state.scenarioTestEvent;
+            state.scenarioTestDevice = (document.getElementById("scn-test-device") || {}).value || "";
+            await saveScenarioDraft();
+            let eventPayload = {};
+            try { eventPayload = JSON.parse(state.scenarioTestEvent || "{}"); } catch (e) { throw new Error("Некорректный JSON события"); }
+            const device = { value: state.scenarioTestDevice };
+            const result = await api("/api/panel/scenarios/" + state.scenarioId + "/run", { method: "POST", body: JSON.stringify({ deviceId: device ? device.value : "", dryRun: target.id === "scn-dry", event: eventPayload }) });
+            state.scenarioSide = "history";
+            toast(result.run && result.run.status === "success" ? "Прогон завершён" : ((result.run && result.run.error) || "Прогон завершён"), result.run && result.run.status === "failed" ? "err" : "ok");
+            await loadScenarios();
+            renderScenarios();
+          }
+        } catch (error) {
+          toast(error.message || "Ошибка сценария", "err");
+        }
+      });
+
+      view.addEventListener("change", async function (event) {
+        if (currentPath() !== "/scenarios") return;
+        const target = event.target;
+        if (target && target.dataset && target.dataset.scnEnable) {
+          await api("/api/panel/scenarios/" + target.dataset.scnEnable, { method: "PATCH", body: JSON.stringify({ enabled: target.checked }) });
+          await loadScenarios();
+          renderScenarios();
+        }
+        if (target && target.id === "trg-type") { readScenarioDraftFromDom(); renderScenarios(); }
+        if (target && target.id === "scn-test-device") state.scenarioTestDevice = target.value;
+      });
+
+      view.addEventListener("focusin", function (event) {
+        if (currentPath() !== "/scenarios") return;
+        const el = event.target;
+        if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA") && el.id !== "scn-search" && el.type !== "checkbox" && el.type !== "password") {
+          lastScenarioFocusEl = el;
+        }
+      });
+
+      view.addEventListener("input", function (event) {
+        if (currentPath() !== "/scenarios") return;
+        if (event.target && event.target.id === "scn-test-event") state.scenarioTestEvent = event.target.value;
+        if (event.target && event.target.dataset && event.target.dataset.stepField && state.scenarioDraft) {
+          const stepId = event.target.dataset.stepField;
+          const stepKey = event.target.dataset.stepKey;
+          const step = findScenarioStep(state.scenarioDraft.definition.steps, stepId);
+          if (step) {
+            step.config[stepKey] = event.target.type === "checkbox" ? event.target.checked : event.target.value;
+            const nodeEl = document.querySelector('.flow-node[data-node="' + stepId + '"]');
+            if (nodeEl) {
+              let subEl = nodeEl.querySelector(".flow-node-sub");
+              const txt = flowStepSummary(step);
+              if (txt) {
+                if (!subEl) { subEl = document.createElement("div"); subEl.className = "flow-node-sub"; nodeEl.appendChild(subEl); }
+                subEl.textContent = txt;
+              } else if (subEl) {
+                subEl.remove();
+              }
+            }
+          }
+        }
+        if (event.target && event.target.id === "scn-search") {
+          state.scenarioSearch = event.target.value;
+          renderScenarios();
+          const again = document.getElementById("scn-search");
+          if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+        }
+      });
+
+      document.addEventListener("toggle", function (event) {
+        if (event.target && event.target.classList && event.target.classList.contains("scenario-vars")) state.scenarioVarsOpen = event.target.open;
+      }, true);
 
       window.addEventListener("popstate", render);
       window.addEventListener("beforeunload", disconnectLive);

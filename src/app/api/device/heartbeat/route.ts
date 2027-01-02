@@ -2,6 +2,7 @@ import { getReadyUpdateForDevice, maybeScheduleAutoRebuildFromHeartbeat } from "
 import { deviceUserId, requireDevice } from "@/lib/device-auth";
 import { parseHeartbeat } from "@/lib/heartbeat";
 import { collectAutoPeerUrls, ensureServerDiscoveryBeacon } from "@/lib/p2p";
+import { onBridgeTargetsSynced, onDeviceHeartbeat } from "@/lib/scenario-engine";
 import { applyHeartbeat, getOwnedDevice, insertEvent, syncBridgeTargets, type BridgeTarget } from "@/lib/store";
 import { asBool, asRecord, asString, readJson } from "@/lib/validate";
 import { errorJson, json } from "@/lib/viewer";
@@ -18,6 +19,7 @@ export async function POST(request: Request) {
     const body = await readJson(request, 120_000);
     const parsedBeat = parseHeartbeat(body);
     await applyHeartbeat(device.id, { ...parsedBeat, rawToken });
+    void onDeviceHeartbeat(device).catch(() => undefined);
     if (device.kind === "bridge") {
       const rawTargets = Array.isArray(asRecord(body).targets) ? (asRecord(body).targets as unknown[]) : [];
       const parsedTargets: BridgeTarget[] = [];
@@ -41,6 +43,7 @@ export async function POST(request: Request) {
       parsedTargets.sort((a, b) => Number(b.online) - Number(a.online));
       const targets = parsedTargets.slice(0, 32);
       await syncBridgeTargets(device, targets);
+      if (device.user_id) void onBridgeTargetsSynced(device.user_id, device.id).catch(() => undefined);
     }
     const root = asRecord(body);
     const events = Array.isArray(root.events) ? root.events.slice(0, 10) : [];

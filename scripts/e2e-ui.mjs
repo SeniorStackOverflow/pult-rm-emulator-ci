@@ -152,7 +152,7 @@ function checkSecurityHeaders(label, response) {
 }
 
 // 1. Unauthenticated checks & login HTML audit
-for (const page of ["/", "/control", "/pair", "/patcher", "/lab"]) {
+for (const page of ["/", "/control", "/pair", "/patcher", "/lab", "/scenarios"]) {
   const res = await raw(page);
   assert(res.status === 302 || res.status === 307, `unauthenticated ${page} must redirect, got ${res.status}`);
 }
@@ -197,7 +197,7 @@ assert(me.response.status === 200 && me.data.name === "owner", `GET /api/panel/m
 assert(me.data.isOwner === true, `GET /api/panel/me missing isOwner=true for owner: ${JSON.stringify(me.data)}`);
 
 let appHtml = "";
-for (const page of ["/", "/control", "/pair", "/patcher", "/lab"]) {
+for (const page of ["/", "/control", "/pair", "/patcher", "/lab", "/scenarios"]) {
   const res = await raw(page, { headers: { cookie } });
   assert(res.status === 200, `authenticated ${page} failed: ${res.status}`);
   checkSecurityHeaders(page, res);
@@ -258,6 +258,7 @@ assert(rawAppSource.includes('data-ctab="ai"') && rawAppSource.includes('id="ai-
 assert(rawAppSource.includes("function replaceHtmlIfChanged") && rawAppSource.includes("data-card-menu=") && rawAppSource.includes("devicesLiveDeferred") && rawAppSource.includes('id="p-progress-card"'), "panel missing live DOM preservation guards for popup menus and patcher progress");
 assert(rawAppSource.includes("function patcherPhoneDownloadUrl") && rawAppSource.includes('"/dl/"') && rawAppSource.includes("job.downloadToken"), "panel missing public signed /dl/ QR download link helper");
 assert(rawAppSource.includes('id="ctrl-stream-hud"') && rawAppSource.includes('id="toggle-live-stream"') && rawAppSource.includes("/frame?quality=") && rawAppSource.includes("setupPhoneStageVisibilityObserver") && rawAppSource.includes("IntersectionObserver"), "panel missing zero-flicker live screen stream UI");
+assert(rawAppSource.includes('href="/scenarios"') && rawAppSource.includes('id="dlg-scn-blocks"') && rawAppSource.includes('id="dlg-scn-import"'), "panel missing visual scenario builder UI");
 
 // 4. Live SSE wakeup check (/api/panel/live)
 {

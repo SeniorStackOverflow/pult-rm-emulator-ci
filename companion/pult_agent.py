@@ -661,6 +661,25 @@ class Agent:
             return 1, "", "не удалось подать сигнал: нужны Termux:API или уведомления", {}
         return 0, "ring: " + ", ".join(notes), "", {"durationMs": duration}
 
+    def cmd_sms_send(self, payload):
+        phone = str(payload.get("phone") or "").strip()
+        text = str(payload.get("text") or "")
+        if not phone or not text:
+            return 1, "", "нужны номер и текст SMS", {}
+        if not which("termux-sms-send"):
+            return 1, "", "termux-sms-send недоступен: выдайте Termux:API разрешение SMS", {}
+        code, out, err = run(["termux-sms-send", "-n", phone, text], timeout=20)
+        return code, out or f"sms sent to {phone}", err, {"phone": phone}
+
+    def cmd_file_write(self, payload):
+        dest = resolve_path(str(payload.get("path") or ""))
+        content = str(payload.get("content") or payload.get("text") or "")
+        if not content:
+            return 1, "", "пустое содержимое", {}
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+        return 0, f"saved {dest}", "", {"path": str(dest)}
+
     def cmd_sms_list(self, payload):
         limit = int(payload.get("limit") or 20)
         if not which("termux-sms-list"):

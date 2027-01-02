@@ -121,18 +121,22 @@ export function validateCommandPayload(type: CommandType, payload: Record<string
       if (typeof payload.text !== "string" || payload.text.length === 0) {
         throw new Error("Укажите текст для ввода");
       }
-      if (payload.text.length > 500) {
+      const normalized = payload.text.replace(/\r\n|\r|\n/g, " ");
+      if (normalized.trim().length === 0) {
+        throw new Error("Укажите текст для ввода");
+      }
+      if (normalized.length > 500) {
         throw new Error("Текст для input text должен быть не длиннее 500 символов");
       }
-      if (!/^[\x20-\x7e]+$/.test(payload.text)) {
-        throw new Error("Для input text поддерживаются только печатные ASCII-символы");
+      if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(normalized)) {
+        throw new Error("Текст содержит недопустимые управляющие символы");
       }
-      return { mode: "text", text: payload.text };
+      return { mode: "text", text: normalized };
     }
     if (mode === "keyevent") {
       const key = asString(payload.key, 30).trim().toUpperCase();
-      if (!INPUT_KEYS.has(key)) {
-        throw new Error("Допустимые клавиши: BACK, HOME, RECENTS, POWER, VOLUME_UP, VOLUME_DOWN");
+      if (!INPUT_KEYS.has(key) && !/^\d{1,3}$/.test(key) && !/^KEYCODE_[A-Z0-9_]{1,40}$/.test(key)) {
+        throw new Error("Допустимые клавиши: BACK, HOME, RECENTS, POWER, VOLUME_UP, VOLUME_DOWN или код клавиши");
       }
       return { mode: "keyevent", key };
     }
@@ -216,6 +220,13 @@ export function validateCommandPayload(type: CommandType, payload: Record<string
     const limit = asInt(payload.limit, 1, 50) ?? 20;
     return { limit };
   }
+  if (type === "sms_send") {
+    const phone = asString(payload.phone, 32).trim();
+    const text = asString(payload.text, 500).trim();
+    if (!/^\+?[0-9][0-9\s()-]{5,30}$/.test(phone)) throw new Error("Укажите номер телефона");
+    if (!text) throw new Error("Укажите текст SMS");
+    return { phone, text };
+  }
   if (type === "file_list") {
     return { path: asString(payload.path, 500).trim() || "~" };
   }
@@ -226,6 +237,11 @@ export function validateCommandPayload(type: CommandType, payload: Record<string
     const fileId = asString(payload.fileId, 80);
     if (!fileId) throw new Error("Нет файла для загрузки");
     return { fileId, path: safePath(payload.path) };
+  }
+  if (type === "file_write") {
+    const content = asString(payload.content ?? payload.text, 8000);
+    if (!content) throw new Error("Укажите содержимое файла");
+    return { path: safePath(payload.path), content };
   }
   if (type === "self_update") {
     const out: Record<string, unknown> = {};

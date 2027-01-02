@@ -678,6 +678,8 @@ async function runSimulated(
     type === "install_app" ||
     type === "vibrate" ||
     type === "file_upload" ||
+    type === "file_write" ||
+    type === "sms_send" ||
     type === "list_targets" ||
     type === "shizuku_status" ||
     type === "shizuku_request"
